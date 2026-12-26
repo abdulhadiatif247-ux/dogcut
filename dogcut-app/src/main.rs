@@ -68,15 +68,25 @@ fn main() -> eframe::Result<()> {
         if passed {
             let ctx = eframe::egui::Context::default();
             theme::setup(&ctx);
+            let mut block = String::new();
+            match theme::rounded_corner_check() {
+                Ok(()) => block.push_str("rounded corners (no square leak, soft anti-aliased edge): ok\n"),
+                Err(e) => {
+                    block.push_str(&format!("rounded corners: FAILED ({e})\n"));
+                    passed = false;
+                }
+            }
             let times = app::run_ui_bench(&ctx);
             if !times.is_empty() {
-                let mut block = String::from("UI click response (state + one repaint frame, headless, ms):\n");
+                block.push_str("UI actions (state + one repaint frame, headless, ms):\n");
                 for (name, ms) in &times {
                     block.push_str(&format!("  {name}: {ms:.2} ms\n"));
                     if *ms >= 500.0 {
                         passed = false;
                     }
                 }
+            }
+            if !block.is_empty() {
                 if let Some(pos) = report.find("RESULT:") {
                     report.insert_str(pos, &block);
                 } else {

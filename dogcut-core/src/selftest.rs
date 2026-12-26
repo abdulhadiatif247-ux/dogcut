@@ -37,6 +37,8 @@ pub struct SelfTestReport {
     pub silence_ok: bool,
     pub silence_before: f64,
     pub silence_after: f64,
+    pub logo_ok: bool,
+    pub empty_flow_ok: bool,
     pub timings: Vec<(String, f64)>,
 }
 
@@ -66,6 +68,8 @@ impl SelfTestReport {
             && self.photo_ok
             && self.watermark_ok
             && self.silence_ok
+            && self.logo_ok
+            && self.empty_flow_ok
     }
 }
 
@@ -305,12 +309,25 @@ fn export_sample_pixel(
     x: u32,
     y: u32,
 ) -> Result<[u8; 3], String> {
+    export_sample_pixel_at(tools, video, work_dir, tag, 0.2, x, y)
+}
+
+fn export_sample_pixel_at(
+    tools: &MediaTools,
+    video: &Path,
+    work_dir: &Path,
+    tag: &str,
+    at: f64,
+    x: u32,
+    y: u32,
+) -> Result<[u8; 3], String> {
     let png = work_dir.join(format!("sample-{tag}.png"));
     let _ = std::fs::remove_file(&png);
+    let at_s = format!("{at:.2}");
     run_ffmpeg(
         tools,
         &[
-            "-y", "-v", "error", "-ss", "0.2", "-i", &video.to_string_lossy(),
+            "-y", "-v", "error", "-ss", &at_s, "-i", &video.to_string_lossy(),
             "-frames:v", "1", &png.to_string_lossy(),
         ],
     )?;
@@ -531,6 +548,123 @@ fn test_silence_tool(
     Ok((true, before, after))
 }
 
+/// The dog logo must be a clean RGBA cutout: transparent rounded corners, a
+/// soft alpha edge, and no near-white fringe next to transparent pixels, so
+/// it sits cleanly on any background and at any size.
+fn test_logo_cutout() -> Result<bool, String> {
+    let img = image::load_from_memory(include_bytes!("../../assets/logo.png"))
+        .map_err(|e| format!("Could not read the logo: {e}"))?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    if w < 64 || h < 64 {
+        return Err(format!("Logo is too small: {w}x{h}"));
+    }
+    for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+        if img.get_pixel(x, y)[3] > 8 {
+            return Err(format!("Logo corner ({x},{y}) is not transparent: alpha {}", img.get_pixel(x, y)[3]));
+        }
+    }
+    if img.get_pixel(w / 2, h / 2)[3] < 250 {
+        return Err("Logo centre is not opaque.".into());
+    }
+    let mut partial = 0usize;
+    let mut fringe = 0usize;
+    for y in 0..h {
+        for x in 0..w {
+            let p = *img.get_pixel(x, y);
+            if p[3] > 0 && p[3] < 255 {
+                partial += 1;
+            }
+            if p[3] > 40 && p[0] > 225 && p[1] > 225 && p[2] > 225 {
+                // Near-white pixel close to a transparent area would show as a
+                // white halo on a dark background.
+                let mut near_clear = false;
+                for dy in -4i32..=4 {
+                    for dx in -4i32..=4 {
+                        let nx = x as i32 + dx;
+                        let ny = y as i32 + dy;
+                        if nx >= 0 && ny >= 0 && nx < w as i32 && ny < h as i32
+                            && img.get_pixel(nx as u32, ny as u32)[3] < 30
+                        {
+                            near_clear = true;
+                        }
+                    }
+                }
+                if near_clear {
+                    fringe += 1;
+                }
+            }
+        }
+    }
+    if partial < 200 {
+        return Err(format!("Logo edge is not soft (only {partial} partial alpha pixels)."));
+    }
+    if fringe > 0 {
+        return Err(format!("Logo has {fringe} white fringe pixels next to transparent pixels."));
+    }
+    Ok(true)
+}
+
+/// New empty project, then add a photo (on the overlay track) and music
+/// (on the audio track) afterwards. Exports and checks a sample pixel.
+fn test_empty_flow(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+    audio_asset: &crate::model::Asset,
+) -> Result<bool, String> {
+    let photo = work_dir.join("sample-photo.png");
+    if !photo.is_file() {
+        return Err("Photo sample for the empty project test is missing.".into());
+    }
+    let photo_asset = prepare_asset(tools, cache_dir, &photo)?;
+    let mut p = Project::new();
+    if !p.assets.is_empty() || p.total_duration() > 0.0 || p.tracks.iter().any(|t| !t.clips.is_empty()) {
+        return Err("A new project is not empty.".into());
+    }
+    let photo_id = p.add_asset(photo_asset);
+    let overlay_track = p
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.kind == TrackKind::Video)
+        .map(|(i, _)| i)
+        .nth(1)
+        .ok_or("No overlay video track in a new project.")?;
+    p.add_clip(overlay_track, photo_id, 0.5, 0.0, 1.0, 1.0)
+        .ok_or("Could not place the photo on the overlay track of an empty project.")?;
+    let audio_id = p.add_asset(audio_asset.clone());
+    let audio_track = p
+        .tracks
+        .iter()
+        .position(|t| t.kind == TrackKind::Audio)
+        .ok_or("No audio track in a new project.")?;
+    p.add_clip(audio_track, audio_id, 0.0, 0.0, 1.0, 0.8)
+        .ok_or("Could not place music on the audio track of an empty project.")?;
+    if (p.total_duration() - 1.5).abs() > 0.01 {
+        return Err(format!("Empty project timeline length is {:.2}s, expected 1.50s.", p.total_duration()));
+    }
+    let out = work_dir.join("selftest-empty-flow.mp4");
+    let _ = std::fs::remove_file(&out);
+    export_video(tools, &p, ExportOptions::source(640, 360, 30), &out, |_, _| {})
+        .map_err(|e| format!("Empty project export failed: {e}"))?;
+    let (w, h, _) = probe_video(tools, &out)?;
+    if w != 640 || h != 360 {
+        return Err(format!("Empty project export size is {w}x{h}."));
+    }
+    // Before the photo starts (0.2s) the frame is black; at 0.8s the photo
+    // (light square subject on a blue background) is visible on the overlay.
+    let corner_early = export_sample_pixel(tools, &out, work_dir, "empty-early", 10, 10)?;
+    let center_late = export_sample_pixel_at(tools, &out, work_dir, "empty-late", 0.8, 320, 180)?;
+    if corner_early[0] > 40 || corner_early[1] > 40 || corner_early[2] > 40 {
+        return Err(format!("Empty project frame before the photo should be black, got {corner_early:?}"));
+    }
+    if center_late[0] < 140 {
+        return Err(format!("Photo added after starting empty is not visible in the export: {center_late:?}"));
+    }
+    Ok(true)
+}
+
 /// End-to-end test with generated 1080p media. It checks import, preview
 /// frames and quality, audio mixing, export sizes, export quality against the
 /// source (PSNR, SSIM, bitrate) and action handling times. Used in CI.
@@ -682,6 +816,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let (green_key_ok, color_key_ok, bg_remove_ok, photo_ok) = test_removal_tools(tools, cache_dir, work_dir)?;
     let watermark_ok = test_watermark_exports(tools, cache_dir, work_dir)?;
     let (silence_ok, silence_before, silence_after) = test_silence_tool(tools, cache_dir, work_dir)?;
+    let logo_ok = test_logo_cutout()?;
+    let empty_flow_ok = test_empty_flow(tools, cache_dir, work_dir, &audio_asset)?;
 
     Ok(SelfTestReport {
         import_ok: true,
@@ -712,6 +848,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         silence_ok,
         silence_before,
         silence_after,
+        logo_ok,
+        empty_flow_ok,
         timings,
     })
 }
@@ -725,7 +863,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -753,6 +891,8 @@ pub fn format_report(r: &SelfTestReport) -> String {
         r.silence_before,
         r.silence_after,
         if r.silence_ok { "ok" } else { "failed" },
+        if r.empty_flow_ok { "ok" } else { "failed" },
+        if r.logo_ok { "ok" } else { "failed" },
         if r.font_found { "ok (built-in font, PNG overlay, no external text filter)" } else { "failed" },
         times,
         if r.passed() { "PASS" } else { "FAIL" }

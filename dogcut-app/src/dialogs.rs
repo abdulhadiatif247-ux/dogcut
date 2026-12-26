@@ -2,7 +2,7 @@ use crate::app::{draw_drop_overlay, truncate_name, DogCutApp, MEM_TARGET_MB};
 use crate::theme::*;
 use dogcut_core::export::ExportOptions;
 use eframe::egui::{
-    self, Align, Align2, Color32, Layout, Pos2, Rect, Rounding, Sense, Vec2,
+    self, Align, Align2, Color32, Layout, Pos2, Rect, Sense, Vec2,
 };
 #[cfg(not(windows))]
 use crate::rfd;
@@ -32,11 +32,11 @@ impl DogCutApp {
                 ui.add_space(8.0);
 
                 let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
-                ui.painter().rect_filled(bar, Rounding::same(4.0), RAISED);
+                rr_fill(ui.painter(), bar, 4.0, RAISED);
                 let frac = ((self.mem_now as f64 / 1048576.0) / MEM_TARGET_MB).clamp(0.0, 1.0) as f32;
                 if frac > 0.0 {
                     let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * frac).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(4.0), TEXT);
+                    rr_fill(ui.painter(), fill, 4.0, TEXT);
                 }
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
@@ -60,9 +60,9 @@ impl DogCutApp {
                     let done = test.total - test.remaining;
                     let frac = done as f32 / test.total as f32;
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(3.0), RAISED);
+                    rr_fill(ui.painter(), bar, 3.0, RAISED);
                     let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * frac).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(3.0), TEXT);
+                    rr_fill(ui.painter(), fill, 3.0, TEXT);
                     ui.label(egui::RichText::new(format!("Running... {} / {}", done, test.total)).size(11.5).color(TEXT_2));
                 } else if primary_button(ui, "Run memory test").clicked() {
                     self.start_mem_test();
@@ -114,9 +114,9 @@ impl DogCutApp {
                     ui.label(egui::RichText::new("Exporting MP4").size(15.0).strong().color(TEXT));
                     ui.add_space(6.0);
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(4.0), RAISED);
+                    rr_fill(ui.painter(), bar, 4.0, RAISED);
                     let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * exp.progress).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(4.0), TEXT);
+                    rr_fill(ui.painter(), fill, 4.0, TEXT);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("{:.0}%", exp.progress * 100.0)).size(12.0).color(TEXT));

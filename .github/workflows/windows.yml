@@ -36,9 +36,9 @@ jobs:
           Remove-Item dist/DogCut/ffplay.exe -Force -ErrorAction SilentlyContinue
           Get-ChildItem dist/DogCut | Select-Object Name, Length
 
-      - name: Test engine
+      - name: Test engine and rounded corner drawing
         shell: pwsh
-        run: cargo test -p dogcut-core
+        run: cargo test --workspace
 
       - name: Build release exe
         shell: pwsh
@@ -66,7 +66,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.2.1-windows-x64.zip"
+          $zip = "dist/DogCut-0.2.2-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -74,28 +74,28 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.2.1-windows-x64
-          path: dist/DogCut-0.2.1-windows-x64.zip
+          name: DogCut-0.2.2-windows-x64
+          path: dist/DogCut-0.2.2-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.1
-          name: DogCut 0.2.1 - Removal tools
+          tag_name: v0.2.2
+          name: DogCut 0.2.2 - Rounded UI, clean logo, drag and drop, empty project
           body: |
-            DogCut 0.2.1 for Windows x64.
+            DogCut 0.2.2 for Windows x64.
 
-            - Green screen remover: pure Rust chroma key with colour pick from the preview, tolerance, spill suppression and edge feathering. Live preview and exported MP4.
-            - Colour remover: the same keyer for any solid colour, on video and photos. Photos (JPG, PNG, BMP, WebP) can be imported as 5 second clips.
-            - Background remover: edge-colour cutout. Samples the frame edge colours, builds a colour range and cuts near colours with feather. Plain math, no AI model. Best on simple or plain backgrounds; the UI says so.
-            - Watermark remover: fixed box drawn once on the preview and reused on every frame. FFmpeg delogo, blur fill and clone fill modes. Applied to the exported video.
-            - Remove silent parts: trims quiet parts below a loudness threshold from the selected clip and closes the gap. Plain RMS math.
-            - New tools in the left tool column next to Effects: Green, Colour, BG, Watermark, Silence.
-            - Same CapCut-style layout, dog logo, fast native Rust app, no Electron and no web view. No AI of any kind, no models, no downloads.
-            - Self-test on Windows CI exports a synthetic green-screen clip, solid-colour clip, plain-background clip, three watermark modes and a silence-trimmed clip, and checks the output pixels.
+            - Rounded corners fixed everywhere: buttons, tabs, cards, sliders, panels, popups, timeline clips and thumbnails now draw real rounded corners with anti-aliased edges. No square colour or square image shows past a rounded corner.
+            - Dog logo: the flat white background is now a clean transparent alpha cutout with a soft edge and no white fringe. It sits cleanly on dark and light backgrounds at every size, including the window icon.
+            - Snappier UI: preview frames are composed on a worker thread, thumbnails are decoded on worker threads, and clicks, tab switches, drags and scrolls do not wait for image work.
+            - New empty project: start an empty project straight in the editor from the home screen or the New video screen, then add photos, videos and music later. The import-first flow still works.
+            - CapCut-style drag and drop: drag media from the left panel to any track on the timeline, reorder clips by dragging, trim with the visible edge handles, drag text and stickers on the preview canvas, and drop files from Explorer into the app.
+            - Multi-track timeline: an Overlay row for text, captions and stickers, a main video track, an overlay video track for images, and audio/music tracks. Text and stickers are real elements that can be moved, trimmed and deleted. Watermark and silence tools stay.
+            - All 0.2.1 features stay: Green, Colour, BG, Watermark, Silence, import, preview and export.
+            - Self-test on Windows CI covers: empty project then add photo and music, photo drop on the overlay track, rounded corner raster check, logo alpha/fringe check, and all earlier export checks.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.2.1-windows-x64.zip
+          files: dist/DogCut-0.2.2-windows-x64.zip
           fail_on_unmatched_files: true

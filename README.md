@@ -8,11 +8,21 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.2.1-windows-x64.zip`.
+1. Download `DogCut-0.2.2-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.2.2
+
+- **Rounded corners fixed everywhere.** All buttons, tabs, cards, sliders, panels, popups, timeline clips and thumbnails are drawn through one rounded-shape helper with real rounded corners and a soft anti-aliased edge. No square colour or square image shows past a rounded corner. A headless raster check in CI confirms that corner pixels stay empty and edges are soft.
+- **Clean dog logo.** The logo is now a real RGBA cutout: transparent rounded corners, a soft alpha edge and no white fringe. It sits cleanly on any background and at every size (top bar, home screen, new-video screen, window icon).
+- **Snappier UI.** Preview frames are composed on a worker thread, so playback start, dragging, clicking, tab switches and scrolling never wait for a JPEG decode, keyer pass or resize. Thumbnails are decoded on worker threads too.
+- **New empty project.** Use **Start empty project** on the home screen or the **New video** screen to open the editor with no media and add photos, videos and music later. The import-first flow still works.
+- **CapCut-style drag and drop.** Drag photos, videos and music from the left Media/Audio panel onto any track. Reorder clips by dragging, trim with the visible edge handles, drag text and stickers directly on the preview canvas, and drop files from Explorer straight into the app.
+- **Multi-track timeline.** An **Overlay** row for text, captions and stickers, a main video track, an overlay video track for images, and audio/music tracks. Text and stickers are real timeline elements: move, trim and delete them.
+- All 0.2.1 tools stay: Green, Colour, BG, Watermark, Silence, import, preview and export.
 
 ## What is in 0.2.1
 
@@ -32,7 +42,7 @@ All removal tools are plain local math in Rust and the linked FFmpeg. No AI, no 
 
 - The first screen is a clean home menu. It lists your saved projects and has a **New video** button.
 - Click a project to open it in the editor.
-- **New video** lists videos from your Videos, Desktop and Downloads folders (and videos used by your projects), plus a **New** button and **Browse files...**.
+- **New video** lists videos from your Videos, Desktop and Downloads folders (and videos used by your projects), plus a **New** button, **Start empty project** and **Browse files...**. **Start empty project** also appears on the home screen and opens the editor with no media.
 - The editor, home and new-video screens all use the same window. DogCut never opens another app window.
 
 ### Editor layout
@@ -41,18 +51,20 @@ The editor follows the CapCut layout structure, in black, white and gray tones:
 
 - **Top bar**: Menu, DogCut logo, project name, Export button. The window icon is the DogCut dog logo.
 - **Left tool column**: Media, Audio, Text, Stickers, Effects, Green, Colour, BG, Watermark, Silence, Transitions, Captions, Filters. Every tab is a working local tool.
-- **Media panel**: import box and media list with thumbnails. Click a file to add it to the timeline.
+- **Media panel**: import box and media list with thumbnails. Click a file to add it to the timeline, or drag it to a track. Photos go to the overlay video track when dropped on the top Overlay row.
 - **Preview player**: player title, timecode, play/pause, frame step and zoom controls. Click the canvas to play or pause.
 - **Right inspector**: Details when no clip is selected; Video, Audio, Speed, Animation and Adjust tabs for the selected clip.
-- **Bottom timeline**: toolbar row, ruler, playhead, tracks with clip thumbnails, zoom slider, snap, undo/redo, add video or audio track, fit.
+- **Bottom timeline**: toolbar row, ruler, playhead, Overlay row for text/captions/stickers, video tracks (main and overlay) and audio tracks with clip thumbnails, zoom slider, snap, undo/redo, add video or audio track, fit.
 
 Paid, cloud and AI items from CapCut are left out: no Pro, Share, AI avatars, AI clipper, EditPilot or assistant. DogCut has no AI features at all.
 
 ### Tools and features
 
 - Import by button or drag and drop. Multi-track video and audio timeline.
-- Trim a clip by dragging its left or right edge. Split at the playhead with the Split button or `S`.
-- Move clips along a track or to another compatible track. Delete clips. Snap to playhead and clip edges.
+- Trim a clip by dragging its left or right edge (the selected clip shows edge handles). Split at the playhead with the Split button or `S`.
+- Move clips along a track or to another compatible track. Dragging over another clip pushes past it, so clips can be reordered by dragging. Delete clips. Snap to playhead and clip edges.
+- Drag a media item from the left panel and drop it on a lane: the Overlay row (images on the overlay track), video tracks or audio tracks. Drop files from Explorer into the window to import them.
+- Drag text, captions and stickers on the preview canvas to move them. Their blocks on the Overlay row can be moved, trimmed and deleted.
 - Preview with audio and clip volume. Click the canvas or press `Space` to play.
 - Text, captions and stickers: placed at the playhead, shown in the preview and in the exported MP4. Text and captions are rendered in DogCut with an embedded font, so export does not need any system font or text filter. Captions are typed by hand.
 - Effects: soft blur, strong blur, high contrast, soft contrast. Filters: Black & White, Noir, Bright, Soft, Vivid.
@@ -78,7 +90,7 @@ Paid, cloud and AI items from CapCut are left out: no Pro, Share, AI avatars, AI
 | --- | --- |
 | `Space` | Play / pause |
 | `S` | Split at playhead |
-| `Delete` or `Backspace` | Delete selected clip |
+| `Delete` or `Backspace` | Delete selected clip or selected text/sticker |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
 | `Ctrl+S` | Save project |
@@ -88,7 +100,7 @@ Paid, cloud and AI items from CapCut are left out: no Pro, Share, AI avatars, AI
 | `Esc` | Close menu / back from New video |
 | `Shift` + mouse wheel | Scroll timeline time |
 
-Timeline: drag clips to move them. Drag a clip edge to trim it. Click the ruler and drag to move the playhead.
+Timeline: drag clips to move or reorder them. Drag a clip edge to trim it. Drag an overlay block on the Overlay row to move it, or its edge to trim it. Click the ruler and drag to move the playhead. Drag text and stickers on the preview to move them.
 
 ## How DogCut stays light
 
@@ -111,14 +123,14 @@ This covers the editor process during editing and preview. It does not cover:
 
 Open **Performance** in DogCut (Menu > Performance) to see the current and peak working set for the app. It reads the same "Memory" number Windows Task Manager shows. It sends nothing anywhere.
 
-The Windows release build runs `DogCut.exe --self-test` in GitHub Actions. It creates a 1080p clip, prepares the preview and audio copies, composites 60 preview frames, checks preview quality, exports 720p and source-quality 1080p MP4s, checks export quality (PSNR, SSIM, bitrate, resolution and frame rate against the source), and times the main click handlers plus one headless repaint frame for each main click. The results go to `report.txt`.
+The Windows release build runs `cargo test --workspace` and `DogCut.exe --self-test` in GitHub Actions. It creates a 1080p clip, prepares the preview and audio copies, composites 60 preview frames, checks preview quality, exports 720p and source-quality 1080p MP4s, checks export quality (PSNR, SSIM, bitrate, resolution and frame rate against the source), starts an empty project and adds a photo and music, drops a photo on the overlay track, raster-checks rounded corners and the logo cutout, and times the main UI actions plus one headless repaint frame each. The results go to `report.txt`.
 
 ## Build from source
 
 Requirements: Rust stable, Git, and FFmpeg/ffprobe.
 
 ```sh
-cargo test -p dogcut-core
+cargo test --workspace
 cargo build --release -p dogcut-app
 ```
 
@@ -132,7 +144,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (partly done in 0.2.1): green screen, solid colour remover, background remover, watermark remover and remove silent parts. Still open: keyframes and faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. Still open: keyframes and faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

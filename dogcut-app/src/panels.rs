@@ -1,5 +1,5 @@
 use crate::app::{
-    sanitize_name, truncate_name, DogCutApp, InspectorTab, ToolTab,
+    sanitize_name, truncate_name, AssetDrag, DogCutApp, InspectorTab, ToolTab,
 };
 use crate::theme::*;
 use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, StickerShape, TrackKind, WatermarkMode};
@@ -56,14 +56,16 @@ impl DogCutApp {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
         let p = ui.painter_at(rect);
         let hovered = resp.hovered();
-        p.rect_filled(
+        rr_fill(
+            &p,
             rect,
-            Rounding::same(8.0),
+            8.0,
             if hovered { Color32::from_rgb(32, 32, 34) } else { Color32::from_rgb(24, 24, 25) },
         );
-        p.rect_stroke(
+        rr_stroke(
+            &p,
             rect,
-            Rounding::same(8.0),
+            8.0,
             Stroke::new(1.0, if hovered { Color32::from_rgb(104, 104, 106) } else { Color32::from_rgb(60, 60, 62) }),
         );
         let c = if compact {
@@ -94,22 +96,23 @@ impl DogCutApp {
             return;
         }
         let mut add_id = None;
+        let mut start_drag: Option<(u64, Pos2)> = None;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 for asset in &assets {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click_and_drag());
                     let hovered = resp.hovered();
                     let p = ui.painter_at(rect);
-                    p.rect_filled(rect, Rounding::same(7.0), if hovered { Color32::from_rgb(32, 32, 34) } else { Color32::from_rgb(23, 23, 24) });
-                    p.rect_stroke(rect, Rounding::same(7.0), Stroke::new(1.0, if hovered { Color32::from_rgb(84, 84, 86) } else { BORDER_SOFT }));
+                    rr_fill(&p, rect, 7.0, if hovered { Color32::from_rgb(32, 32, 34) } else { Color32::from_rgb(23, 23, 24) });
+                    rr_stroke(&p, rect, 7.0, Stroke::new(1.0, if hovered { Color32::from_rgb(84, 84, 86) } else { BORDER_SOFT }));
                     let thumb_rect = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(72.0, 42.0));
-                    p.rect_filled(thumb_rect, Rounding::same(4.0), Color32::from_rgb(12, 12, 13));
+                    rr_fill(&p, thumb_rect, 4.0, Color32::from_rgb(12, 12, 13));
                     if asset.kind == TrackKind::Video {
                         if let Some(tex) = self.thumbs.get(&asset.id).and_then(|v| v.first()).cloned() {
-                            p.image(tex.id(), thumb_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            rr_image(&p, tex.id(), thumb_rect, 4.0, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                         } else {
                             let c = thumb_rect.center();
                             p.add(egui::Shape::convex_polygon(
@@ -135,12 +138,18 @@ impl DogCutApp {
                     if hovered {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    let resp = resp.on_hover_text("Click to add to the timeline");
+                    let resp = resp.on_hover_text("Click to add, or drag it to a track on the timeline");
+                    if resp.drag_started() {
+                        start_drag = Some((asset.id, ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center())));
+                    }
                     if resp.clicked() {
                         add_id = Some(asset.id);
                     }
                 }
             });
+        if let Some((id, pos)) = start_drag {
+            self.asset_drag = Some(AssetDrag { asset_id: id, pos });
+        }
         if let Some(id) = add_id {
             self.add_existing_asset(id);
         }
@@ -148,7 +157,7 @@ impl DogCutApp {
 
     fn media_tab(&mut self, ui: &mut Ui) {
         let compact = !self.project.assets.is_empty();
-        let subtitle = if compact { "Add video or audio files" } else { "Drag and drop video or audio files here" };
+        let subtitle = if compact { "Add photos, video, music. Drag to timeline." } else { "Import or drop photos, video and audio here" };
         if self.import_box(ui, "Import", subtitle, compact) {
             self.timed("Import", |s| s.import_dialog(false));
         }
@@ -158,7 +167,7 @@ impl DogCutApp {
         ui.add_space(6.0);
         section_label(ui, "Media");
         let assets = self.project.assets.clone();
-        self.asset_list(ui, assets, "No media yet. Click Import or drop files in this window, then click a file to add it to the timeline.");
+        self.asset_list(ui, assets, "No media yet. Click Import, drop files in this window, or drag a file to a track on the timeline.");
     }
 
     fn audio_tab(&mut self, ui: &mut Ui) {
@@ -189,7 +198,7 @@ impl DogCutApp {
             ),
             _ => (
                 "Add text",
-                "Adds a text title over the video at the playhead. Type the words below.",
+                "Adds a text title over the video at the playhead. Type the words below, then drag it on the preview.",
                 "Your text",
             ),
         };
@@ -270,7 +279,7 @@ impl DogCutApp {
     }
 
     fn stickers_tab(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Click a shape to add it at the playhead. It stays for 3 seconds.").size(10.5).color(TEXT_3));
+        ui.label(egui::RichText::new("Click a shape to add it at the playhead. It stays for 3 seconds. Drag it on the preview to move it.").size(10.5).color(TEXT_3));
         ui.add_space(6.0);
         let shapes = [
             (StickerShape::Square, "Square"),
@@ -477,8 +486,8 @@ impl DogCutApp {
     fn key_swatch_static(ui: &mut Ui, color: [u8; 3]) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::hover());
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, Rounding::same(4.0), Color32::from_rgb(color[0], color[1], color[2]));
-        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, Color32::from_rgb(90, 90, 92)));
+        rr_fill(&p, rect, 4.0, Color32::from_rgb(color[0], color[1], color[2]));
+        rr_stroke(&p, rect, 4.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 92)));
     }
 
     fn color_key_tab(&mut self, ui: &mut Ui) {

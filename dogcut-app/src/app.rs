@@ -3,10 +3,10 @@ use crate::theme::{self, *};
 use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_video, ExportOptions};
 use dogcut_core::media::{
-    default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, MediaTools,
+    default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
 };
 use dogcut_core::model::{Asset, KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
-use dogcut_core::preview::{synthetic_frame, PreviewEngine};
+use dogcut_core::preview::{synthetic_frame, Mjpeg, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
     self, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions,
@@ -20,9 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const HEADER_W: f32 = 84.0;
 pub(crate) const RULER_H: f32 = 24.0;
-pub(crate) const TRACK_H: f32 = 56.0;
+pub(crate) const TRACK_H: f32 = 48.0;
 pub(crate) const TRACK_GAP: f32 = 6.0;
-pub(crate) const EDGE: f32 = 7.0;
+pub(crate) const EDGE: f32 = 8.0;
 pub(crate) const MEM_TARGET_MB: f64 = 100.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,65 @@ pub(crate) struct ClipHit {
     pub rect: Rect,
 }
 
+/// Media asset being dragged from the left panel to the timeline.
+#[derive(Clone)]
+pub(crate) struct AssetDrag {
+    pub asset_id: u64,
+    pub pos: Pos2,
+}
+
+/// Overlay (text, caption or sticker) block drag on the timeline.
+#[derive(Clone)]
+pub(crate) struct OverlayDrag {
+    pub id: u64,
+    pub mode: DragMode,
+    pub press_x: f32,
+    pub origin_start: f64,
+    pub origin_dur: f64,
+    pub before: Project,
+}
+
+/// Text or sticker being dragged on the preview canvas.
+#[derive(Clone)]
+pub(crate) struct CanvasOverlayDrag {
+    pub id: u64,
+    pub start_pos: Pos2,
+    pub canvas: Rect,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub before: Project,
+}
+
+pub(crate) struct PreviewJob {
+    pub seq: u64,
+    pub key: (u64, u64),
+    pub project: Project,
+    pub time: f64,
+    pub pick: bool,
+}
+
+pub(crate) struct PreviewDone {
+    pub seq: u64,
+    pub key: (u64, u64),
+    pub image: image::RgbaImage,
+    pub pick_frame: Option<image::RgbaImage>,
+}
+
+/// Preview frames are composed on a worker thread so the UI never waits for a
+/// decode, a keyer pass or a resize.
+pub(crate) struct PreviewWorker {
+    pub tx: Sender<PreviewJob>,
+    pub rx: Receiver<PreviewDone>,
+    pub next_seq: u64,
+    pub pending_key: Option<(u64, u64)>,
+    pub pending_seq: u64,
+}
+
+pub(crate) struct ThumbDone {
+    pub asset_id: u64,
+    pub frames: Vec<image::RgbaImage>,
+}
+
 pub(crate) enum ExportMsg {
     Progress(f32, String),
     Done(Result<PathBuf, String>),
@@ -180,7 +239,10 @@ pub struct DogCutApp {
     pub(crate) tools: MediaTools,
     pub(crate) cache_dir: PathBuf,
     pub(crate) projects_dir: PathBuf,
-    pub(crate) preview: PreviewEngine,
+    pub(crate) preview_worker: PreviewWorker,
+    pub(crate) thumb_tx: Sender<ThumbDone>,
+    pub(crate) thumb_rx: Receiver<ThumbDone>,
+    pub(crate) thumb_pending: HashSet<u64>,
     pub(crate) bank: AudioBank,
     pub(crate) audio: AudioEngine,
     pub(crate) project_path: Option<PathBuf>,
@@ -241,6 +303,16 @@ pub struct DogCutApp {
     pub(crate) box_before: Option<Project>,
     pub(crate) preview_frame: Option<image::RgbaImage>,
     pub(crate) silence_threshold_db: f32,
+    // Timeline geometry from the last frame, used for media drag and drop.
+    pub(crate) tl_content: Rect,
+    pub(crate) tl_tracks_top: f32,
+    pub(crate) tl_display: Vec<usize>,
+    pub(crate) asset_drag: Option<AssetDrag>,
+    // Overlay editing: timeline blocks and canvas dragging.
+    pub(crate) selected_overlay: Option<u64>,
+    pub(crate) overlay_drag: Option<OverlayDrag>,
+    pub(crate) canvas_overlay_drag: Option<CanvasOverlayDrag>,
+    pub(crate) overlay_hits: Vec<(u64, Rect)>,
 }
 
 impl DogCutApp {
@@ -263,6 +335,8 @@ impl DogCutApp {
         projects_dir: PathBuf,
     ) -> Self {
         let (import_tx, import_rx) = mpsc::channel();
+        let (thumb_tx, thumb_rx) = mpsc::channel();
+        let preview_worker = Self::spawn_preview_worker(cache_dir.clone());
         let (mem_now, mem_peak) = process_memory_bytes();
         let mut status = String::new();
         if !tools.available() {
@@ -271,7 +345,10 @@ impl DogCutApp {
         let mut app = Self {
             screen: Screen::Home,
             project: Project::new(),
-            preview: PreviewEngine::new(cache_dir.clone()),
+            preview_worker,
+            thumb_tx,
+            thumb_rx,
+            thumb_pending: HashSet::new(),
             tools,
             cache_dir,
             projects_dir,
@@ -335,6 +412,14 @@ impl DogCutApp {
             box_before: None,
             preview_frame: None,
             silence_threshold_db: -40.0,
+            tl_content: Rect::NOTHING,
+            tl_tracks_top: 0.0,
+            tl_display: Vec::new(),
+            asset_drag: None,
+            selected_overlay: None,
+            overlay_drag: None,
+            canvas_overlay_drag: None,
+            overlay_hits: Vec::new(),
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -628,16 +713,24 @@ impl DogCutApp {
         self.playhead = 0.0;
         self.undo.clear();
         self.redo.clear();
-        self.preview.clear();
         self.bank.clear();
         self.thumbs.clear();
+        self.thumb_pending.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
+        self.preview_worker.pending_key = None;
         self.pick_color_mode = false;
         self.box_draw_mode = false;
         self.box_drag_start = None;
         self.box_before = None;
         self.preview_frame = None;
+        self.asset_drag = None;
+        self.selected_overlay = None;
+        self.overlay_drag = None;
+        self.canvas_overlay_drag = None;
+        self.overlay_hits.clear();
+        self.tl_content = Rect::NOTHING;
+        self.tl_display.clear();
         self.status.clear();
         self.refresh_projects();
     }
@@ -656,16 +749,24 @@ impl DogCutApp {
         self.zoom = 12.0;
         self.scroll_x = 0.0;
         self.scroll_y = 0.0;
-        self.preview.clear();
         self.bank.clear();
         self.thumbs.clear();
+        self.thumb_pending.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
+        self.preview_worker.pending_key = None;
         self.pick_color_mode = false;
         self.box_draw_mode = false;
         self.box_drag_start = None;
         self.box_before = None;
         self.preview_frame = None;
+        self.asset_drag = None;
+        self.selected_overlay = None;
+        self.overlay_drag = None;
+        self.canvas_overlay_drag = None;
+        self.overlay_hits.clear();
+        self.tl_content = Rect::NOTHING;
+        self.tl_display.clear();
         self.preview_rev = self.preview_rev.wrapping_add(1);
         self.fit_pending = true;
         self.renaming = false;
@@ -677,6 +778,21 @@ impl DogCutApp {
         self.exporting = None;
         self.export_rx = None;
         self.show_perf = false;
+    }
+
+    /// Start a new empty project straight in the editor. The user can add
+    /// photos, videos and music later.
+    pub(crate) fn new_empty_project(&mut self) {
+        self.pause();
+        let mut name = "New project".to_string();
+        let mut n = 2;
+        while self.projects_dir.join(format!("{}.dogcut", sanitize_name(&name))).exists() {
+            name = format!("New project {n}");
+            n += 1;
+        }
+        self.start_blank_project(&name);
+        self.refresh_projects();
+        self.fit_pending = true;
     }
 
     pub(crate) fn start_blank_project(&mut self, name: &str) {
@@ -767,10 +883,8 @@ impl DogCutApp {
         }
     }
 
-    pub(crate) fn add_ready_asset(&mut self, asset: Asset) {
-        self.pause();
-        self.push_undo();
-        let name = asset.name.clone();
+    /// Keep the first video or photo resolution and frame rate for export.
+    pub(crate) fn adopt_video_format(&mut self, asset: &Asset) {
         let is_video = asset.kind == TrackKind::Video;
         let has_video_clip = self
             .project
@@ -785,16 +899,23 @@ impl DogCutApp {
                     .unwrap_or(false)
             });
         if is_video && !has_video_clip {
-            // Keep the source resolution and frame rate for export.
             self.project.width = (asset.width & !1).max(2);
             self.project.height = (asset.height & !1).max(2);
             self.project.fps = asset.fps.round().clamp(1.0, 120.0) as u32;
         }
+    }
+
+    pub(crate) fn add_ready_asset(&mut self, asset: Asset) {
+        self.pause();
+        self.push_undo();
+        let name = asset.name.clone();
+        self.adopt_video_format(&asset);
         let first_clip = self.project.tracks.iter().all(|t| t.clips.is_empty());
         let id = self.project.add_asset(asset);
         self.load_audio_for(id);
         if let Some(cid) = self.project.append_asset(id) {
             self.selected_clip = Some(cid);
+            self.selected_overlay = None;
             self.status = format!("Added {name}");
             if first_clip {
                 self.fit_pending = true;
@@ -805,6 +926,230 @@ impl DogCutApp {
         self.preview_rev = self.preview_rev.wrapping_add(1);
         self.dirty = true;
         self.auto_save();
+    }
+
+    /// First free start on `track` for a clip of `dur` seconds, nearest to
+    /// `want`. Tries a small push to the right past overlapping clips and a
+    /// small push to the left before them, so dragging a clip can reorder
+    /// clips on a track.
+    pub(crate) fn resolve_drop_start(
+        project: &Project,
+        track: usize,
+        ignore: Option<u64>,
+        want: f64,
+        dur: f64,
+    ) -> Option<f64> {
+        let t = project.tracks.get(track)?;
+        let want = want.max(0.0);
+        let overlaps = |s: f64| -> bool {
+            t.clips.iter().any(|c| Some(c.id) != ignore && s < c.end() - 1e-6 && s + dur > c.start + 1e-6)
+        };
+        if !overlaps(want) {
+            return Some(want);
+        }
+        // Push right until free.
+        let mut right = want;
+        let mut right_ok = false;
+        for _ in 0..64 {
+            let hit = t
+                .clips
+                .iter()
+                .filter(|c| Some(c.id) != ignore && right < c.end() - 1e-6 && right + dur > c.start + 1e-6)
+                .max_by(|a, b| a.end().total_cmp(&b.end()));
+            match hit {
+                Some(c) => right = c.end(),
+                None => {
+                    right_ok = true;
+                    break;
+                }
+            }
+        }
+        // Push left until free.
+        let mut left = want;
+        let mut left_ok = false;
+        for _ in 0..64 {
+            let hit = t
+                .clips
+                .iter()
+                .filter(|c| Some(c.id) != ignore && left < c.end() - 1e-6 && left + dur > c.start + 1e-6)
+                .min_by(|a, b| a.start.total_cmp(&b.start));
+            match hit {
+                Some(c) => {
+                    let cand = c.start - dur;
+                    if cand < -1e-6 {
+                        break;
+                    }
+                    left = cand;
+                }
+                None => {
+                    left_ok = true;
+                    break;
+                }
+            }
+        }
+        match (left_ok, right_ok) {
+            (true, true) => {
+                if (left - want).abs() <= (right - want).abs() {
+                    Some(left.max(0.0))
+                } else {
+                    Some(right)
+                }
+            }
+            (true, false) => Some(left.max(0.0)),
+            (false, true) => Some(right),
+            (false, false) => None,
+        }
+    }
+
+    /// Drop a media asset from the left panel onto the timeline at `pos`.
+    /// The lane under the pointer picks the track: the top row is the overlay
+    /// track (images and texts), then video tracks, then audio tracks.
+    pub(crate) fn drop_asset_on_timeline(&mut self, asset_id: u64, pos: Pos2) -> bool {
+        if self.screen != Screen::Editor || self.tl_content == Rect::NOTHING {
+            return false;
+        }
+        if !self.tl_content.contains(pos) || pos.y < self.tl_tracks_top {
+            return false;
+        }
+        let Some(asset) = self.project.asset(asset_id).cloned() else {
+            return false;
+        };
+        let zoom = self.zoom.max(0.1) as f64;
+        let time = (((pos.x - self.tl_content.left() + self.scroll_x) as f64) / zoom).max(0.0);
+        let row = ((pos.y - self.tl_tracks_top) / (TRACK_H + TRACK_GAP)).floor() as isize;
+        let dur = asset.duration.max(0.1);
+
+        let video_tracks: Vec<usize> = self
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == TrackKind::Video)
+            .map(|(i, _)| i)
+            .collect();
+        let audio_tracks: Vec<usize> = self
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == TrackKind::Audio)
+            .map(|(i, _)| i)
+            .collect();
+        let mut order: Vec<usize> = Vec::new();
+        let mut push = |v: usize, order: &mut Vec<usize>| {
+            if !order.contains(&v) {
+                order.push(v);
+            }
+        };
+        match asset.kind {
+            TrackKind::Video => {
+                if row > 0 {
+                    if let Some(&ti) = self.tl_display.get((row - 1) as usize) {
+                        if self.project.tracks.get(ti).map(|t| t.kind == TrackKind::Video).unwrap_or(false) {
+                            push(ti, &mut order);
+                        }
+                    }
+                }
+                if asset.is_image || row <= 0 {
+                    if let Some(&overlay) = video_tracks.get(1) {
+                        push(overlay, &mut order);
+                    }
+                }
+                for &v in &video_tracks {
+                    push(v, &mut order);
+                }
+            }
+            TrackKind::Audio => {
+                if row > 0 {
+                    if let Some(&ti) = self.tl_display.get((row - 1) as usize) {
+                        if self.project.tracks.get(ti).map(|t| t.kind == TrackKind::Audio).unwrap_or(false) {
+                            push(ti, &mut order);
+                        }
+                    }
+                }
+                for &a in &audio_tracks {
+                    push(a, &mut order);
+                }
+            }
+        }
+        let mut placed: Option<(usize, f64)> = None;
+        for ti in order {
+            if let Some(s) = Self::resolve_drop_start(&self.project, ti, None, time, dur) {
+                placed = Some((ti, s));
+                break;
+            }
+        }
+        let (ti, start) = match placed {
+            Some(v) => v,
+            None => {
+                let ti = self.project.add_track(asset.kind);
+                let s = Self::resolve_drop_start(&self.project, ti, None, time, dur).unwrap_or(time);
+                (ti, s)
+            }
+        };
+        self.pause();
+        self.push_undo();
+        self.adopt_video_format(&asset);
+        let name = asset.name.clone();
+        let first_clip = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        match self.project.add_clip(ti, asset_id, start, 0.0, dur.min(asset.duration), 1.0) {
+            Some(cid) => {
+                self.selected_clip = Some(cid);
+                self.selected_track = Some(ti);
+                self.selected_overlay = None;
+                self.overlay_hits.clear();
+                self.status = format!("Added {name} at {:.1}s", start);
+                if first_clip {
+                    self.fit_pending = true;
+                }
+                if let Some(c) = self.project.clip(cid) {
+                    self.playhead = c.start;
+                }
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.dirty = true;
+                self.auto_save();
+                true
+            }
+            None => {
+                self.undo.pop();
+                self.status = format!("Could not place {name} on the timeline.");
+                false
+            }
+        }
+    }
+
+    /// Finish a drag of a media item from the left panel when the mouse is
+    /// released over the timeline.
+    pub(crate) fn handle_asset_drag(&mut self, ctx: &egui::Context) {
+        let Some(drag) = self.asset_drag.clone() else { return };
+        let (down, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos().or(i.pointer.interact_pos())));
+        if let Some(p) = pos {
+            if let Some(d) = self.asset_drag.as_mut() {
+                d.pos = p;
+            }
+        }
+        if !down {
+            let drop_pos = pos.unwrap_or(drag.pos);
+            self.asset_drag = None;
+            if self.screen == Screen::Editor {
+                self.timed("Drop media on timeline", |s| s.drop_asset_on_timeline(drag.asset_id, drop_pos));
+            }
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Floating card that follows the pointer while a media item is dragged.
+    pub(crate) fn draw_asset_drag_overlay(&self, ctx: &egui::Context) {
+        let Some(drag) = &self.asset_drag else { return };
+        let Some(asset) = self.project.asset(drag.asset_id) else { return };
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("asset_drag_ghost")));
+        let label = truncate_name(&asset.name, 22);
+        let galley = painter.layout_no_wrap(label, FontId::new(12.0, egui::FontFamily::Proportional), TEXT);
+        let rect = Rect::from_min_size(drag.pos + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(20.0, 12.0));
+        rr_fill(&painter, rect, 6.0, Color32::from_rgb(34, 34, 36));
+        rr_stroke(&painter, rect, 6.0, egui::Stroke::new(1.0, Color32::from_rgb(120, 120, 122)));
+        painter.galley(rect.min + egui::vec2(10.0, 6.0), galley, TEXT);
     }
 
     pub(crate) fn add_existing_asset(&mut self, asset_id: u64) {
@@ -961,6 +1306,7 @@ impl DogCutApp {
         self.box_drag_start = None;
         self.preview_frame = None;
         self.preview_key = (u64::MAX, u64::MAX);
+        self.preview_worker.pending_key = None;
         self.status = "Click a pixel in the preview to pick the key colour.".into();
     }
 
@@ -1143,8 +1489,12 @@ impl DogCutApp {
             OverlayKind::Caption => ("Caption".to_string(), StickerShape::Circle, 0.5, 0.88, 0.055),
             OverlayKind::Sticker => (String::new(), StickerShape::Circle, 0.5, 0.45, 0.22),
         };
-        self.project
+        let oid = self
+            .project
             .add_overlay(kind, text, shape, start, duration, x, y, size);
+        self.selected_overlay = Some(oid);
+        self.selected_clip = None;
+        self.selected_track = None;
         self.status = match kind {
             OverlayKind::Text => "Added text".into(),
             OverlayKind::Caption => "Added caption".into(),
@@ -1160,8 +1510,11 @@ impl DogCutApp {
         let remaining = (self.total_duration() - start).max(0.0);
         let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
         self.push_undo();
-        self.project
+        let oid = self
+            .project
             .add_overlay(OverlayKind::Sticker, "", shape, start, duration, 0.5, 0.45, 0.22);
+        self.selected_overlay = Some(oid);
+        self.selected_clip = None;
         self.status = "Added sticker".into();
         self.dirty = true;
         self.auto_save();
@@ -1170,15 +1523,36 @@ impl DogCutApp {
     pub(crate) fn remove_overlay(&mut self, id: u64) {
         self.push_undo();
         if self.project.remove_overlay(id).is_some() {
+            if self.selected_overlay == Some(id) {
+                self.selected_overlay = None;
+            }
             let total = self.total_duration();
             if self.playhead > total {
                 self.playhead = total;
             }
             self.status = "Removed overlay".into();
+            self.preview_rev = self.preview_rev.wrapping_add(1);
             self.dirty = true;
             self.auto_save();
         } else {
             self.undo.pop();
+        }
+    }
+
+    pub(crate) fn select_overlay(&mut self, id: Option<u64>) {
+        self.selected_overlay = id;
+        if id.is_some() {
+            self.selected_clip = None;
+            self.selected_track = None;
+        }
+    }
+
+    /// Delete the selected overlay if one is selected, otherwise the clip.
+    pub(crate) fn delete_selection(&mut self) {
+        if let Some(id) = self.selected_overlay {
+            self.remove_overlay(id);
+        } else {
+            self.delete_selected();
         }
     }
 
@@ -1354,6 +1728,11 @@ impl DogCutApp {
         });
         if esc {
             self.menu_open = false;
+            self.pick_color_mode = false;
+            self.box_draw_mode = false;
+            self.box_drag_start = None;
+            self.box_before = None;
+            self.selected_overlay = None;
             return;
         }
         if command && s {
@@ -1373,7 +1752,7 @@ impl DogCutApp {
             let ctx = ctx.clone();
             self.timed("Play", |s| s.toggle_play(&ctx));
         } else if del {
-            self.timed("Delete clip", |s| s.delete_selected());
+            self.timed("Delete clip", |s| s.delete_selection());
         } else if s && !command {
             self.timed("Split", |s| s.split_selected());
         } else if left && !command {
@@ -1400,33 +1779,133 @@ impl DogCutApp {
         }
     }
 
+    /// Thumbnails are decoded on short worker threads. The UI only uploads
+    /// the finished small images as textures.
     pub(crate) fn ensure_thumbs(&mut self, ctx: &egui::Context) {
+        let done: Vec<ThumbDone> = self.thumb_rx.try_iter().collect();
+        for d in done {
+            self.thumb_pending.remove(&d.asset_id);
+            if d.frames.is_empty() {
+                continue;
+            }
+            let mut handles: Vec<TextureHandle> = Vec::new();
+            for (k, img) in d.frames.into_iter().enumerate() {
+                let (w, h) = img.dimensions();
+                let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+                handles.push(ctx.load_texture(
+                    format!("thumb-{}-{}", d.asset_id, k),
+                    color,
+                    TextureOptions::LINEAR,
+                ));
+            }
+            self.thumbs.insert(d.asset_id, handles);
+        }
         let assets: Vec<Asset> = self
             .project
             .assets
             .iter()
-            .filter(|a| a.kind == TrackKind::Video && !self.thumbs.contains_key(&a.id))
+            .filter(|a| {
+                a.kind == TrackKind::Video
+                    && !self.thumbs.contains_key(&a.id)
+                    && !self.thumb_pending.contains(&a.id)
+            })
             .cloned()
             .collect();
         for asset in assets {
-            let Some(index) = self.preview.open_index(&asset) else { continue };
-            let n = index.frame_count();
-            let mut frames: Vec<TextureHandle> = Vec::new();
-            for k in 0..3usize {
-                let idx = (n.saturating_sub(1) * (k * 2 + 1)) / 6;
-                if let Some(img) = index.decode(idx) {
-                    let small = image::imageops::resize(&img, 96, 54, image::imageops::FilterType::Triangle);
-                    let color = ColorImage::from_rgba_unmultiplied([96, 54], small.as_raw());
-                    frames.push(ctx.load_texture(
-                        format!("thumb-{}-{}", asset.id, k),
-                        color,
-                        TextureOptions::LINEAR,
-                    ));
+            self.thumb_pending.insert(asset.id);
+            let tx = self.thumb_tx.clone();
+            let cache = self.cache_dir.clone();
+            std::thread::spawn(move || {
+                let mut frames: Vec<image::RgbaImage> = Vec::new();
+                if let Ok(index) = Mjpeg::open(&proxy_video_path(&cache, &asset)) {
+                    let n = index.frame_count();
+                    for k in 0..3usize {
+                        let idx = (n.saturating_sub(1) * (k * 2 + 1)) / 6;
+                        if let Some(img) = index.decode(idx) {
+                            frames.push(image::imageops::resize(&img, 96, 54, image::imageops::FilterType::Triangle));
+                        }
+                    }
+                }
+                let _ = tx.send(ThumbDone { asset_id: asset.id, frames });
+            });
+        }
+        if !self.thumb_pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(25));
+        }
+    }
+
+    /// Preview frames are composed on a worker thread. The UI sends the newest
+    /// request only and uploads the finished frame when it arrives.
+    fn spawn_preview_worker(cache_dir: PathBuf) -> PreviewWorker {
+        let (tx, job_rx) = mpsc::channel::<PreviewJob>();
+        let (done_tx, rx) = mpsc::channel::<PreviewDone>();
+        std::thread::spawn(move || {
+            let mut engine = PreviewEngine::new(cache_dir);
+            while let Ok(mut job) = job_rx.recv() {
+                while let Ok(newer) = job_rx.try_recv() {
+                    job = newer;
+                }
+                let mut img = engine.render(&job.project, job.time, 1280, 720);
+                if job.project.watermark_enabled && job.project.watermark_mode != WatermarkMode::Off {
+                    dogcut_core::keyer::apply_watermark_preview(&mut img, job.project.watermark_mode, job.project.watermark_box);
+                }
+                let pick_frame = if job.pick { Some(img.clone()) } else { None };
+                if done_tx
+                    .send(PreviewDone { seq: job.seq, key: job.key, image: img, pick_frame })
+                    .is_err()
+                {
+                    break;
                 }
             }
-            if !frames.is_empty() {
-                self.thumbs.insert(asset.id, frames);
+        });
+        PreviewWorker {
+            tx,
+            rx,
+            next_seq: 1,
+            pending_key: None,
+            pending_seq: 0,
+        }
+    }
+
+    pub(crate) fn poll_preview(&mut self, ctx: &egui::Context) {
+        let frame_key = ((self.playhead * 30.0).floor().max(0.0) as u64, self.preview_rev);
+        let mut latest: Option<PreviewDone> = None;
+        while let Ok(done) = self.preview_worker.rx.try_recv() {
+            latest = Some(done);
+        }
+        if let Some(done) = latest {
+            if done.seq == self.preview_worker.pending_seq {
+                self.preview_worker.pending_key = None;
             }
+            if done.key == frame_key {
+                let (w, h) = done.image.dimensions();
+                let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], done.image.as_raw());
+                if let Some(tex) = &mut self.preview_tex {
+                    tex.set(color, TextureOptions::LINEAR);
+                } else {
+                    self.preview_tex = Some(ctx.load_texture("preview", color, TextureOptions::LINEAR));
+                }
+                self.preview_key = frame_key;
+                self.preview_frame = if self.pick_color_mode { done.pick_frame } else { None };
+            }
+        }
+        if frame_key != self.preview_key && self.preview_worker.pending_key != Some(frame_key) {
+            let seq = self.preview_worker.next_seq;
+            self.preview_worker.next_seq += 1;
+            let job = PreviewJob {
+                seq,
+                key: frame_key,
+                project: self.project.clone(),
+                time: self.playhead,
+                pick: self.pick_color_mode,
+            };
+            if self.preview_worker.tx.send(job).is_ok() {
+                self.preview_worker.pending_key = Some(frame_key);
+                self.preview_worker.pending_seq = seq;
+            }
+        }
+        if self.preview_worker.pending_key.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(5));
         }
     }
 
@@ -1439,6 +1918,7 @@ impl DogCutApp {
         self.poll_export();
         self.update_playback(ctx);
         self.sample_memory();
+        self.poll_preview(ctx);
         self.run_mem_test_step(ctx);
         self.handle_dropped(ctx);
         self.handle_shortcuts(ctx);
@@ -1451,6 +1931,8 @@ impl DogCutApp {
             Screen::Editor => {
                 self.ensure_thumbs(ctx);
                 self.editor_ui(ctx);
+                self.handle_asset_drag(ctx);
+                self.draw_asset_drag_overlay(ctx);
             }
         }
         self.drop_overlay(ctx);
@@ -1614,10 +2096,10 @@ pub(crate) fn draw_drop_overlay(ctx: &egui::Context) {
     let screen = ctx.screen_rect();
     painter.rect_filled(screen, egui::Rounding::ZERO, Color32::from_black_alpha(170));
     let card = Rect::from_center_size(screen.center(), egui::vec2(420.0, 130.0));
-    painter.rect_filled(card, egui::Rounding::same(10.0), Color32::from_rgb(22, 22, 23));
-    painter.rect_stroke(card, egui::Rounding::same(10.0), egui::Stroke::new(1.5, Color32::from_rgb(150, 150, 150)));
+    rr_fill(&painter, card, 10.0, Color32::from_rgb(22, 22, 23));
+    rr_stroke(&painter, card, 10.0, egui::Stroke::new(1.5, Color32::from_rgb(150, 150, 150)));
     painter.text(card.center() + egui::vec2(0.0, -12.0), egui::Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), TEXT);
-    painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Video or audio files", FontId::new(12.5, egui::FontFamily::Proportional), TEXT_2);
+    painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Photos, videos and audio files", FontId::new(12.5, egui::FontFamily::Proportional), TEXT_2);
 }
 
 /// Headless timing of the main clicks. It runs the real UI code and one
@@ -1657,10 +2139,76 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
     run_frame(ctx, &mut app);
     out.push(("open project".into(), t.elapsed().as_secs_f64() * 1000.0));
 
+    // New empty project flow: open the editor with no media, then add a photo
+    // and music after the project was started.
     let t = Instant::now();
-    app.start_blank_project("New video");
+    app.new_empty_project();
     run_frame(ctx, &mut app);
-    out.push(("new project".into(), t.elapsed().as_secs_f64() * 1000.0));
+    out.push(("new empty project".into(), t.elapsed().as_secs_f64() * 1000.0));
+    if app.project.total_duration() > 0.0 || !app.project.assets.is_empty() {
+        out.push(("empty project check FAILED".into(), 999.0));
+    }
+
+    let photo_path = work.join("sample-photo.png");
+    let mut photo_id = None;
+    if photo_path.is_file() {
+        let t = Instant::now();
+        if let Ok(asset) = prepare_asset(&tools, &cache, &photo_path) {
+            let key = asset.cache_key.clone();
+            app.add_ready_asset(asset);
+            run_frame(ctx, &mut app);
+            photo_id = app.project.asset_by_key(&key).map(|a| a.id);
+        }
+        out.push(("add photo to empty project".into(), t.elapsed().as_secs_f64() * 1000.0));
+    }
+    let t = Instant::now();
+    if let Ok(audio) = prepare_asset(&tools, &cache, &aud.path) {
+        app.add_ready_asset(audio);
+    }
+    run_frame(ctx, &mut app);
+    out.push(("add music to empty project".into(), t.elapsed().as_secs_f64() * 1000.0));
+    {
+        let has_photo = app
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .flat_map(|t| t.clips.iter())
+            .any(|c| app.project.asset(c.asset_id).map(|a| a.is_image).unwrap_or(false));
+        let has_audio = app
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Audio)
+            .any(|t| !t.clips.is_empty());
+        if !has_photo || !has_audio {
+            out.push(("empty project add media check FAILED".into(), 999.0));
+        }
+    }
+    if let Some(pid) = photo_id {
+        // Drop the photo on the top overlay row of the timeline.
+        run_frame(ctx, &mut app);
+        let pos = Pos2::new(app.tl_content.left() + 40.0, app.tl_tracks_top + 14.0);
+        let t = Instant::now();
+        app.drop_asset_on_timeline(pid, pos);
+        run_frame(ctx, &mut app);
+        out.push(("drop photo on overlay track".into(), t.elapsed().as_secs_f64() * 1000.0));
+        let videos: Vec<usize> = app
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == TrackKind::Video)
+            .map(|(i, _)| i)
+            .collect();
+        let overlay_ok = videos
+            .get(1)
+            .map(|&ti| app.project.tracks[ti].clips.iter().any(|c| c.asset_id == pid))
+            .unwrap_or(false);
+        if !overlay_ok {
+            out.push(("overlay track drop check FAILED".into(), 999.0));
+        }
+    }
 
     let t = Instant::now();
     if let Ok(asset) = prepare_asset(&tools, &cache, &vid.path) {
@@ -1761,5 +2309,11 @@ pub(crate) fn run_frame(ctx: &egui::Context, app: &mut DogCutApp) {
     let mut input = egui::RawInput::default();
     input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1440.0, 900.0)));
     let _ = ctx.run(input, |ctx| app.ui_root(ctx));
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+
 }
 

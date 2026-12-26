@@ -28,6 +28,7 @@ impl DogCutApp {
                 let mut open_path = None;
                 let mut go_new = false;
                 let mut go_open = false;
+                let mut go_empty = false;
 
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
@@ -66,6 +67,10 @@ impl DogCutApp {
                                 go_new = true;
                             }
                             ui.add_space(6.0);
+                            if ghost_button(ui, "Start empty project", false).clicked() {
+                                go_empty = true;
+                            }
+                            ui.add_space(2.0);
                             if ghost_button(ui, "Open project file...", false).clicked() {
                                 go_open = true;
                             }
@@ -79,8 +84,8 @@ impl DogCutApp {
                         if entries.is_empty() {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 118.0), Sense::hover());
                             let p = ui.painter_at(card);
-                            p.rect_filled(card, Rounding::same(9.0), Color32::from_rgb(19, 19, 20));
-                            p.rect_stroke(card, Rounding::same(9.0), Stroke::new(1.0, BORDER_SOFT));
+                            rr_fill(&p, card, 9.0, Color32::from_rgb(19, 19, 20));
+                            rr_stroke(&p, card, 9.0, Stroke::new(1.0, BORDER_SOFT));
                             p.text(
                                 card.center() + Vec2::new(0.0, -10.0),
                                 Align2::CENTER_CENTER,
@@ -110,15 +115,16 @@ impl DogCutApp {
                                         let hovered = resp.hovered();
                                         let p = ui.painter_at(row);
                                         let fill = if hovered { Color32::from_rgb(30, 30, 31) } else { Color32::from_rgb(20, 20, 21) };
-                                        p.rect_filled(row, Rounding::same(9.0), fill);
-                                        p.rect_stroke(
+                                        rr_fill(&p, row, 9.0, fill);
+                                        rr_stroke(
+                                            &p,
                                             row,
-                                            Rounding::same(9.0),
+                                            9.0,
                                             Stroke::new(1.0, if hovered { Color32::from_rgb(82, 82, 84) } else { BORDER_SOFT }),
                                         );
                                         // Film mark.
                                         let mark = Rect::from_min_size(row.left_top() + Vec2::new(14.0, 16.0), Vec2::new(58.0, 38.0));
-                                        p.rect_filled(mark, Rounding::same(5.0), Color32::from_rgb(36, 36, 38));
+                                        rr_fill(&p, mark, 5.0, Color32::from_rgb(36, 36, 38));
                                         let c = mark.center();
                                         p.add(egui::Shape::convex_polygon(
                                             vec![
@@ -192,6 +198,9 @@ impl DogCutApp {
                         s.menu_open = false;
                     });
                 }
+                if go_empty {
+                    self.timed("New project", |s| s.new_empty_project());
+                }
                 if go_open {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("DogCut project", &["dogcut"])
@@ -235,6 +244,7 @@ impl DogCutApp {
                 let mut create: Option<PathBuf> = None;
                 let mut browse = false;
                 let mut back = false;
+                let mut empty = false;
 
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
@@ -243,7 +253,7 @@ impl DogCutApp {
                         ui.add_space(20.0);
                         ui.label(egui::RichText::new("New video").size(22.0).strong().color(TEXT));
                         ui.label(
-                            egui::RichText::new("Pick a video or photo from your computer. Then click New.")
+                            egui::RichText::new("Pick a video or photo from your computer and click New, or start an empty project and add media later.")
                                 .size(12.5)
                                 .color(TEXT_3),
                         );
@@ -255,8 +265,8 @@ impl DogCutApp {
                         if files.is_empty() {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 140.0), Sense::hover());
                             let p = ui.painter_at(card);
-                            p.rect_filled(card, Rounding::same(9.0), Color32::from_rgb(19, 19, 20));
-                            p.rect_stroke(card, Rounding::same(9.0), Stroke::new(1.0, BORDER_SOFT));
+                            rr_fill(&p, card, 9.0, Color32::from_rgb(19, 19, 20));
+                            rr_stroke(&p, card, 9.0, Stroke::new(1.0, BORDER_SOFT));
                             p.text(card.center() + Vec2::new(0.0, -12.0), Align2::CENTER_CENTER, "No videos found", FontId::new(15.0, egui::FontFamily::Proportional), TEXT_2);
                             p.text(card.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Use Browse files below to pick a video from anywhere on your computer.", FontId::new(12.0, egui::FontFamily::Proportional), TEXT_3);
                         } else {
@@ -277,15 +287,16 @@ impl DogCutApp {
                                         } else {
                                             Color32::from_rgb(20, 20, 21)
                                         };
-                                        p.rect_filled(row, Rounding::same(8.0), fill);
-                                        p.rect_stroke(
+                                        rr_fill(&p, row, 8.0, fill);
+                                        rr_stroke(
+                                            &p,
                                             row,
-                                            Rounding::same(8.0),
+                                            8.0,
                                             Stroke::new(if is_sel { 1.6 } else { 1.0 }, if is_sel { TEXT } else if hovered { Color32::from_rgb(80, 80, 82) } else { BORDER_SOFT }),
                                         );
                                         // Play mark.
                                         let mark = Rect::from_min_size(row.left_top() + Vec2::new(14.0, 13.0), Vec2::new(58.0, 36.0));
-                                        p.rect_filled(mark, Rounding::same(5.0), Color32::from_rgb(36, 36, 38));
+                                        rr_fill(&p, mark, 5.0, Color32::from_rgb(36, 36, 38));
                                         let c = mark.center();
                                         p.add(egui::Shape::convex_polygon(
                                             vec![Pos2::new(c.x - 5.0, c.y - 7.0), Pos2::new(c.x + 8.0, c.y), Pos2::new(c.x - 5.0, c.y + 7.0)],
@@ -313,7 +324,7 @@ impl DogCutApp {
                         ui.horizontal(|ui| {
                             let can_new = self.selected_video.and_then(|i| self.video_files.get(i)).is_some();
                             ui.add_enabled_ui(can_new, |ui| {
-                                if big_primary_button(ui, "New", 150.0).clicked() {
+                                if big_primary_button(ui, "New", 120.0).clicked() {
                                     if let Some(i) = self.selected_video {
                                         if let Some(f) = self.video_files.get(i) {
                                             create = Some(f.path.clone());
@@ -321,12 +332,13 @@ impl DogCutApp {
                                     }
                                 }
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
+                            if big_primary_button(ui, "Start empty project", 196.0).clicked() {
+                                empty = true;
+                            }
+                            ui.add_space(4.0);
                             if ghost_button(ui, "Browse files...", false).clicked() {
                                 browse = true;
-                            }
-                            if !can_new {
-                                ui.label(egui::RichText::new("Select a video above first.").size(11.5).color(TEXT_3));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ghost_button(ui, "Back", false).clicked() {
@@ -334,6 +346,12 @@ impl DogCutApp {
                                 }
                             });
                         });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Start empty project opens the editor with no media. You can import or drop photos, videos and music at any time.")
+                                .size(11.0)
+                                .color(TEXT_3),
+                        );
                     });
                 });
 
@@ -347,6 +365,9 @@ impl DogCutApp {
                     if let Some(path) = picked {
                         create = Some(path);
                     }
+                }
+                if empty {
+                    self.timed("New project", |s| s.new_empty_project());
                 }
                 if let Some(path) = create {
                     self.timed("New project", |s| s.create_new_video(Some(path)));

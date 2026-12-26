@@ -139,7 +139,7 @@ impl DogCutApp {
                                         self.show_export = true;
                                     }
                                     "About DogCut" => {
-                                        self.status = "DogCut 0.2.1. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry.".into();
+                                        self.status = "DogCut 0.2.2. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry.".into();
                                     }
                                     _ => {}
                                 }
@@ -176,11 +176,11 @@ impl DogCutApp {
                             let hovered = resp.hovered();
                             let p = ui.painter_at(rect);
                             if selected {
-                                p.rect_filled(rect, Rounding::same(5.0), Color32::from_rgb(40, 40, 42));
+                                rr_fill(&p, rect, 5.0, Color32::from_rgb(40, 40, 42));
                                 let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(2.5, rect.height() - 18.0));
-                                p.rect_filled(bar, Rounding::same(1.0), TEXT);
+                                rr_fill(&p, bar, 1.0, TEXT);
                             } else if hovered {
-                                p.rect_filled(rect, Rounding::same(5.0), Color32::from_rgb(31, 31, 33));
+                                rr_fill(&p, rect, 5.0, Color32::from_rgb(31, 31, 33));
                             }
                             let color = if selected { TEXT } else if hovered { Color32::from_rgb(205, 205, 205) } else { TEXT_2 };
                             let icon_center = Pos2::new(rect.center().x, rect.top() + 13.5);
@@ -209,7 +209,7 @@ fn menu_row(ui: &mut Ui, label: &str, hint: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
     let p = ui.painter_at(rect);
     if resp.hovered() {
-        p.rect_filled(rect, Rounding::same(5.0), HOVER);
+        rr_fill(&p, rect, 5.0, HOVER);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     p.text(
@@ -236,7 +236,7 @@ pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Co
     match tab {
         ToolTab::Media => {
             let r = Rect::from_center_size(c + Vec2::new(0.0, 0.0), Vec2::new(18.0, 13.0));
-            p.rect_stroke(r, Rounding::same(2.0), stroke);
+            rr_stroke(p, r, 2.0, stroke);
             p.add(egui::Shape::convex_polygon(
                 vec![
                     c + Vec2::new(-2.5, -3.5),
@@ -277,15 +277,16 @@ pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Co
                 color,
                 Stroke::NONE,
             ));
-            p.rect_stroke(
+            rr_stroke(
+                p,
                 Rect::from_center_size(c + Vec2::new(4.0, 0.0), Vec2::new(7.5, 11.0)),
-                Rounding::same(1.0),
+                1.0,
                 stroke,
             );
         }
         ToolTab::Captions => {
             let r = Rect::from_center_size(c, Vec2::new(20.0, 13.0));
-            p.rect_stroke(r, Rounding::same(3.0), stroke);
+            rr_stroke(p, r, 3.0, stroke);
             p.text(c, Align2::CENTER_CENTER, "CC", FontId::new(8.5, egui::FontFamily::Proportional), color);
         }
         ToolTab::Filters => {
@@ -295,7 +296,7 @@ pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Co
         }
         ToolTab::GreenScreen => {
             let r = Rect::from_center_size(c, Vec2::new(18.0, 14.0));
-            p.rect_stroke(r, Rounding::same(2.0), stroke);
+            rr_stroke(p, r, 2.0, stroke);
             p.line_segment([c + Vec2::new(-5.5, 4.5), c + Vec2::new(5.5, -4.5)], Stroke::new(1.6, color));
             p.circle_filled(c + Vec2::new(-4.5, 3.5), 1.4, color);
         }
@@ -313,7 +314,7 @@ pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Co
         }
         ToolTab::Watermark => {
             let r = Rect::from_center_size(c + Vec2::new(0.0, 0.5), Vec2::new(19.0, 13.0));
-            p.rect_stroke(r, Rounding::same(2.0), stroke);
+            rr_stroke(p, r, 2.0, stroke);
             p.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "W", FontId::new(8.5, egui::FontFamily::Proportional), color);
             p.line_segment([c + Vec2::new(5.5, -7.0), c + Vec2::new(9.5, -3.0)], Stroke::new(1.4, color));
             p.line_segment([c + Vec2::new(9.5, -7.0), c + Vec2::new(5.5, -3.0)], Stroke::new(1.4, color));
