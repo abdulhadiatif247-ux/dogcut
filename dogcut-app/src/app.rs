@@ -2,6 +2,7 @@ use crate::audio::AudioEngine;
 use crate::theme::{self, *};
 use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_video, ExportOptions};
+use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
 };
@@ -55,14 +56,14 @@ pub(crate) const TOOL_TABS: [ToolTab; 13] = [
     ToolTab::Text,
     ToolTab::Stickers,
     ToolTab::Effects,
+    ToolTab::Transitions,
+    ToolTab::Captions,
+    ToolTab::Filters,
     ToolTab::GreenScreen,
     ToolTab::ColorKey,
     ToolTab::BgRemove,
     ToolTab::Watermark,
     ToolTab::Silence,
-    ToolTab::Transitions,
-    ToolTab::Captions,
-    ToolTab::Filters,
 ];
 
 impl ToolTab {
@@ -103,6 +104,11 @@ pub(crate) enum InspectorTab {
     Speed,
     Animation,
     Adjust,
+    Ai,
+    Text,
+    Tracking,
+    Tts,
+    Avatar,
 }
 
 pub(crate) struct ImportResult {
@@ -215,15 +221,14 @@ pub(crate) struct MemTest {
     pub start: u64,
 }
 
-#[derive(Clone)]
-pub(crate) struct ProjectEntry {
+/// Small frame picker window for a project card cover.
+pub(crate) struct CoverPicker {
     pub path: PathBuf,
-    pub name: String,
-    pub modified: SystemTime,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
+    pub project: Project,
     pub duration: f64,
+    pub time: f64,
+    pub tex: Option<TextureHandle>,
+    pub tex_time: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -290,7 +295,7 @@ pub struct DogCutApp {
     pub(crate) renaming: bool,
     pub(crate) name_buf: String,
     pub(crate) preview_zoom: f32,
-    pub(crate) projects: Vec<ProjectEntry>,
+    pub(crate) projects: Vec<ProjectCard>,
     pub(crate) video_files: Vec<VideoFile>,
     pub(crate) selected_video: Option<usize>,
     pub(crate) action_times: Vec<(String, f64)>,
@@ -303,6 +308,32 @@ pub struct DogCutApp {
     pub(crate) box_before: Option<Project>,
     pub(crate) preview_frame: Option<image::RgbaImage>,
     pub(crate) silence_threshold_db: f32,
+    // 0.3.0: project cards, cover picker, context menu and dialogs.
+    pub(crate) home_selected: Option<PathBuf>,
+    pub(crate) home_menu: Option<(PathBuf, Pos2)>,
+    pub(crate) home_rename: Option<(PathBuf, String)>,
+    pub(crate) home_delete: Option<PathBuf>,
+    pub(crate) cover_picker: Option<CoverPicker>,
+    pub(crate) card_tex: HashMap<String, TextureHandle>,
+    // 0.3.0: right sidebar state and layout check.
+    pub(crate) tool_panel_visible: bool,
+    pub(crate) inspector_rect: Rect,
+    pub(crate) inspector_content_right: f32,
+    pub(crate) text_subtab: u8,
+    pub(crate) transform_open: bool,
+    pub(crate) font_picker_open: bool,
+    pub(crate) uniform_scale: bool,
+    pub(crate) font_list: Option<Vec<(String, String)>>,
+    pub(crate) fonts_def: Option<egui::FontDefinitions>,
+    // 0.3.0: offline text to speech.
+    pub(crate) tts_voices: Option<Vec<crate::tts::Voice>>,
+    pub(crate) tts_voice: usize,
+    pub(crate) tts_rate: i32,
+    pub(crate) tts_rx: Option<Receiver<Result<PathBuf, String>>>,
+    pub(crate) tts_busy: bool,
+    pub(crate) tts_msg: String,
+    pub(crate) tts_place_at: Option<f64>,
+    pub(crate) tts_wav_counter: u32,
     // Timeline geometry from the last frame, used for media drag and drop.
     pub(crate) tl_content: Rect,
     pub(crate) tl_tracks_top: f32,
@@ -412,6 +443,29 @@ impl DogCutApp {
             box_before: None,
             preview_frame: None,
             silence_threshold_db: -40.0,
+            home_selected: None,
+            home_menu: None,
+            home_rename: None,
+            home_delete: None,
+            cover_picker: None,
+            card_tex: HashMap::new(),
+            tool_panel_visible: true,
+            inspector_rect: Rect::NOTHING,
+            inspector_content_right: 0.0,
+            text_subtab: 0,
+            transform_open: true,
+            font_picker_open: false,
+            uniform_scale: true,
+            font_list: None,
+            fonts_def: None,
+            tts_voices: None,
+            tts_voice: 0,
+            tts_rate: 0,
+            tts_rx: None,
+            tts_busy: false,
+            tts_msg: String::new(),
+            tts_place_at: None,
+            tts_wav_counter: 0,
             tl_content: Rect::NOTHING,
             tl_tracks_top: 0.0,
             tl_display: Vec::new(),
@@ -588,30 +642,7 @@ impl DogCutApp {
     // ------------------------------------------------------------------
 
     pub(crate) fn refresh_projects(&mut self) {
-        self.projects.clear();
-        if let Ok(rd) = std::fs::read_dir(&self.projects_dir) {
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("dogcut")) != Some(true) {
-                    continue;
-                }
-                let Ok(project) = Project::load(&path) else { continue };
-                let modified = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(UNIX_EPOCH);
-                self.projects.push(ProjectEntry {
-                    path,
-                    name: project.name.clone(),
-                    modified,
-                    width: project.width,
-                    height: project.height,
-                    fps: project.fps,
-                    duration: project.total_duration(),
-                });
-            }
-        }
-        self.projects.sort_by(|a, b| b.modified.cmp(&a.modified));
+        self.projects = library::list_projects(&self.projects_dir);
     }
 
     pub(crate) fn refresh_video_files(&mut self) {
@@ -911,9 +942,27 @@ impl DogCutApp {
         let name = asset.name.clone();
         self.adopt_video_format(&asset);
         let first_clip = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        let is_voice = name.starts_with("voice-");
+        let voice_dur = asset.duration;
+        let asset_kind = asset.kind;
         let id = self.project.add_asset(asset);
         self.load_audio_for(id);
-        if let Some(cid) = self.project.append_asset(id) {
+        // A voice made by Text to speech goes to the audio track at the text
+        // start when there is room, otherwise at the end of the track.
+        let mut placed = None;
+        if is_voice && asset_kind == TrackKind::Audio {
+            if let Some(start) = self.tts_place_at.take() {
+                if let Some(ti) = self.project.tracks.iter().position(|t| t.kind == TrackKind::Audio) {
+                    if let Some(s) = Self::resolve_drop_start(&self.project, ti, None, start, voice_dur) {
+                        placed = self.project.add_clip(ti, id, s, 0.0, voice_dur, 1.0);
+                    }
+                }
+            }
+        }
+        if placed.is_none() {
+            placed = self.project.append_asset(id);
+        }
+        if let Some(cid) = placed {
             self.selected_clip = Some(cid);
             self.selected_overlay = None;
             self.status = format!("Added {name}");
@@ -1284,8 +1333,12 @@ impl DogCutApp {
     }
 
     pub(crate) fn set_tool_tab(&mut self, tab: ToolTab) {
-        if self.active_tab != tab {
+        if self.active_tab == tab && self.tool_panel_visible {
+            // Clicking the active tool again closes its panel.
+            self.tool_panel_visible = false;
+        } else {
             self.active_tab = tab;
+            self.tool_panel_visible = true;
         }
     }
 
@@ -1510,13 +1563,19 @@ impl DogCutApp {
         let remaining = (self.total_duration() - start).max(0.0);
         let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
         self.push_undo();
+        let avatar = matches!(
+            shape,
+            StickerShape::AvatarRound | StickerShape::AvatarCat | StickerShape::AvatarBot | StickerShape::AvatarStar
+        );
+        let size = if avatar { 0.30 } else { 0.22 };
         let oid = self
             .project
-            .add_overlay(OverlayKind::Sticker, "", shape, start, duration, 0.5, 0.45, 0.22);
+            .add_overlay(OverlayKind::Sticker, "", shape, start, duration, 0.5, 0.42, size);
         self.selected_overlay = Some(oid);
         self.selected_clip = None;
-        self.status = "Added sticker".into();
+        self.status = if avatar { "Added avatar overlay (plain code drawing, no AI model)".into() } else { "Added sticker".into() };
         self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
         self.auto_save();
     }
 
@@ -1544,6 +1603,130 @@ impl DogCutApp {
         if id.is_some() {
             self.selected_clip = None;
             self.selected_track = None;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 0.3.0: overlay text editing, keyframes, TTS, project card actions
+    // ------------------------------------------------------------------
+
+    /// Time inside an overlay at the playhead, in seconds from its start.
+    pub(crate) fn overlay_local_time(&self, id: u64) -> f64 {
+        let start = self.project.overlay(id).map(|o| o.start).unwrap_or(0.0);
+        (self.playhead - start).max(0.0)
+    }
+
+    /// Change one overlay. Pushes an undo step when `push_undo` is true and
+    /// refreshes the preview and the saved project file.
+    pub(crate) fn edit_overlay(
+        &mut self,
+        id: u64,
+        push_undo: bool,
+        f: impl FnOnce(&mut dogcut_core::model::Overlay),
+    ) {
+        if push_undo {
+            self.push_undo();
+        }
+        if let Some(o) = self.project.overlay_mut(id) {
+            f(o);
+        }
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
+    /// Add or remove a keyframe at the playhead, holding scale, position,
+    /// rotation and opacity.
+    pub(crate) fn toggle_overlay_keyframe(&mut self, id: u64) {
+        let t = self.overlay_local_time(id);
+        self.push_undo();
+        let mut added = true;
+        if let Some(o) = self.project.overlay_mut(id) {
+            if o.remove_keyframe_at(t) {
+                added = false;
+            } else {
+                o.add_keyframe(t);
+            }
+        }
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+        self.status = if added {
+            format!("Keyframe added at {:.2}s", self.playhead)
+        } else {
+            format!("Keyframe removed at {:.2}s", self.playhead)
+        };
+    }
+
+    /// Create an offline voice WAV on a worker thread, then import it on the
+    /// audio track at `place_at` timeline seconds.
+    pub(crate) fn start_tts(&mut self, text: String, voice_id: Option<String>, place_at: f64) {
+        if self.tts_busy {
+            return;
+        }
+        if !crate::tts::available() {
+            self.tts_msg = "Text to speech uses the built-in Windows voices. It is only available on Windows.".into();
+            return;
+        }
+        self.tts_wav_counter += 1;
+        let dir = self.cache_dir.join("tts");
+        let _ = std::fs::create_dir_all(&dir);
+        let out = dir.join(format!("voice-{}.wav", self.tts_wav_counter));
+        let _ = std::fs::remove_file(&out);
+        let (tx, rx) = mpsc::channel();
+        self.tts_rx = Some(rx);
+        self.tts_busy = true;
+        self.tts_msg = "Making voice...".into();
+        self.tts_place_at = Some(place_at.max(0.0));
+        let rate = self.tts_rate;
+        std::thread::spawn(move || {
+            let res = crate::tts::synthesize(&text, voice_id.as_deref(), rate, &out).map(|_| out);
+            let _ = tx.send(res);
+        });
+    }
+
+    pub(crate) fn poll_tts(&mut self) {
+        let msg = self.tts_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        if let Some(res) = msg {
+            self.tts_rx = None;
+            self.tts_busy = false;
+            match res {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    self.tts_msg = format!("Voice ready. Adding {name}.");
+                    self.queue_import(vec![path]);
+                }
+                Err(e) => {
+                    self.tts_msg = e;
+                    self.tts_place_at = None;
+                }
+            }
+        }
+    }
+
+    /// Open the project folder in Explorer with the project file selected.
+    /// Explorer is a GUI program and is started hidden (no console window).
+    pub(crate) fn reveal_in_folder(&mut self, path: &Path) {
+        #[cfg(windows)]
+        {
+            let arg = format!("/select,{}", path.to_string_lossy());
+            let res = dogcut_core::process::hidden_command("explorer.exe")
+                .arg(arg)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            match res {
+                Ok(_) => self.status = "Opened the project folder".into(),
+                Err(e) => self.status = format!("Could not open the folder: {e}"),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.status = format!("Project file: {}", path.display());
         }
     }
 
@@ -1916,6 +2099,7 @@ impl DogCutApp {
     pub fn ui_root(&mut self, ctx: &egui::Context) {
         self.poll_imports();
         self.poll_export();
+        self.poll_tts();
         self.update_playback(ctx);
         self.sample_memory();
         self.poll_preview(ctx);
@@ -2278,9 +2462,125 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             InspectorTab::Speed,
             InspectorTab::Animation,
             InspectorTab::Adjust,
+            InspectorTab::Ai,
         ] {
             app.inspector_tab = tab;
             run_frame(ctx, &mut app);
+        }
+    }
+    // 0.3.0: right sidebar layout at 1366x768 with nothing clipped.
+    match check_sidebar_layout(ctx, &mut app) {
+        Ok(()) => out.push(("sidebar layout 1366x768".into(), 0.0)),
+        Err(e) => out.push((format!("sidebar layout check FAILED: {e}"), 999.0)),
+    }
+    // 0.3.0: text presets, bubbles and effects through the real UI code.
+    app.selected_clip = None;
+    app.add_text_overlay(OverlayKind::Text);
+    if let Some(oid) = app.selected_overlay {
+        for sub in 0..3u8 {
+            app.text_subtab = sub;
+            run_frame(ctx, &mut app);
+        }
+        for preset in [1u32, 14, 20, 26] {
+            let t = Instant::now();
+            app.edit_overlay(oid, true, |o| dogcut_core::art::apply_style_preset(o, preset));
+            run_frame(ctx, &mut app);
+            out.push((format!("text style preset {preset}"), t.elapsed().as_secs_f64() * 1000.0));
+        }
+        for bubble in [1u32, 4, 5, 10, 16] {
+            let t = Instant::now();
+            app.edit_overlay(oid, true, |o| dogcut_core::art::apply_bubble_preset(o, bubble));
+            run_frame(ctx, &mut app);
+            out.push((format!("bubble preset {bubble}"), t.elapsed().as_secs_f64() * 1000.0));
+        }
+        for effect in [1u32, 3, 4, 6, 9, 15] {
+            let t = Instant::now();
+            app.edit_overlay(oid, true, |o| dogcut_core::art::apply_effect_preset(o, effect));
+            run_frame(ctx, &mut app);
+            out.push((format!("text effect {effect}"), t.elapsed().as_secs_f64() * 1000.0));
+        }
+        // Keyframe diamonds at the playhead: add one at the overlay start,
+        // then move the playhead and change position and scale.
+        let (start, dur) = app
+            .project
+            .overlay(oid)
+            .map(|o| (o.start, o.duration.max(0.1)))
+            .unwrap_or((0.0, 3.0));
+        app.playhead = start;
+        app.toggle_overlay_keyframe(oid);
+        let t2 = (dur * 0.6).min(dur - 0.02).max(0.02);
+        app.playhead = start + t2;
+        app.edit_overlay(oid, false, |o| {
+            let i = o.add_keyframe(t2);
+            o.keyframes[i].x = 0.75;
+            o.keyframes[i].scale = 1.6;
+        });
+        app.toggle_overlay_keyframe(oid);
+        app.toggle_overlay_keyframe(oid);
+        run_frame(ctx, &mut app);
+        let has_kf = app.project.overlay(oid).map(|o| o.keyframes.len() >= 2).unwrap_or(false);
+        if !has_kf {
+            out.push(("keyframe diamond check FAILED".into(), 999.0));
+        }
+        run_frame(ctx, &mut app);
+    }
+    // 0.3.0: home screen with project cards, cover and right-click actions.
+    app.back_to_home();
+    run_frame(ctx, &mut app);
+    app.refresh_projects();
+    if !app.projects.is_empty() {
+        let card = app.projects.iter().find(|c| c.duration > 0.1).cloned().unwrap_or_else(|| app.projects[0].clone());
+        app.home_selected = Some(card.path.clone());
+        let t = Instant::now();
+        let cover_ok = dogcut_core::library::set_cover_frame(&card.path, Some(0.5)).is_ok();
+        out.push(("project card cover".into(), t.elapsed().as_secs_f64() * 1000.0));
+        if !cover_ok || dogcut_core::library::cover_image_from_file(&card.path, &cache, None).is_none() {
+            out.push(("project card thumbnail check FAILED".into(), 999.0));
+        }
+        let t = Instant::now();
+        let dup = dogcut_core::library::duplicate_project(&card.path, &projects_dir);
+        out.push(("project card duplicate".into(), t.elapsed().as_secs_f64() * 1000.0));
+        if let Ok(d) = dup {
+            let ren = dogcut_core::library::rename_project(&d, &projects_dir, "Bench renamed");
+            out.push(("project card rename".into(), 0.0));
+            if let Ok(r) = ren {
+                let _ = dogcut_core::library::delete_project(&r);
+                out.push(("project card delete".into(), 0.0));
+            } else {
+                out.push(("project card rename check FAILED".into(), 999.0));
+            }
+        } else {
+            out.push(("project card duplicate check FAILED".into(), 999.0));
+        }
+        app.refresh_projects();
+        run_frame(ctx, &mut app);
+    }
+    // Home context menu and dialogs open once to catch runtime problems.
+    let menu_card = app.projects.first().map(|c| c.path.clone());
+    app.home_menu = menu_card.clone().map(|p| (p, Pos2::new(420.0, 320.0)));
+    run_frame(ctx, &mut app);
+    app.home_menu = None;
+    app.home_rename = menu_card.clone().map(|p| (p, "Bench".to_string()));
+    run_frame(ctx, &mut app);
+    app.home_rename = None;
+    app.home_delete = menu_card.clone();
+    run_frame(ctx, &mut app);
+    app.home_delete = None;
+    if let Some(p) = menu_card.clone() {
+        if let Ok(project) = Project::load(&p) {
+            let duration = project.total_duration().max(0.0);
+            let mut picker = CoverPicker {
+                path: p,
+                project,
+                duration,
+                time: 0.4_f64.min(duration),
+                tex: None,
+                tex_time: None,
+            };
+            picker.tex_time = None;
+            app.cover_picker = Some(picker);
+            run_frame(ctx, &mut app);
+            app.cover_picker = None;
         }
     }
     app.show_perf = true;
@@ -2306,9 +2606,61 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
 }
 
 pub(crate) fn run_frame(ctx: &egui::Context, app: &mut DogCutApp) {
+    run_frame_size(ctx, app, 1440.0, 900.0);
+}
+
+pub(crate) fn run_frame_size(ctx: &egui::Context, app: &mut DogCutApp, w: f32, h: f32) {
     let mut input = egui::RawInput::default();
-    input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1440.0, 900.0)));
+    input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h)));
     let _ = ctx.run(input, |ctx| app.ui_root(ctx));
+}
+
+/// Headless layout check: the right sidebar must fit in a 1366 x 768 window at
+/// its fixed width, and no control inside it may stick out to the right.
+pub fn check_sidebar_layout(ctx: &egui::Context, app: &mut DogCutApp) -> Result<(), String> {
+    app.screen = Screen::Editor;
+    app.tool_panel_visible = true;
+    app.add_text_overlay(OverlayKind::Text);
+    if let Some(oid) = app.selected_overlay {
+        app.edit_overlay(oid, false, |o| {
+            o.text = "Sidebar fit check".into();
+        });
+    }
+    app.inspector_tab = InspectorTab::Text;
+    app.text_subtab = 0;
+    run_frame_size(ctx, app, 1366.0, 768.0);
+    let r = app.inspector_rect;
+    if r.width() < 320.0 || r.width() > 336.0 {
+        return Err(format!("right sidebar width is {:.1}px, expected about 330px", r.width()));
+    }
+    if r.right() > 1366.5 {
+        return Err(format!("right sidebar is cut off at the right edge (right = {:.1}px)", r.right()));
+    }
+    if r.left() < 1366.0 - 340.0 {
+        return Err(format!("right sidebar starts too far left ({:.1}px)", r.left()));
+    }
+    if app.inspector_content_right > r.right() + 0.5 {
+        return Err(format!(
+            "a control in the right sidebar is clipped (content right {:.1}px, panel right {:.1}px)",
+            app.inspector_content_right,
+            r.right()
+        ));
+    }
+    // Visit every text sub-tab and inspector tab at the small size too.
+    for sub in 0..3u8 {
+        app.text_subtab = sub;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+    }
+    for tab in [InspectorTab::Tracking, InspectorTab::Tts, InspectorTab::Avatar, InspectorTab::Animation] {
+        app.inspector_tab = tab;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+    }
+    app.inspector_tab = InspectorTab::Text;
+    run_frame_size(ctx, app, 1366.0, 768.0);
+    if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+        return Err("a control in a text sub-tab is clipped at 1366x768".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

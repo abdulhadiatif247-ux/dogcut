@@ -39,6 +39,9 @@ pub struct SelfTestReport {
     pub silence_after: f64,
     pub logo_ok: bool,
     pub empty_flow_ok: bool,
+    pub text_styles_ok: bool,
+    pub text_keyframes_ok: bool,
+    pub library_ok: bool,
     pub no_console_ok: bool,
     pub no_console_error: Option<String>,
     pub timings: Vec<(String, f64)>,
@@ -72,6 +75,9 @@ impl SelfTestReport {
             && self.silence_ok
             && self.logo_ok
             && self.empty_flow_ok
+            && self.text_styles_ok
+            && self.text_keyframes_ok
+            && self.library_ok
             && self.no_console_ok
     }
 }
@@ -668,6 +674,200 @@ fn test_empty_flow(
     Ok(true)
 }
 
+fn frame_diff(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
+    if a.dimensions() != b.dimensions() {
+        return 255.0;
+    }
+    let ar = a.as_raw();
+    let br = b.as_raw();
+    let pixels = (a.width() * a.height()) as f64;
+    if pixels <= 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f64;
+    for i in 0..(a.width() * a.height()) as usize {
+        let o = i * 4;
+        for c in 0..3 {
+            sum += (ar[o + c] as f64 - br[o + c] as f64).abs();
+        }
+    }
+    sum / (pixels * 3.0)
+}
+
+fn export_frame_image(
+    tools: &MediaTools,
+    video: &Path,
+    work_dir: &Path,
+    tag: &str,
+    at: f64,
+) -> Result<image::RgbaImage, String> {
+    let png = work_dir.join(format!("frame-{tag}.png"));
+    let _ = std::fs::remove_file(&png);
+    let at_s = format!("{at:.2}");
+    run_ffmpeg(
+        tools,
+        &[
+            "-y", "-v", "error", "-ss", &at_s, "-i", &video.to_string_lossy(),
+            "-frames:v", "1", &png.to_string_lossy(),
+        ],
+    )?;
+    let img = image::open(&png).map_err(|e| format!("Could not read {tag} frame: {e}"))?.to_rgba8();
+    let _ = std::fs::remove_file(&png);
+    Ok(img)
+}
+
+/// 0.3.0: text style presets, bubble presets and text effects must change the
+/// exported pixels, and keyframe animation must change the output over time.
+fn test_text_export_checks(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, bool), String> {
+    let plain_clip = work_dir.join("sample-plain.mp4");
+    if !plain_clip.is_file() {
+        return Err("Plain sample clip is missing for the text export test.".into());
+    }
+    let asset = prepare_asset(tools, cache_dir, &plain_clip)?;
+    let make = || {
+        let (mut p, _) = removal_project(&asset, 0.8);
+        p.width = 640;
+        p.height = 360;
+        p.fps = 30;
+        let oid = p.add_overlay(OverlayKind::Text, "DogCut", StickerShape::Circle, 0.0, 0.8, 0.5, 0.5, 0.14);
+        (p, oid)
+    };
+    let render = |tag: &str, p: &Project, at: f64| -> Result<image::RgbaImage, String> {
+        let out = work_dir.join(format!("selftest-text-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, ExportOptions::source(640, 360, 30), &out, |_, _| {})
+            .map_err(|e| format!("Text export '{tag}' failed: {e}"))?;
+        export_frame_image(tools, &out, work_dir, tag, at)
+    };
+
+    let (plain, oid) = make();
+    let base = render("plain", &plain, 0.35)?;
+
+    let mut style_p = plain.clone();
+    crate::art::apply_style_preset(style_p.overlay_mut(oid).unwrap(), 4);
+    let mut bubble_p = plain.clone();
+    crate::art::apply_bubble_preset(bubble_p.overlay_mut(oid).unwrap(), 4);
+    let mut neon_p = plain.clone();
+    crate::art::apply_effect_preset(neon_p.overlay_mut(oid).unwrap(), 1);
+    let mut rainbow_p = plain.clone();
+    crate::art::apply_effect_preset(rainbow_p.overlay_mut(oid).unwrap(), 15);
+    for (tag, p) in [("style", &style_p), ("bubble", &bubble_p), ("neon", &neon_p), ("rainbow", &rainbow_p)] {
+        let img = render(tag, p, 0.35)?;
+        let d = frame_diff(&base, &img);
+        if d < 0.1 {
+            return Err(format!("Text {tag} did not change the exported pixels (diff {d:.3})."));
+        }
+    }
+
+    // Keyframes: move the text from the left to the right between 0.0s and 0.7s.
+    let mut kp = plain.clone();
+    {
+        let ov = kp.overlay_mut(oid).unwrap();
+        ov.keyframes.push(crate::model::TextKeyframe {
+            id: 1,
+            time: 0.0,
+            scale: 1.0,
+            x: 0.18,
+            y: 0.5,
+            rotation: 0.0,
+            opacity: 1.0,
+        });
+        ov.keyframes.push(crate::model::TextKeyframe {
+            id: 2,
+            time: 0.7,
+            scale: 1.0,
+            x: 0.82,
+            y: 0.5,
+            rotation: 0.0,
+            opacity: 1.0,
+        });
+    }
+    let early = render("kf-early", &kp, 0.08)?;
+    let late = render("kf-late", &kp, 0.60)?;
+    let d = frame_diff(&early, &late);
+    if d < 1.0 {
+        return Err(format!("Keyframe animation did not change the exported frames (diff {d:.3})."));
+    }
+    Ok((true, true))
+}
+
+/// 0.3.0: project cards (real thumbnails), cover frame picking, rename,
+/// duplicate and delete, all through the shared library helpers.
+fn test_project_library(
+    cache_dir: &Path,
+    work_dir: &Path,
+    asset: &crate::model::Asset,
+) -> Result<bool, String> {
+    use crate::library;
+    let dir = work_dir.join("selftest-library");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let (mut p, _) = removal_project(asset, 0.8);
+    p.name = "Alpha".into();
+    let path = dir.join("Alpha.dogcut");
+    p.save(&path)?;
+
+    let cards = library::list_projects(&dir);
+    let card = cards.first().ok_or("No project card was found.")?;
+    if card.name != "Alpha" || card.duration < 0.5 {
+        return Err(format!("Project card is wrong: {} ({:.2}s)", card.name, card.duration));
+    }
+    let thumb = library::cover_image_from_file(&path, cache_dir, None)
+        .ok_or("Project card thumbnail could not be made.")?;
+    if thumb.dimensions() != (480, 270) {
+        return Err(format!("Project card thumbnail size is {:?}.", thumb.dimensions()));
+    }
+    let blank = image::RgbaImage::from_pixel(480, 270, image::Rgba([12, 12, 13, 255]));
+    if frame_diff(&thumb, &blank) < 2.0 {
+        return Err("Project card thumbnail is blank.".into());
+    }
+
+    // Cover frame picking: different timeline times give different frames,
+    // and the chosen cover is saved with the project.
+    let c1 = library::cover_image_from_file(&path, cache_dir, Some(0.05)).ok_or("cover frame 1 missing")?;
+    let c2 = library::cover_image_from_file(&path, cache_dir, Some(0.60)).ok_or("cover frame 2 missing")?;
+    if frame_diff(&c1, &c2) < 1.0 {
+        return Err("Cover frame picker does not show different frames.".into());
+    }
+    library::set_cover_frame(&path, Some(0.60))?;
+    if Project::load(&path)?.cover_frame != Some(0.60) {
+        return Err("Cover frame was not saved in the project.".into());
+    }
+    let saved = library::cover_image_from_file(&path, cache_dir, None).ok_or("saved cover missing")?;
+    if frame_diff(&saved, &c2) > 0.5 {
+        return Err("Saved cover frame is not used for the card thumbnail.".into());
+    }
+
+    // Rename, duplicate, list newest first, delete.
+    let renamed = library::rename_project(&path, &dir, "Beta")?;
+    if !renamed.is_file() || path.exists() || Project::load(&renamed)?.name != "Beta" {
+        return Err("Rename did not move and rename the project.".into());
+    }
+    let copy = library::duplicate_project(&renamed, &dir)?;
+    if !copy.is_file() || Project::load(&copy)?.name != "Beta copy" {
+        return Err("Duplicate did not make a copy.".into());
+    }
+    let cards = library::list_projects(&dir);
+    if cards.len() != 2 {
+        return Err(format!("Expected 2 project cards after duplicate, got {}.", cards.len()));
+    }
+    for w in cards.windows(2) {
+        if w[0].modified < w[1].modified {
+            return Err("Project cards are not sorted newest first.".into());
+        }
+    }
+    library::delete_project(&copy)?;
+    if copy.exists() || library::list_projects(&dir).len() != 1 {
+        return Err("Delete did not remove the project.".into());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(true)
+}
+
 /// End-to-end test with generated 1080p media. It checks import, preview
 /// frames and quality, audio mixing, export sizes, export quality against the
 /// source (PSNR, SSIM, bitrate) and action handling times. Used in CI.
@@ -821,6 +1021,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let (silence_ok, silence_before, silence_after) = test_silence_tool(tools, cache_dir, work_dir)?;
     let logo_ok = test_logo_cutout()?;
     let empty_flow_ok = test_empty_flow(tools, cache_dir, work_dir, &audio_asset)?;
+    let (text_styles_ok, text_keyframes_ok) = test_text_export_checks(tools, cache_dir, work_dir)?;
+    let library_ok = test_project_library(cache_dir, work_dir, &asset)?;
 
     Ok(SelfTestReport {
         import_ok: true,
@@ -853,6 +1055,9 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         silence_after,
         logo_ok,
         empty_flow_ok,
+        text_styles_ok,
+        text_keyframes_ok,
+        library_ok,
         no_console_ok: true,
         no_console_error: None,
         timings,
@@ -868,7 +1073,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -898,6 +1103,9 @@ pub fn format_report(r: &SelfTestReport) -> String {
         if r.silence_ok { "ok" } else { "failed" },
         if r.empty_flow_ok { "ok" } else { "failed" },
         if r.logo_ok { "ok" } else { "failed" },
+        if r.text_styles_ok { "ok" } else { "failed" },
+        if r.text_keyframes_ok { "ok" } else { "failed" },
+        if r.library_ok { "ok" } else { "failed" },
         if r.no_console_ok {
             "ok".to_string()
         } else {

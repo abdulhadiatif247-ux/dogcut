@@ -1,4 +1,5 @@
 use crate::app::{truncate_name, DogCutApp, ToolTab, TOOL_TABS};
+use crate::icons::{draw_icon, icon_button, icon_menu_row, Icon};
 use crate::theme::*;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
@@ -7,12 +8,32 @@ use eframe::egui::{
 #[cfg(not(windows))]
 use crate::rfd;
 
+pub(crate) fn tool_icon(tab: ToolTab) -> Icon {
+    match tab {
+        ToolTab::Media => Icon::Media,
+        ToolTab::Audio => Icon::Audio,
+        ToolTab::Text => Icon::Text,
+        ToolTab::Stickers => Icon::Stickers,
+        ToolTab::Effects => Icon::Effects,
+        ToolTab::Transitions => Icon::Transitions,
+        ToolTab::Captions => Icon::Captions,
+        ToolTab::Filters => Icon::Filters,
+        ToolTab::GreenScreen => Icon::Green,
+        ToolTab::ColorKey => Icon::Colour,
+        ToolTab::BgRemove => Icon::Background,
+        ToolTab::Watermark => Icon::Watermark,
+        ToolTab::Silence => Icon::Silence,
+    }
+}
+
 impl DogCutApp {
     pub(crate) fn editor_ui(&mut self, ctx: &egui::Context) {
         self.top_bar(ctx);
         self.timeline_panel(ctx);
         self.tool_column(ctx);
-        self.tool_panel(ctx);
+        if self.tool_panel_visible {
+            self.tool_panel(ctx);
+        }
         self.inspector_panel(ctx);
         self.preview_panel(ctx);
         self.main_menu(ctx);
@@ -34,6 +55,10 @@ impl DogCutApp {
                     Rounding::ZERO,
                 );
                 ui.horizontal_centered(|ui| {
+                    let resp = icon_button(ui, Icon::Home, Vec2::splat(30.0), false, "Back to projects");
+                    if resp.clicked() {
+                        self.timed("Back to menu", |s| s.back_to_home());
+                    }
                     if ghost_button(ui, "Menu", self.menu_open).clicked() {
                         self.menu_open = !self.menu_open;
                     }
@@ -99,25 +124,25 @@ impl DogCutApp {
                     .rounding(Rounding::same(7.0))
                     .inner_margin(Margin::same(6.0))
                     .show(ui, |ui| {
-                        ui.set_width(214.0);
+                        ui.set_width(224.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let items: [(&str, &str); 9] = [
-                            ("Save", "Ctrl+S"),
-                            ("Save as...", ""),
-                            ("Open project...", "Ctrl+O"),
-                            ("Import media...", ""),
-                            ("Back to home", ""),
-                            ("", ""),
-                            ("Performance", ""),
-                            ("Export MP4...", "Ctrl+E"),
-                            ("About DogCut", ""),
+                        let items: [(Icon, &str, &str); 9] = [
+                            (Icon::Check, "Save", "Ctrl+S"),
+                            (Icon::Copy, "Save as...", ""),
+                            (Icon::Open, "Open project...", "Ctrl+O"),
+                            (Icon::Plus, "Import media...", ""),
+                            (Icon::Home, "Back to home", ""),
+                            (Icon::Menu, "", ""),
+                            (Icon::Speed, "Performance", ""),
+                            (Icon::Export, "Export MP4...", "Ctrl+E"),
+                            (Icon::Info, "About DogCut", ""),
                         ];
-                        for (label, hint) in items {
+                        for (icon, label, hint) in items {
                             if label.is_empty() {
                                 divider(ui);
                                 continue;
                             }
-                            let clicked = menu_row(ui, label, hint);
+                            let clicked = icon_menu_row(ui, icon, label, hint);
                             if clicked {
                                 close = true;
                                 match label {
@@ -139,7 +164,7 @@ impl DogCutApp {
                                         self.show_export = true;
                                     }
                                     "About DogCut" => {
-                                        self.status = "DogCut 0.2.3. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry. No console window, ever.".into();
+                                        self.status = "DogCut 0.3.0. Free, GPLv3, local only. No AI models, no account, no ads, no telemetry. No console window, ever.".into();
                                     }
                                     _ => {}
                                 }
@@ -171,22 +196,22 @@ impl DogCutApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         for tab in TOOL_TABS {
-                            let selected = self.active_tab == tab;
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+                            let selected = self.active_tab == tab && self.tool_panel_visible;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
                             let hovered = resp.hovered();
                             let p = ui.painter_at(rect);
                             if selected {
                                 rr_fill(&p, rect, 5.0, Color32::from_rgb(40, 40, 42));
-                                let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(2.5, rect.height() - 18.0));
+                                let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(2.5, rect.height() - 20.0));
                                 rr_fill(&p, bar, 1.0, TEXT);
                             } else if hovered {
                                 rr_fill(&p, rect, 5.0, Color32::from_rgb(31, 31, 33));
                             }
                             let color = if selected { TEXT } else if hovered { Color32::from_rgb(205, 205, 205) } else { TEXT_2 };
-                            let icon_center = Pos2::new(rect.center().x, rect.top() + 13.5);
-                            draw_tool_icon(&p, icon_center, tab, color);
+                            let icon_center = Pos2::new(rect.center().x, rect.top() + 16.0);
+                            draw_icon(&p, icon_center, tool_icon(tab), 19.0, color);
                             p.text(
-                                Pos2::new(rect.center().x, rect.bottom() - 8.0),
+                                Pos2::new(rect.center().x, rect.bottom() - 8.5),
                                 Align2::CENTER_CENTER,
                                 tab.label(),
                                 FontId::new(8.5, egui::FontFamily::Proportional),
@@ -195,137 +220,13 @@ impl DogCutApp {
                             if hovered {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
-                            let resp = resp.on_hover_text(tab.title());
+                            let resp = resp.on_hover_text(format!("{} (click again to close)", tab.title()));
                             if resp.clicked() {
                                 self.timed("Tab switch", |s| s.set_tool_tab(tab));
                             }
                         }
                     });
             });
-    }
-}
-
-fn menu_row(ui: &mut Ui, label: &str, hint: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
-    let p = ui.painter_at(rect);
-    if resp.hovered() {
-        rr_fill(&p, rect, 5.0, HOVER);
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    p.text(
-        rect.left_center() + Vec2::new(10.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(12.5, egui::FontFamily::Proportional),
-        if resp.hovered() { Color32::WHITE } else { TEXT },
-    );
-    if !hint.is_empty() {
-        p.text(
-            rect.right_center() + Vec2::new(-10.0, 0.0),
-            Align2::RIGHT_CENTER,
-            hint,
-            FontId::new(10.5, egui::FontFamily::Proportional),
-            TEXT_3,
-        );
-    }
-    resp.clicked()
-}
-
-pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Color32) {
-    let stroke = Stroke::new(1.5, color);
-    match tab {
-        ToolTab::Media => {
-            let r = Rect::from_center_size(c + Vec2::new(0.0, 0.0), Vec2::new(18.0, 13.0));
-            rr_stroke(p, r, 2.0, stroke);
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    c + Vec2::new(-2.5, -3.5),
-                    c + Vec2::new(4.0, 0.0),
-                    c + Vec2::new(-2.5, 3.5),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        ToolTab::Audio => {
-            p.circle_filled(c + Vec2::new(-3.5, 5.0), 2.8, color);
-            p.line_segment([c + Vec2::new(-0.9, 5.0), c + Vec2::new(-0.9, -7.5)], stroke);
-            p.line_segment([c + Vec2::new(-0.9, -7.5), c + Vec2::new(6.0, -5.0)], stroke);
-            p.line_segment([c + Vec2::new(6.0, -5.0), c + Vec2::new(6.0, 2.5)], stroke);
-            p.circle_filled(c + Vec2::new(3.3, 3.0), 2.4, color);
-        }
-        ToolTab::Text => {
-            p.text(c, Align2::CENTER_CENTER, "T", FontId::new(17.0, egui::FontFamily::Proportional), color);
-        }
-        ToolTab::Stickers => {
-            p.circle_stroke(c, 7.5, stroke);
-            p.circle_filled(c + Vec2::new(-3.0, -1.5), 1.4, color);
-            p.circle_filled(c + Vec2::new(3.0, -1.5), 1.4, color);
-            p.line_segment([c + Vec2::new(-3.0, 3.0), c + Vec2::new(3.0, 3.0)], stroke);
-        }
-        ToolTab::Effects => {
-            let spark = |p: &egui::Painter, x: Pos2, r: f32| {
-                p.line_segment([Pos2::new(x.x - r, x.y), Pos2::new(x.x + r, x.y)], Stroke::new(1.4, color));
-                p.line_segment([Pos2::new(x.x, x.y - r), Pos2::new(x.x, x.y + r)], Stroke::new(1.4, color));
-            };
-            spark(p, c + Vec2::new(-2.0, -1.0), 6.0);
-            spark(p, c + Vec2::new(6.0, 5.0), 3.5);
-        }
-        ToolTab::Transitions => {
-            p.add(egui::Shape::convex_polygon(
-                vec![c + Vec2::new(-7.5, -5.5), c + Vec2::new(-0.5, 0.0), c + Vec2::new(-7.5, 5.5)],
-                color,
-                Stroke::NONE,
-            ));
-            rr_stroke(
-                p,
-                Rect::from_center_size(c + Vec2::new(4.0, 0.0), Vec2::new(7.5, 11.0)),
-                1.0,
-                stroke,
-            );
-        }
-        ToolTab::Captions => {
-            let r = Rect::from_center_size(c, Vec2::new(20.0, 13.0));
-            rr_stroke(p, r, 3.0, stroke);
-            p.text(c, Align2::CENTER_CENTER, "CC", FontId::new(8.5, egui::FontFamily::Proportional), color);
-        }
-        ToolTab::Filters => {
-            p.circle_stroke(c + Vec2::new(-3.5, 0.0), 5.5, stroke);
-            p.circle_stroke(c + Vec2::new(3.5, 0.0), 5.5, stroke);
-            p.circle_stroke(c + Vec2::new(0.0, 4.0), 5.0, stroke);
-        }
-        ToolTab::GreenScreen => {
-            let r = Rect::from_center_size(c, Vec2::new(18.0, 14.0));
-            rr_stroke(p, r, 2.0, stroke);
-            p.line_segment([c + Vec2::new(-5.5, 4.5), c + Vec2::new(5.5, -4.5)], Stroke::new(1.6, color));
-            p.circle_filled(c + Vec2::new(-4.5, 3.5), 1.4, color);
-        }
-        ToolTab::ColorKey => {
-            p.circle_stroke(c, 6.5, stroke);
-            p.circle_filled(c + Vec2::new(-2.2, -1.5), 1.6, color);
-            p.circle_filled(c + Vec2::new(2.2, 1.0), 1.6, color);
-            p.line_segment([c + Vec2::new(1.0, -5.5), c + Vec2::new(5.0, -7.0)], stroke);
-        }
-        ToolTab::BgRemove => {
-            p.circle_stroke(c + Vec2::new(0.0, -3.5), 3.0, stroke);
-            p.line_segment([c + Vec2::new(-6.0, 6.0), c + Vec2::new(-3.0, 1.0)], stroke);
-            p.line_segment([c + Vec2::new(6.0, 6.0), c + Vec2::new(3.0, 1.0)], stroke);
-            p.line_segment([c + Vec2::new(-7.0, -6.0), c + Vec2::new(7.0, 6.0)], Stroke::new(1.3, color));
-        }
-        ToolTab::Watermark => {
-            let r = Rect::from_center_size(c + Vec2::new(0.0, 0.5), Vec2::new(19.0, 13.0));
-            rr_stroke(p, r, 2.0, stroke);
-            p.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "W", FontId::new(8.5, egui::FontFamily::Proportional), color);
-            p.line_segment([c + Vec2::new(5.5, -7.0), c + Vec2::new(9.5, -3.0)], Stroke::new(1.4, color));
-            p.line_segment([c + Vec2::new(9.5, -7.0), c + Vec2::new(5.5, -3.0)], Stroke::new(1.4, color));
-        }
-        ToolTab::Silence => {
-            for (i, hh) in [4.0f32, 9.0, 5.0, 11.0, 4.0].iter().enumerate() {
-                let x = c.x - 7.0 + i as f32 * 3.5;
-                p.line_segment([Pos2::new(x, c.y - hh / 2.0), Pos2::new(x, c.y + hh / 2.0)], Stroke::new(1.6, color));
-            }
-            p.line_segment([c + Vec2::new(8.0, -5.0), c + Vec2::new(12.0, 5.0)], Stroke::new(1.4, color));
-        }
     }
 }
 

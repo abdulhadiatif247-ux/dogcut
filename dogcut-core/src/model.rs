@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 3;
+pub const PROJECT_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -168,6 +168,11 @@ pub enum StickerShape {
     Circle,
     Triangle,
     Star,
+    /// The avatar shapes below are plain code drawings, not AI models.
+    AvatarRound,
+    AvatarCat,
+    AvatarBot,
+    AvatarStar,
 }
 
 impl Default for StickerShape {
@@ -176,7 +181,71 @@ impl Default for StickerShape {
     }
 }
 
-/// A title, caption or sticker placed on top of the video.
+fn default_gray() -> u8 {
+    240
+}
+
+fn default_color() -> [u8; 3] {
+    [242, 242, 242]
+}
+
+fn default_stroke_width() -> f32 {
+    4.0
+}
+
+fn default_stroke_color() -> [u8; 3] {
+    [0, 0, 0]
+}
+
+fn default_bg_color() -> [u8; 3] {
+    [0, 0, 0]
+}
+
+fn default_bg_opacity() -> f32 {
+    1.0
+}
+
+fn default_bg_padding() -> f32 {
+    14.0
+}
+
+fn default_glow_radius() -> f32 {
+    18.0
+}
+
+fn default_shadow_offset() -> f32 {
+    6.0
+}
+
+fn default_shadow_blur() -> f32 {
+    6.0
+}
+
+/// One keyframe of the animated transform of an overlay. `time` is seconds
+/// from the overlay start. Values hold everything that can animate.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TextKeyframe {
+    pub id: u64,
+    pub time: f64,
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+}
+
+/// Animated transform values resolved at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayState {
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+    pub rotation: f32,
+    pub opacity: f32,
+}
+
+/// A title, caption or sticker placed on top of the video. Text fields keep
+/// their defaults for old project files, so 0.2.x projects still load.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Overlay {
     pub id: u64,
@@ -191,20 +260,188 @@ pub struct Overlay {
     pub x: f32,
     /// Center Y as a share of the frame height (0..1).
     pub y: f32,
-    /// Size as a share of the frame height (0..1).
+    /// Font size as a share of the frame height (0..1).
     pub size: f32,
-    /// Gray level 0..255.
+    /// Gray level 0..255. Kept for old project files.
     #[serde(default = "default_gray")]
     pub gray: u8,
-}
-
-fn default_gray() -> u8 {
-    240
+    /// Fill color.
+    #[serde(default = "default_color")]
+    pub color: [u8; 3],
+    /// Font file path on disk. Empty means the embedded Ubuntu Light font.
+    #[serde(default)]
+    pub font_path: String,
+    /// Font display name for the panel.
+    #[serde(default)]
+    pub font_name: String,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    /// 0 normal, 1 UPPER, 2 lower, 3 Title.
+    #[serde(default)]
+    pub case_mode: u8,
+    /// 0 left, 1 center, 2 right, 3 justify.
+    #[serde(default)]
+    pub align: u8,
+    /// 0 top, 1 middle, 2 bottom.
+    #[serde(default)]
+    pub valign: u8,
+    /// Extra character spacing in UI steps (-5..30).
+    #[serde(default)]
+    pub char_spacing: f32,
+    /// Extra character spacing in UI steps (-5..20).
+    #[serde(default)]
+    pub line_spacing: f32,
+    #[serde(default = "one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "one")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub blend: bool,
+    /// Selected preset style tile (0 = none / custom).
+    #[serde(default)]
+    pub style_preset: u32,
+    /// Bubble shape id (0 = none).
+    #[serde(default)]
+    pub bubble: u32,
+    /// Text effect id (0 = none).
+    #[serde(default)]
+    pub effect: u32,
+    #[serde(default)]
+    pub stroke_enabled: bool,
+    #[serde(default = "default_stroke_width")]
+    pub stroke_width: f32,
+    #[serde(default = "default_stroke_color")]
+    pub stroke_color: [u8; 3],
+    #[serde(default)]
+    pub bg_enabled: bool,
+    #[serde(default = "default_bg_color")]
+    pub bg_color: [u8; 3],
+    #[serde(default = "default_bg_opacity")]
+    pub bg_opacity: f32,
+    #[serde(default = "default_bg_padding")]
+    pub bg_padding: f32,
+    #[serde(default)]
+    pub bg_radius: f32,
+    #[serde(default)]
+    pub glow_enabled: bool,
+    #[serde(default = "default_color")]
+    pub glow_color: [u8; 3],
+    #[serde(default = "default_glow_radius")]
+    pub glow_radius: f32,
+    #[serde(default)]
+    pub shadow_enabled: bool,
+    #[serde(default = "default_stroke_color")]
+    pub shadow_color: [u8; 3],
+    #[serde(default = "default_shadow_offset")]
+    pub shadow_offset: f32,
+    #[serde(default = "default_shadow_blur")]
+    pub shadow_blur: f32,
+    #[serde(default)]
+    pub keyframes: Vec<TextKeyframe>,
 }
 
 impl Overlay {
     pub fn end(&self) -> f64 {
         self.start + self.duration
+    }
+
+    /// Resolve scale, position, rotation and opacity at `t_local` seconds from
+    /// the overlay start. With no keyframes the base values are used. With one
+    /// keyframe its values hold everywhere. Between keyframes values ease with
+    /// a smooth step, so motion starts and stops softly.
+    pub fn state_at(&self, t_local: f64) -> OverlayState {
+        let base = OverlayState {
+            scale: self.scale.max(0.05),
+            x: self.x,
+            y: self.y,
+            rotation: self.rotation,
+            opacity: self.opacity.clamp(0.0, 1.0),
+        };
+        if self.keyframes.is_empty() {
+            return base;
+        }
+        let mut kfs: Vec<&TextKeyframe> = self.keyframes.iter().collect();
+        kfs.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let st = |k: &TextKeyframe| OverlayState {
+            scale: k.scale.max(0.05),
+            x: k.x,
+            y: k.y,
+            rotation: k.rotation,
+            opacity: k.opacity.clamp(0.0, 1.0),
+        };
+        let t = t_local.max(0.0);
+        if t <= kfs[0].time {
+            return st(kfs[0]);
+        }
+        let last = kfs[kfs.len() - 1];
+        if t >= last.time {
+            return st(last);
+        }
+        for pair in kfs.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if t >= a.time && t <= b.time {
+                let span = (b.time - a.time).max(1e-6);
+                let u = ((t - a.time) / span).clamp(0.0, 1.0) as f32;
+                // Smooth step: starts and stops softly.
+                let e = u * u * (3.0 - 2.0 * u);
+                let sa = st(a);
+                let sb = st(b);
+                let lerp = |p: f32, q: f32| p + (q - p) * e;
+                return OverlayState {
+                    scale: lerp(sa.scale, sb.scale),
+                    x: lerp(sa.x, sb.x),
+                    y: lerp(sa.y, sb.y),
+                    rotation: lerp(sa.rotation, sb.rotation),
+                    opacity: lerp(sa.opacity, sb.opacity),
+                };
+            }
+        }
+        base
+    }
+
+    /// True when a keyframe sits at (almost) `t_local`.
+    pub fn keyframe_index_at(&self, t_local: f64) -> Option<usize> {
+        self.keyframes
+            .iter()
+            .position(|k| (k.time - t_local.max(0.0)).abs() < 0.05)
+    }
+
+    /// Add a keyframe at `t_local` with the current animated values, or return
+    /// the index of an existing one.
+    pub fn add_keyframe(&mut self, t_local: f64) -> usize {
+        let t = t_local.clamp(0.0, self.duration.max(0.0));
+        if let Some(i) = self.keyframe_index_at(t) {
+            return i;
+        }
+        let state = self.state_at(t);
+        let id = self.keyframes.iter().map(|k| k.id + 1).max().unwrap_or(1).max(1);
+        self.keyframes.push(TextKeyframe {
+            id,
+            time: t,
+            scale: state.scale,
+            x: state.x,
+            y: state.y,
+            rotation: state.rotation,
+            opacity: state.opacity,
+        });
+        self.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.keyframes.iter().position(|k| (k.time - t).abs() < 1e-9).unwrap_or(0)
+    }
+
+    /// Remove the keyframe at `t_local`, if any. Returns true when removed.
+    pub fn remove_keyframe_at(&mut self, t_local: f64) -> bool {
+        if let Some(i) = self.keyframe_index_at(t_local) {
+            self.keyframes.remove(i);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -234,6 +471,9 @@ pub struct Project {
     pub watermark_mode: WatermarkMode,
     #[serde(default = "default_watermark_box")]
     pub watermark_box: [f32; 4],
+    /// Timeline second chosen as the project card cover. None uses the first frame.
+    #[serde(default)]
+    pub cover_frame: Option<f64>,
     pub next_id: u64,
 }
 
@@ -257,6 +497,7 @@ impl Project {
             watermark_enabled: false,
             watermark_mode: WatermarkMode::Off,
             watermark_box: default_watermark_box(),
+            cover_frame: None,
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -588,10 +829,8 @@ impl Project {
         size: f32,
     ) -> u64 {
         let id = self.new_id();
-        let gray = match kind {
-            OverlayKind::Caption => 248,
-            _ => 240,
-        };
+        let caption = kind == OverlayKind::Caption;
+        let gray = if caption { 248 } else { 240 };
         self.overlays.push(Overlay {
             id,
             kind,
@@ -603,6 +842,40 @@ impl Project {
             y,
             size,
             gray,
+            color: if caption { [248, 248, 248] } else { [242, 242, 242] },
+            font_path: String::new(),
+            font_name: String::new(),
+            bold: false,
+            italic: false,
+            underline: false,
+            case_mode: 0,
+            align: 1,
+            valign: 1,
+            char_spacing: 0.0,
+            line_spacing: 0.0,
+            scale: 1.0,
+            rotation: 0.0,
+            opacity: 1.0,
+            blend: false,
+            style_preset: 0,
+            bubble: 0,
+            effect: 0,
+            stroke_enabled: false,
+            stroke_width: default_stroke_width(),
+            stroke_color: default_stroke_color(),
+            bg_enabled: caption,
+            bg_color: [0, 0, 0],
+            bg_opacity: if caption { 0.6 } else { 1.0 },
+            bg_padding: if caption { 10.0 } else { 14.0 },
+            bg_radius: if caption { 6.0 } else { 0.0 },
+            glow_enabled: false,
+            glow_color: default_color(),
+            glow_radius: default_glow_radius(),
+            shadow_enabled: false,
+            shadow_color: default_stroke_color(),
+            shadow_offset: default_shadow_offset(),
+            shadow_blur: default_shadow_blur(),
+            keyframes: Vec::new(),
         });
         id
     }
@@ -646,6 +919,22 @@ impl Project {
             }
         }
         p.next_id = next;
+        // Old captions (before 0.3.0) were drawn on a dark box. Keep that look
+        // when the file had no text style fields yet.
+        if p.version < 4 {
+            for o in p.overlays.iter_mut() {
+                if o.kind == OverlayKind::Caption {
+                    o.bg_enabled = true;
+                    o.bg_color = [0, 0, 0];
+                    o.bg_opacity = 0.6;
+                    o.bg_padding = 10.0;
+                    o.bg_radius = 6.0;
+                    o.align = 1;
+                    o.valign = 1;
+                }
+            }
+        }
+        p.version = PROJECT_VERSION;
         Ok(p)
     }
 }

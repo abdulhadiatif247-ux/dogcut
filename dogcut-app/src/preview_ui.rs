@@ -1,6 +1,6 @@
 use crate::app::{truncate_name, CanvasOverlayDrag, DogCutApp};
 use crate::theme::*;
-use dogcut_core::model::{Overlay, OverlayKind, StickerShape, WatermarkMode};
+use dogcut_core::model::WatermarkMode;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, FontId, Frame, Pos2, Rect, Rounding, Sense, Stroke, Ui, Vec2,
 };
@@ -101,27 +101,29 @@ impl DogCutApp {
                 }
                 rr_stroke(&cp, canvas.expand(1.5), 3.5, Stroke::new(1.0, Color32::from_rgb(42, 42, 43)));
 
-                // Overlays: text, captions and stickers. Remember their screen
-                // rectangles so they can be dragged on the canvas.
-                let active: Vec<Overlay> = self
-                    .project
-                    .overlays
-                    .iter()
-                    .filter(|o| self.playhead >= o.start && self.playhead < o.end())
-                    .cloned()
-                    .collect();
+                // Overlays (text, captions, stickers, avatars) are drawn into
+                // the preview frame by the shared art renderer, so the preview
+                // matches the export. Here we only compute their screen
+                // rectangles for click and drag hit testing.
                 let mut hits: Vec<(u64, Rect)> = Vec::new();
-                if !active.is_empty() {
-                    let op = ui.painter().with_clip_rect(clip_rect);
-                    for ov in &active {
-                        if let Some(r) = draw_overlay(&op, canvas, ov) {
-                            hits.push((ov.id, r));
-                        }
+                for ov in &self.project.overlays {
+                    if self.playhead >= ov.start && self.playhead < ov.end() {
+                        let tl = (self.playhead - ov.start).max(0.0);
+                        let (x0, y0, x1, y1) = dogcut_core::art::overlay_hit_rect(ov, tl, 1280, 720);
+                        let r = Rect::from_min_max(
+                            Pos2::new(canvas.left() + x0 / 1280.0 * canvas.width(), canvas.top() + y0 / 720.0 * canvas.height()),
+                            Pos2::new(canvas.left() + x1 / 1280.0 * canvas.width(), canvas.top() + y1 / 720.0 * canvas.height()),
+                        );
+                        hits.push((ov.id, r.expand(3.0)));
                     }
-                    if let Some(sel) = self.selected_overlay {
-                        if let Some((_, r)) = hits.iter().find(|(id, _)| *id == sel) {
-                            let outline = r.expand(3.0).intersect(clip_rect);
-                            rr_stroke(&op, outline, 3.0, Stroke::new(1.4, Color32::from_rgb(235, 235, 235)));
+                }
+                if let Some(sel) = self.selected_overlay {
+                    if let Some((_, r)) = hits.iter().find(|(id, _)| *id == sel) {
+                        let op = ui.painter().with_clip_rect(clip_rect);
+                        let outline = r.expand(3.0).intersect(clip_rect);
+                        rr_stroke(&op, outline, 3.0, Stroke::new(1.4, Color32::from_rgb(235, 235, 235)));
+                        for corner in [outline.left_top(), outline.right_top(), outline.left_bottom(), outline.right_bottom()] {
+                            rr_fill(&op, Rect::from_center_size(corner, Vec2::splat(6.0)), 3.0, Color32::WHITE);
                         }
                     }
                 }
@@ -241,12 +243,14 @@ impl DogCutApp {
                             if let Some(&(ov_id, _)) = self.overlay_hits.iter().rev().find(|(_, r)| r.contains(pos)) {
                                 self.pause();
                                 if let Some(ov) = self.project.overlay(ov_id).cloned() {
+                                    let tl = (self.playhead - ov.start).max(0.0);
+                                    let state = ov.state_at(tl);
                                     self.canvas_overlay_drag = Some(CanvasOverlayDrag {
                                         id: ov_id,
                                         start_pos: pos,
                                         canvas,
-                                        origin_x: ov.x,
-                                        origin_y: ov.y,
+                                        origin_x: state.x,
+                                        origin_y: state.y,
                                         before: self.project.clone(),
                                     });
                                     self.select_overlay(Some(ov_id));
@@ -262,21 +266,41 @@ impl DogCutApp {
                                 let dy = (pos.y - cd.start_pos.y) / cd.canvas.height().max(1.0);
                                 let nx = (cd.origin_x + dx).clamp(0.02, 0.98);
                                 let ny = (cd.origin_y + dy).clamp(0.02, 0.98);
+                                let playhead = self.playhead;
+                                let mut changed = false;
                                 if let Some(o) = self.project.overlay_mut(cd.id) {
-                                    if (o.x - nx).abs() > 1e-6 || (o.y - ny).abs() > 1e-6 {
-                                        o.x = nx;
-                                        o.y = ny;
-                                        self.dirty = true;
-                                        self.preview_rev = self.preview_rev.wrapping_add(1);
+                                    if o.keyframes.is_empty() {
+                                        if (o.x - nx).abs() > 1e-6 || (o.y - ny).abs() > 1e-6 {
+                                            o.x = nx;
+                                            o.y = ny;
+                                            changed = true;
+                                        }
+                                    } else {
+                                        let tl = (playhead - o.start).clamp(0.0, o.duration.max(0.0));
+                                        let i = o.add_keyframe(tl);
+                                        if (o.keyframes[i].x - nx).abs() > 1e-6 || (o.keyframes[i].y - ny).abs() > 1e-6 {
+                                            o.keyframes[i].x = nx;
+                                            o.keyframes[i].y = ny;
+                                            changed = true;
+                                        }
                                     }
+                                }
+                                if changed {
+                                    self.dirty = true;
+                                    self.preview_rev = self.preview_rev.wrapping_add(1);
                                 }
                             }
                             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                         } else {
+                            let playhead = self.playhead;
                             let moved = self
                                 .project
                                 .overlay(cd.id)
-                                .map(|o| (o.x - cd.origin_x).abs() > 1e-4 || (o.y - cd.origin_y).abs() > 1e-4)
+                                .map(|o| {
+                                    let tl = (playhead - o.start).max(0.0);
+                                    let s = o.state_at(tl);
+                                    (s.x - cd.origin_x).abs() > 1e-4 || (s.y - cd.origin_y).abs() > 1e-4
+                                })
                                 .unwrap_or(false);
                             if moved {
                                 if self.undo.len() >= 50 {
@@ -429,71 +453,6 @@ fn preview_button(ui: &mut egui::Ui, rect: Rect, key: &str, label: &str, active:
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp.clicked()
-}
-
-/// Draw one text, caption or sticker overlay on the preview canvas. Returns
-/// the screen rectangle used for click and drag hit testing.
-fn draw_overlay(p: &egui::Painter, canvas: Rect, ov: &Overlay) -> Option<Rect> {
-    let center = Pos2::new(canvas.left() + ov.x * canvas.width(), canvas.top() + ov.y * canvas.height());
-    let color = Color32::from_gray(ov.gray);
-    match ov.kind {
-        OverlayKind::Text | OverlayKind::Caption => {
-            if ov.text.trim().is_empty() {
-                return None;
-            }
-            let fs = (canvas.height() * ov.size).clamp(8.0, 200.0);
-            let galley = p.layout(ov.text.clone(), FontId::new(fs, egui::FontFamily::Proportional), color, f32::INFINITY);
-            let pos = center - galley.size() / 2.0;
-            let text_rect = Rect::from_min_size(pos, galley.size());
-            if ov.kind == OverlayKind::Caption {
-                let pad = (fs * 0.25).max(3.0);
-                let bg = text_rect.expand(pad);
-                rr_fill(p, bg, 3.0, Color32::from_black_alpha(150));
-            }
-            p.galley(pos, galley, color);
-            Some(text_rect.expand(8.0))
-        }
-        OverlayKind::Sticker => {
-            let r = (canvas.height() * ov.size * 0.5).max(3.0);
-            let stroke = Stroke::NONE;
-            match ov.shape {
-                StickerShape::Square => {
-                    rr_fill(p, Rect::from_center_size(center, Vec2::splat(r * 1.7)), 2.0, color);
-                }
-                StickerShape::Circle => {
-                    p.circle_filled(center, r, color);
-                }
-                StickerShape::Triangle => {
-                    p.add(egui::Shape::convex_polygon(
-                        vec![
-                            center + Vec2::new(0.0, -r),
-                            center + Vec2::new(r * 0.95, r * 0.8),
-                            center + Vec2::new(-r * 0.95, r * 0.8),
-                        ],
-                        color,
-                        stroke,
-                    ));
-                }
-                StickerShape::Star => {
-                    let mut mesh = egui::epaint::Mesh::default();
-                    let base = mesh.vertices.len() as u32;
-                    mesh.colored_vertex(center, color);
-                    for i in 0..10 {
-                        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                        let rr = if i % 2 == 0 { r } else { r * 0.42 };
-                        mesh.colored_vertex(center + Vec2::new(angle.cos() * rr, angle.sin() * rr), color);
-                    }
-                    for i in 0..10 {
-                        let a = base + 1 + i;
-                        let b = base + 1 + (i + 1) % 10;
-                        mesh.add_triangle(base, a, b);
-                    }
-                    p.add(egui::Shape::mesh(mesh));
-                }
-            }
-            Some(Rect::from_center_size(center, Vec2::splat(r * 2.2 + 8.0)))
-        }
-    }
 }
 
 #[allow(dead_code)]

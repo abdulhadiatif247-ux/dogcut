@@ -1,6 +1,7 @@
+use crate::art::{build_layer, draw_layer, layer_key, OverlayLayer};
 use crate::keyer::apply_keyer_rgba;
 use crate::media::{preview_fps, proxy_video_path};
-use crate::model::{Clip, KeyMode, Project, TrackKind};
+use crate::model::{Clip, KeyMode, OverlayKind, Project, TrackKind};
 use image::{imageops, ImageFormat, RgbaImage};
 use memmap2::Mmap;
 use std::collections::HashMap;
@@ -74,6 +75,9 @@ pub struct PreviewEngine {
     cache_dir: std::path::PathBuf,
     indexes: HashMap<u64, Arc<Mjpeg>>,
     last_asset: Option<u64>,
+    /// Cached overlay artwork, keyed by overlay id. Rebuilt only when the
+    /// style changes, so playback only re-transforms the layer.
+    overlay_layers: HashMap<u64, (u64, OverlayLayer)>,
 }
 
 impl PreviewEngine {
@@ -82,12 +86,14 @@ impl PreviewEngine {
             cache_dir: cache_dir.into(),
             indexes: HashMap::new(),
             last_asset: None,
+            overlay_layers: HashMap::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.indexes.clear();
         self.last_asset = None;
+        self.overlay_layers.clear();
     }
 
     pub fn open_index(&mut self, asset: &crate::model::Asset) -> Option<Arc<Mjpeg>> {
@@ -171,6 +177,32 @@ impl PreviewEngine {
             let oy = (cy - nh as f32 / 2.0).round() as i64;
             blit(&mut canvas, &resized, ox, oy, factor);
             self.last_asset = Some(asset.id);
+        }
+
+        // Text, captions, stickers and avatars. Drawn with the shared art
+        // renderer (styles, bubbles, effects, keyframes), the same code the
+        // exporter uses, so the preview matches the exported MP4.
+        let ids: Vec<u64> = project.overlays.iter().map(|o| o.id).collect();
+        self.overlay_layers.retain(|id, _| ids.contains(id));
+        for ov in &project.overlays {
+            if timeline_time < ov.start || timeline_time >= ov.end() {
+                continue;
+            }
+            if ov.kind != OverlayKind::Sticker && ov.text.trim().is_empty() {
+                continue;
+            }
+            let key = layer_key(ov, width, height);
+            let needs_build = match self.overlay_layers.get(&ov.id) {
+                Some((k, _)) => *k != key,
+                None => true,
+            };
+            if needs_build {
+                let layer = build_layer(ov, width, height);
+                self.overlay_layers.insert(ov.id, (key, layer));
+            }
+            if let Some((_, layer)) = self.overlay_layers.get(&ov.id) {
+                draw_layer(&mut canvas, layer, ov, timeline_time - ov.start);
+            }
         }
         canvas
     }

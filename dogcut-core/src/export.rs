@@ -1,6 +1,6 @@
 use crate::keyer::{apply_keyer_rgba, apply_look_rgba, clone_source_rect, watermark_rect};
 use crate::media::MediaTools;
-use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
+use crate::model::{KeyMode, OverlayKind, Project, TrackKind, WatermarkMode};
 use crate::process::hidden_command;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -40,119 +40,32 @@ struct InputClip<'a> {
 struct OverlayInput<'a> {
     overlay: &'a crate::model::Overlay,
     input: usize,
-    sticker: bool,
 }
 
 fn fmt(v: f64) -> String {
     format!("{v:.6}")
 }
 
-/// The Ubuntu-Light font is embedded in the app, so text, captions and titles
-/// export the same way on every machine without external font files.
-const FONT_BYTES: &[u8] = include_bytes!("../../assets/Ubuntu-Light.ttf");
-
-/// Blend one straight-alpha gray pixel over an RGBA image.
-fn blend_gray(img: &mut image::RgbaImage, x: i32, y: i32, gray: u8, a: u8) {
-    if a == 0 || x < 0 || y < 0 || x as u32 >= img.width() || y as u32 >= img.height() {
-        return;
-    }
-    let px = img.get_pixel_mut(x as u32, y as u32);
-    let sa = a as u32;
-    let da = px[3] as u32;
-    let out_a = sa + da * (255 - sa) / 255;
-    if out_a == 0 {
-        return;
-    }
-    for c in px.0.iter_mut().take(3) {
-        let sc = gray as u32 * sa;
-        let dc = *c as u32 * da * (255 - sa) / 255;
-        *c = ((sc + dc) / out_a).min(255) as u8;
-    }
-    px[3] = out_a.min(255) as u8;
-}
-
-/// Render text or a caption into a transparent PNG at the exact output pixel
-/// size. Captions get a dark background box. The image is centered on the
-/// overlay position by the overlay filter.
-fn write_text_png(
+/// Render one overlay at one time to a full-frame transparent PNG. Preview and
+/// export use the same `art` renderer, so styles, bubbles, effects and
+/// keyframe animation match exactly.
+fn save_overlay_png(
     path: &Path,
-    text: &str,
-    gray: u8,
-    out_h: u32,
-    size_frac: f32,
-    caption: bool,
+    overlay: &crate::model::Overlay,
+    t_local: f64,
+    w: u32,
+    h: u32,
 ) -> Result<(), String> {
-    let font = fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default())
-        .map_err(|e| format!("Could not read the built-in font: {e}"))?;
-    let px = (out_h as f32 * size_frac).round().clamp(10.0, out_h as f32);
-    let (ascent, line_h) = match font.horizontal_line_metrics(px) {
-        Some(m) => (m.ascent, m.new_line_size.max(px * 1.20)),
-        None => (px * 0.80, px * 1.25),
-    };
-    let lines: Vec<&str> = if text.is_empty() {
-        vec![" "]
-    } else {
-        text.split('\n').collect()
-    };
-    let mut laid_out: Vec<(f32, Vec<(f32, fontdue::Metrics, Vec<u8>)>)> = Vec::new();
-    let mut block_w = 0.0f32;
-    for line in &lines {
-        let mut pen = 0.0f32;
-        let mut glyphs = Vec::new();
-        for ch in line.chars() {
-            let (m, bitmap) = font.rasterize(ch, px);
-            glyphs.push((pen, m, bitmap));
-            pen += m.advance_width;
-        }
-        block_w = block_w.max(pen);
-        laid_out.push((pen, glyphs));
-    }
-    let pad = if caption {
-        (px * 0.30).round().max(5.0)
-    } else {
-        (px * 0.10).round().max(3.0)
-    };
-    let img_w = (block_w.ceil() as u32).saturating_add(2 * pad as u32 + 4).max(4);
-    let img_h = ((line_h * lines.len() as f32).ceil() as u32)
-        .saturating_add(2 * pad as u32 + 4)
-        .max(4);
-    let mut img = image::RgbaImage::from_pixel(img_w, img_h, image::Rgba([0, 0, 0, 0]));
-    if caption {
-        for p in img.pixels_mut() {
-            *p = image::Rgba([0, 0, 0, 152]);
-        }
-    }
-    let alpha_scale = 242.0f32 / 255.0;
-    for (li, (line_w, glyphs)) in laid_out.iter().enumerate() {
-        let offset_x = ((block_w - *line_w) / 2.0).max(0.0) + pad;
-        let baseline = pad + ascent + li as f32 * line_h;
-        for (pen, m, bitmap) in glyphs {
-            if m.width == 0 || m.height == 0 {
-                continue;
-            }
-            let gx = (offset_x + *pen).round() as i32 + m.xmin;
-            let gy = baseline.round() as i32 - (m.ymin + m.height as i32);
-            for row in 0..m.height {
-                for col in 0..m.width {
-                    let cov = bitmap[row * m.width + col];
-                    if cov == 0 {
-                        continue;
-                    }
-                    let a = (cov as f32 * alpha_scale).round().clamp(0.0, 255.0) as u8;
-                    blend_gray(&mut img, gx + col as i32, gy + row as i32, gray, a);
-                }
-            }
-        }
-    }
+    let img = crate::art::render_overlay_frame(overlay, t_local, w, h);
     image::save_buffer_with_format(
         path,
         img.as_raw(),
-        img_w,
-        img_h,
+        w,
+        h,
         image::ColorType::Rgba8,
         image::ImageFormat::Png,
     )
-    .map_err(|e| format!("Could not write text image: {e}"))
+    .map_err(|e| format!("Could not write overlay image: {e}"))
 }
 
 /// Temp folder used for sticker images and text files during an export.
@@ -181,69 +94,6 @@ fn atempo_filters(speed: f32) -> Vec<String> {
         out.push(format!("atempo={s:.6}"));
     }
     out
-}
-
-fn point_in_poly(x: f32, y: f32, poly: &[(f32, f32)]) -> bool {
-    let mut inside = false;
-    let n = poly.len();
-    let mut j = n - 1;
-    for i in 0..n {
-        let (xi, yi) = poly[i];
-        let (xj, yj) = poly[j];
-        if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
-/// Draw a gray sticker shape on a transparent 256x256 PNG.
-fn write_sticker_png(path: &Path, shape: StickerShape, gray: u8) -> Result<(), String> {
-    let size = 256u32;
-    let mut img = image::RgbaImage::from_pixel(size, size, image::Rgba([gray, gray, gray, 0]));
-    let poly: Option<Vec<(f32, f32)>> = match shape {
-        StickerShape::Triangle => Some(vec![(128.0, 28.0), (232.0, 220.0), (24.0, 220.0)]),
-        StickerShape::Star => {
-            let mut pts = Vec::new();
-            for i in 0..10 {
-                let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
-                let r = if i % 2 == 0 { 108.0 } else { 46.0 };
-                pts.push((128.0 + angle.cos() * r, 128.0 + angle.sin() * r));
-            }
-            Some(pts)
-        }
-        _ => None,
-    };
-    for y in 0..size {
-        for x in 0..size {
-            let fx = x as f32 + 0.5;
-            let fy = y as f32 + 0.5;
-            let inside = match shape {
-                StickerShape::Square => (28.0..228.0).contains(&fx) && (28.0..228.0).contains(&fy),
-                StickerShape::Circle => {
-                    let dx = fx - 128.0;
-                    let dy = fy - 128.0;
-                    dx * dx + dy * dy <= 104.0 * 104.0
-                }
-                StickerShape::Triangle | StickerShape::Star => {
-                    point_in_poly(fx, fy, poly.as_ref().unwrap())
-                }
-            };
-            if inside {
-                img.put_pixel(x, y, image::Rgba([gray, gray, gray, 255]));
-            }
-        }
-    }
-    image::save_buffer_with_format(
-        path,
-        img.as_raw(),
-        size,
-        size,
-        image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .map_err(|e| format!("Could not write sticker image: {e}"))
 }
 
 fn fade_at(clip: &crate::model::Clip, timeline_time: f64) -> f32 {
@@ -531,41 +381,44 @@ pub fn build_export_command(
         }
     }
 
-    // Overlays (stickers, text, captions) become PNG inputs. Text is rendered
-    // with the built-in font at the exact output pixel size.
+    // Overlays (stickers, text, captions) are rendered by the shared `art`
+    // renderer into full-frame transparent PNGs. Animated overlays (with
+    // keyframes) become a PNG sequence so the motion matches the preview.
     let mut overlay_inputs: Vec<OverlayInput> = Vec::new();
     let active_overlays: Vec<&crate::model::Overlay> = project
         .overlays
         .iter()
-        .filter(|o| o.duration > 0.05)
+        .filter(|o| o.duration > 0.05 && (o.kind == OverlayKind::Sticker || !o.text.trim().is_empty()))
         .collect();
     if !active_overlays.is_empty() {
         std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
         for (i, overlay) in active_overlays.iter().enumerate() {
-            let file = format!("overlay-{i}.png");
-            let png = tmp_dir.join(&file);
-            let sticker = overlay.kind == OverlayKind::Sticker;
-            if sticker {
-                write_sticker_png(&png, overlay.shape, overlay.gray)?;
+            if crate::art::has_animation(overlay) {
+                let frames = ((overlay.duration * fps as f64).ceil() as usize).max(1);
+                for fi in 0..frames {
+                    let t_local = fi as f64 / fps as f64;
+                    let name = format!("overlay-{i}-{fi:05}.png");
+                    save_overlay_png(&tmp_dir.join(&name), overlay, t_local, w, h)?;
+                }
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-start_number".into());
+                args.push("0".into());
+                args.push("-i".into());
+                args.push(format!("overlay-{i}-%05d.png"));
             } else {
-                write_text_png(
-                    &png,
-                    &overlay.text,
-                    overlay.gray,
-                    h,
-                    overlay.size,
-                    overlay.kind == OverlayKind::Caption,
-                )?;
+                let file = format!("overlay-{i}.png");
+                save_overlay_png(&tmp_dir.join(&file), overlay, 0.0, w, h)?;
+                args.push("-loop".into());
+                args.push("1".into());
+                args.push("-framerate".into());
+                args.push(fps.to_string());
+                args.push("-t".into());
+                args.push(fmt(overlay.duration));
+                args.push("-i".into());
+                args.push(file);
             }
-            args.push("-loop".into());
-            args.push("1".into());
-            args.push("-framerate".into());
-            args.push(fps.to_string());
-            args.push("-t".into());
-            args.push(fmt(overlay.duration));
-            args.push("-i".into());
-            args.push(file);
-            overlay_inputs.push(OverlayInput { overlay, input: next_input, sticker });
+            overlay_inputs.push(OverlayInput { overlay, input: next_input });
             next_input += 1;
             need_temp_cwd = true;
         }
@@ -696,28 +549,18 @@ pub fn build_export_command(
         }
     }
 
-    // Sticker, text and caption overlays.
+    // Sticker, text and caption overlays (full-frame PNGs at 0,0).
     let mut sn = 0usize;
     for st in &overlay_inputs {
         let overlay = st.overlay;
-        if st.sticker {
-            let d = ((h as f32 * overlay.size).round() as u32).clamp(8, h * 4).max(8);
-            filters.push(format!(
-                "[{}:v]format=rgba,scale={d}:{d}:flags=lanczos,setpts=PTS-STARTPTS+{}/TB[st{sn}]",
-                st.input,
-                fmt(overlay.start)
-            ));
-        } else {
-            filters.push(format!(
-                "[{}:v]format=rgba,setpts=PTS-STARTPTS+{}/TB[st{sn}]",
-                st.input,
-                fmt(overlay.start)
-            ));
-        }
+        filters.push(format!(
+            "[{}:v]format=rgba,setpts=PTS-STARTPTS+{}/TB[st{sn}]",
+            st.input,
+            fmt(overlay.start)
+        ));
         let next_bg = format!("bg_s{}", sn + 1);
         filters.push(format!(
-            "[{base_label}][st{sn}]overlay=x='{:.6}*main_w-overlay_w/2':y='{:.6}*main_h-overlay_h/2':eof_action=pass:shortest=0:format=yuv444[{next_bg}]",
-            overlay.x, overlay.y
+            "[{base_label}][st{sn}]overlay=x=0:y=0:eof_action=pass:shortest=0:format=yuv444[{next_bg}]"
         ));
         base_label = next_bg;
         sn += 1;

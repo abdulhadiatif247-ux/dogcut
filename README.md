@@ -8,11 +8,22 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.2.3-windows-x64.zip`.
+1. Download `DogCut-0.3.0-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.3.0
+
+- **Home screen with project cards.** Every saved project is a card in a grid, newest first, with a real thumbnail (the first frame or the chosen cover frame), name, duration and date. Big **New project** button. The selected card shows **Cover**, which opens a frame picker slider; the chosen frame is saved with the project. Right-click a card for Open, Rename, Duplicate, Export MP4, Set cover, Show in folder and Delete (asks once). Double-click opens the editor in the same window.
+- **New right sidebar.** About 330 px wide, fully visible at 1366x768 and 1600x900, with vertical scrolling inside and nothing clipped. Icon tab strip: Text, Animation, Tracking, Text to speech, AI avatar for a text clip; Video, Audio, Speed, Animation, Adjust, AI for a video clip. Tool tabs toggle: click to open, click again to go back.
+- **Full text panel.** Live text box and Basic | Bubble | Effects sub-tabs. Basic: Windows font picker with previews, font size slider and number, B / U / I, case AA / aa / Aa, colour palette and custom picker, character and line spacing, horizontal and vertical alignment, and 26 preset style tiles. Bubble: 16 bubble presets drawn in code. Effects: 16 text effects (neon, gradient, fire, glitch, pixel, 3D, drop shadow, outline only, reflection, stamp, film grain, chrome, retro, water, rainbow, sketch). Every tile changes the preview and the exported MP4.
+- **Transform and keyframes.** Collapsible Transform with Scale, Uniform scale, Position X/Y, Plane rotation, alignment, Blend, Opacity, Stroke, Background, Glow and Shadow. Keyframe diamonds add and remove keyframes at the playhead; scale, position, rotation and opacity ease smoothly between them in the preview and the export.
+- **Offline Text to speech.** Uses the built-in Windows voices (SAPI) to make a WAV and adds it on the audio track at the text start. No internet. Tracking shows a clean not available yet panel. AI avatar adds four plain code-drawn avatar shapes as overlay images (no AI model).
+- **More icons, less text.** A vector icon set drawn in code (no emoji) for every tool, tab, action, button and right-click menu item, with tooltips.
+- **Preview matches export.** Text, bubbles, effects, stickers and avatars are drawn by one shared renderer in `dogcut-core/src/art.rs`, used by both the preview and the exporter.
+- All 0.2.3 features stay: no console window ever, Windows GUI subsystem, hidden child processes, rounded corners, clean logo, snappy preview, empty project, multi-track drag and drop, removal tools, import, preview and export.
 
 ## What is in 0.2.3
 
@@ -153,7 +164,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. Still open: keyframes and faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. Still open: faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

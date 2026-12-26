@@ -1,8 +1,9 @@
 use crate::app::{
-    sanitize_name, truncate_name, AssetDrag, DogCutApp, InspectorTab, ToolTab,
+    sanitize_name, truncate_name, AssetDrag, DogCutApp, ToolTab,
 };
 use crate::theme::*;
 use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, StickerShape, TrackKind, WatermarkMode};
+use crate::icons::{draw_icon, Icon};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
     ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -20,7 +21,13 @@ impl DogCutApp {
                     .inner_margin(Margin::symmetric(12.0, 10.0)),
             )
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(self.active_tab.title()).size(15.0).strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    let icon = crate::editor::tool_icon(self.active_tab);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), Sense::hover());
+                    draw_icon(ui.painter(), r.center(), icon, 17.0, TEXT);
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new(self.active_tab.title()).size(15.0).strong().color(TEXT));
+                });
                 ui.add_space(2.0);
                 divider(ui);
                 ui.add_space(4.0);
@@ -280,6 +287,7 @@ impl DogCutApp {
 
     fn stickers_tab(&mut self, ui: &mut Ui) {
         ui.label(egui::RichText::new("Click a shape to add it at the playhead. It stays for 3 seconds. Drag it on the preview to move it.").size(10.5).color(TEXT_3));
+        coming_next(ui, Icon::Stickers, "Sticker packs and search are coming next.");
         ui.add_space(6.0);
         let shapes = [
             (StickerShape::Square, "Square"),
@@ -317,6 +325,10 @@ impl DogCutApp {
                 StickerShape::Circle => "Circle",
                 StickerShape::Triangle => "Triangle",
                 StickerShape::Star => "Star",
+                StickerShape::AvatarRound => "Avatar: round",
+                StickerShape::AvatarCat => "Avatar: cat",
+                StickerShape::AvatarBot => "Avatar: robot",
+                StickerShape::AvatarStar => "Avatar: star",
             };
             Frame::none()
                 .fill(Color32::from_rgb(24, 24, 25))
@@ -395,6 +407,7 @@ impl DogCutApp {
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Effects are applied in the preview and in the exported MP4.").size(10.5).color(TEXT_3));
+        coming_next(ui, Icon::Effects, "More one-click effect presets are coming next.");
     }
 
     fn green_screen_tab(&mut self, ui: &mut Ui) {
@@ -802,6 +815,7 @@ impl DogCutApp {
     fn transitions_tab(&mut self, ui: &mut Ui) {
         let Some(cid) = self.selected_clip else {
             ui.label(egui::RichText::new("Select a clip on the timeline to add a fade.").size(11.5).color(TEXT_3));
+            coming_next(ui, Icon::Transitions, "A full transitions list with preview tiles is coming next. Fade in and fade out work today.");
             return;
         };
         let Some(clip) = self.project.clip(cid).cloned() else { return };
@@ -844,6 +858,7 @@ impl DogCutApp {
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("A fade works at the start or end of the selected clip. Split first to fade between clips.").size(10.5).color(TEXT_3));
+        coming_next(ui, Icon::Transitions, "A full transitions list with preview tiles is coming next.");
     }
 
     fn filters_tab(&mut self, ui: &mut Ui) {
@@ -892,6 +907,7 @@ impl DogCutApp {
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new("Fine tune with the Adjust tab on the right. Filters are baked into the exported MP4.").size(10.5).color(TEXT_3));
+        coming_next(ui, Icon::Filters, "A bigger filter gallery with preview thumbnails is coming next.");
     }
 
     // ------------------------------------------------------------------
@@ -909,375 +925,7 @@ impl DogCutApp {
         self.auto_save();
     }
 
-    // ------------------------------------------------------------------
-    // Right inspector
-    // ------------------------------------------------------------------
-
-    pub(crate) fn inspector_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("inspector")
-            .exact_width(296.0)
-            .resizable(false)
-            .frame(
-                Frame::none()
-                    .fill(Color32::from_rgb(19, 19, 20))
-                    .inner_margin(Margin::symmetric(12.0, 10.0)),
-            )
-            .show(ctx, |ui| {
-                match self.selected_clip {
-                    None => self.inspector_details(ui),
-                    Some(cid) => self.inspector_clip(ui, cid),
-                }
-            });
-    }
-
-    fn detail_row(ui: &mut Ui, label: &str, value: &str) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(label).size(11.5).color(TEXT_3));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(egui::RichText::new(value).size(11.5).color(TEXT_2));
-            });
-        });
-        ui.add_space(2.0);
-    }
-
-    fn inspector_details(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Details").size(15.0).strong().color(TEXT));
-        ui.add_space(2.0);
-        divider(ui);
-        ui.add_space(6.0);
-
-        if self.renaming {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.name_buf)
-                    .hint_text("Project name")
-                    .desired_width(ui.available_width()),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                self.apply_rename();
-            }
-            ui.horizontal(|ui| {
-                if primary_button(ui, "Save name").clicked() {
-                    self.apply_rename();
-                }
-                if ghost_button(ui, "Cancel", false).clicked() {
-                    self.renaming = false;
-                }
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Name").size(10.5).color(TEXT_3));
-                    ui.label(egui::RichText::new(truncate_name(&self.project.name, 30)).size(13.5).color(TEXT));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if chip_button(ui, "Modify", false).clicked() {
-                        self.name_buf = self.project.name.clone();
-                        self.renaming = true;
-                    }
-                });
-            });
-        }
-        ui.add_space(8.0);
-
-        let path_text = self
-            .project_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Not saved yet".into());
-        ui.label(egui::RichText::new("Path").size(10.5).color(TEXT_3));
-        ui.add(egui::Label::new(egui::RichText::new(truncate_name(&path_text, 40)).size(11.0).color(TEXT_2)).wrap());
-        ui.add_space(8.0);
-        divider(ui);
-        ui.add_space(6.0);
-
-        Self::detail_row(ui, "Imported media", &self.project.assets.len().to_string());
-        let text_count = self.project.overlays.iter().filter(|o| o.kind != OverlayKind::Sticker).count();
-        let sticker_count = self.project.overlays.iter().filter(|o| o.kind == OverlayKind::Sticker).count();
-        Self::detail_row(ui, "Text and captions", &text_count.to_string());
-        Self::detail_row(ui, "Stickers", &sticker_count.to_string());
-        divider(ui);
-        ui.add_space(4.0);
-        Self::detail_row(ui, "Resolution", &format!("{} x {}", self.project.width, self.project.height));
-        Self::detail_row(ui, "Frame rate", &format!("{} fps", self.project.fps));
-        Self::detail_row(ui, "Aspect ratio", "Original (source)");
-        Self::detail_row(ui, "Duration", &format_time(self.total_duration()));
-        ui.add_space(4.0);
-        divider(ui);
-        ui.add_space(4.0);
-        Self::detail_row(ui, "Preview", "720p, source fps up to 30");
-        Self::detail_row(ui, "Export quality", "H.264 CRF 16, AAC 192k");
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new("Export keeps the source resolution and frame rate. No watermark is ever added.")
-                .size(10.5)
-                .color(TEXT_3),
-        );
-
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            if ghost_button(ui, "Save project", false).clicked() {
-                self.timed("Save project", |s| s.save_project(false));
-            }
-            if ghost_button(ui, "Back to home", false).clicked() {
-                self.timed("Back to menu", |s| s.back_to_home());
-            }
-        });
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new("Select a clip on the timeline to edit its video, audio, speed, animation and adjust settings.").size(10.5).color(TEXT_3));
-    }
-
-    fn apply_rename(&mut self) {
-        let new_name = self.name_buf.trim().to_string();
-        if new_name.is_empty() {
-            self.renaming = false;
-            return;
-        }
-        let old_path = self.project_path.clone();
-        self.push_undo();
-        self.project.name = new_name.clone();
-        self.renaming = false;
-        let _ = std::fs::create_dir_all(&self.projects_dir);
-        let new_path = self.projects_dir.join(format!("{}.dogcut", sanitize_name(&new_name)));
-        if let Some(old) = &old_path {
-            if old.starts_with(&self.projects_dir) && old != &new_path {
-                let _ = std::fs::remove_file(old);
-            }
-        }
-        self.project_path = Some(new_path.clone());
-        let _ = self.project.save(&new_path);
-        self.dirty = false;
-        self.status = format!("Renamed to {new_name}");
-        self.refresh_projects();
-    }
-
-    fn inspector_clip(&mut self, ui: &mut Ui, cid: u64) {
-        let Some(clip) = self.project.clip(cid).cloned() else {
-            self.selected_clip = None;
-            return;
-        };
-        let asset = self.project.asset(clip.asset_id).cloned();
-
-        // Tabs: Video | Audio | Speed | Animation | Adjust
-        ui.horizontal(|ui| {
-            for (tab, label) in [
-                (InspectorTab::Video, "Video"),
-                (InspectorTab::Audio, "Audio"),
-                (InspectorTab::Speed, "Speed"),
-                (InspectorTab::Animation, "Animation"),
-                (InspectorTab::Adjust, "Adjust"),
-            ] {
-                if chip_button(ui, label, self.inspector_tab == tab).clicked() {
-                    self.timed("Inspector tab", |s| {
-                        s.inspector_tab = tab;
-                    });
-                }
-            }
-        });
-        ui.add_space(4.0);
-        divider(ui);
-        ui.add_space(6.0);
-
-        ui.label(egui::RichText::new(truncate_name(&asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(), 32)).size(12.5).color(TEXT));
-        ui.label(
-            egui::RichText::new(format!(
-                "Starts {}  ·  Length {}  ·  Source in {}",
-                format_time(clip.start),
-                format_time(clip.duration),
-                format_time(clip.in_point)
-            ))
-            .size(10.5)
-            .color(TEXT_3),
-        );
-        ui.add_space(8.0);
-
-        match self.inspector_tab {
-            InspectorTab::Video => {
-                section_label(ui, "Transform");
-                if let Some(v) = self.slider_row(ui, "Scale", clip.scale, 0.2..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.scale = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Position X", clip.pos_x, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.pos_x = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Position Y", clip.pos_y, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.pos_y = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ghost_button(ui, "Reset transform", false).clicked() {
-                        self.edit_clip(cid, |c| {
-                            c.scale = 1.0;
-                            c.pos_x = 0.0;
-                            c.pos_y = 0.0;
-                        });
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("100% scale fills the frame. Use the timeline to trim the clip edges.").size(10.5).color(TEXT_3));
-            }
-            InspectorTab::Audio => {
-                let has_audio = asset.as_ref().map(|a| a.has_audio).unwrap_or(false);
-                if !has_audio {
-                    ui.label(egui::RichText::new("This file has no audio stream.").size(11.5).color(TEXT_3));
-                } else {
-                    section_label(ui, "Clip volume");
-                    if let Some(v) = self.slider_row(ui, "Volume", clip.volume, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                        if let Some(c) = self.project.clip_mut(cid) {
-                            c.volume = v;
-                        }
-                        self.after_clip_live_edit();
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if chip_button(ui, "Mute", clip.volume < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 0.0);
-                        }
-                        if chip_button(ui, "100%", (clip.volume - 1.0).abs() < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 1.0);
-                        }
-                        if chip_button(ui, "200%", (clip.volume - 2.0).abs() < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 2.0);
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("0% is silent. 100% is the original level. 200% is +6 dB.").size(10.5).color(TEXT_3));
-                }
-            }
-            InspectorTab::Speed => {
-                section_label(ui, "Playback speed");
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{:.2}x  ·  Length {:.2}s  ·  Source used {:.2}s",
-                        clip.speed,
-                        clip.duration,
-                        clip.source_span()
-                    ))
-                    .size(11.5)
-                    .color(TEXT_2),
-                );
-                ui.add_space(4.0);
-                let mut v = clip.speed;
-                let resp = ui.add(
-                    egui::Slider::new(&mut v, 0.25..=4.0)
-                        .show_value(false)
-                        .trailing_fill(true),
-                );
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    let new_speed = (v * 20.0).round() / 20.0;
-                    if (new_speed - clip.speed).abs() > 0.001 {
-                        self.apply_speed(cid, new_speed);
-                    }
-                }
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for speed in [0.5f32, 1.0, 1.5, 2.0] {
-                        let active = (clip.speed - speed).abs() < 0.02;
-                        if chip_button(ui, &format!("{speed:.1}x"), active).clicked() {
-                            self.apply_speed(cid, speed);
-                        }
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("The clip becomes shorter or longer, but keeps the same source frames. Audio follows the speed.").size(10.5).color(TEXT_3));
-            }
-            InspectorTab::Animation => {
-                let max_fade = ((clip.duration * 0.45) as f32).clamp(0.05, 2.0);
-                section_label(ui, "Fade");
-                if let Some(v) = self.slider_row(ui, "Fade in", clip.fade_in.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.fade_in = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Fade out", clip.fade_out.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.fade_out = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if chip_button(ui, "Fade in 0.5s", false).clicked() {
-                        let d = 0.5f32.min(max_fade);
-                        self.edit_clip(cid, |c| c.fade_in = d);
-                    }
-                    if chip_button(ui, "Fade out 0.5s", false).clicked() {
-                        let d = 0.5f32.min(max_fade);
-                        self.edit_clip(cid, |c| c.fade_out = d);
-                    }
-                    if chip_button(ui, "Clear fades", false).clicked() {
-                        self.edit_clip(cid, |c| {
-                            c.fade_in = 0.0;
-                            c.fade_out = 0.0;
-                        });
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Fade in and fade out go to black. It shows in the preview and in the export.").size(10.5).color(TEXT_3));
-            }
-            InspectorTab::Adjust => {
-                section_label(ui, "Picture");
-                if let Some(v) = self.slider_row(ui, "Brightness", clip.brightness, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.brightness = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Contrast", clip.contrast, 0.5..=1.5, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.contrast = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Saturation", clip.saturation, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.saturation = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Blur", clip.blur, 0.0..=10.0, |v| format!("{v:.1}")) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.blur = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(6.0);
-                if ghost_button(ui, "Reset adjust", false).clicked() {
-                    self.edit_clip(cid, |c| {
-                        c.brightness = 0.0;
-                        c.contrast = 1.0;
-                        c.saturation = 1.0;
-                        c.blur = 0.0;
-                    });
-                }
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new("Use the Filters tab on the left for one-click presets.").size(10.5).color(TEXT_3));
-            }
-        }
-
-        ui.add_space(12.0);
-        divider(ui);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ghost_button(ui, "Split at playhead", false).clicked() {
-                self.timed("Split", |s| s.split_selected());
-            }
-            if ghost_button(ui, "Delete clip", false).clicked() {
-                self.timed("Delete clip", |s| s.delete_selected());
-            }
-        });
-    }
-
-    fn after_clip_live_edit(&mut self) {
+    pub(crate) fn after_clip_live_edit(&mut self) {
         self.dirty = true;
         self.preview_rev = self.preview_rev.wrapping_add(1);
         self.sync_audio_if_playing();
@@ -1286,7 +934,7 @@ impl DogCutApp {
 
     /// Slider with label and value. Pushes one undo step when a drag starts
     /// (or when the track is clicked), and returns the new value when changed.
-    fn slider_row<F: Fn(f32) -> String>(
+    pub(crate) fn slider_row<F: Fn(f32) -> String>(
         &mut self,
         ui: &mut Ui,
         label: &str,
@@ -1315,6 +963,24 @@ impl DogCutApp {
             None
         }
     }
+}
+
+/// A calm note with a vector icon for tools that are planned for a later
+/// round. No dead buttons: only the note and the icon.
+fn coming_next(ui: &mut Ui, icon: Icon, text: &str) {
+    ui.add_space(10.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    rr_fill(&p, rect, 7.0, Color32::from_rgb(24, 24, 26));
+    rr_stroke(&p, rect, 7.0, Stroke::new(1.0, BORDER_SOFT));
+    draw_icon(&p, Pos2::new(rect.left() + 22.0, rect.center().y), icon, 17.0, TEXT_3);
+    let gal = p.layout(
+        text.to_owned(),
+        FontId::new(10.5, egui::FontFamily::Proportional),
+        TEXT_3,
+        (rect.width() - 48.0).max(60.0),
+    );
+    p.galley(Pos2::new(rect.left() + 40.0, rect.center().y - gal.size().y / 2.0), gal, TEXT_3);
 }
 
 #[allow(dead_code)]

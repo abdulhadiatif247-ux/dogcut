@@ -259,6 +259,10 @@ impl DogCutApp {
                             StickerShape::Circle => "Circle".to_string(),
                             StickerShape::Triangle => "Triangle".to_string(),
                             StickerShape::Star => "Star".to_string(),
+                            StickerShape::AvatarRound => "Avatar".to_string(),
+                            StickerShape::AvatarCat => "Cat".to_string(),
+                            StickerShape::AvatarBot => "Bot".to_string(),
+                            StickerShape::AvatarStar => "Star".to_string(),
                         },
                         OverlayKind::Text | OverlayKind::Caption => {
                             if ov.text.trim().is_empty() {

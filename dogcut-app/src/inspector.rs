@@ -1,0 +1,1983 @@
+//! Right sidebar (inspector), rebuilt for 0.3.0 in the CapCut style: a fixed
+//! 330 px panel with icon tabs, vertical scrolling and the full text panel
+//! (Basic / Bubble / Effects + Transform with keyframes).
+
+use crate::app::{sanitize_name, truncate_name, DogCutApp, InspectorTab};
+use crate::icons::{draw_icon, icon_button, icon_tab, Icon};
+use crate::theme::*;
+use dogcut_core::art;
+use dogcut_core::model::{Overlay, OverlayKind, StickerShape, TrackKind};
+use eframe::egui::{
+    self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
+    ScrollArea, Sense, Stroke, Ui, Vec2,
+};
+use std::ops::RangeInclusive;
+
+const PALETTE: [[u8; 3]; 12] = [
+    [255, 255, 255],
+    [0, 0, 0],
+    [255, 80, 80],
+    [255, 150, 40],
+    [255, 226, 60],
+    [110, 230, 120],
+    [70, 210, 230],
+    [96, 160, 255],
+    [160, 110, 255],
+    [255, 110, 200],
+    [160, 160, 160],
+    [48, 48, 52],
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorField {
+    Fill,
+    Stroke,
+    Bg,
+    Glow,
+    Shadow,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnimProp {
+    Scale,
+    X,
+    Y,
+    Rotation,
+    Opacity,
+}
+
+fn label_text(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(11.5).color(TEXT_2)
+}
+
+fn small_label(text: &str) -> egui::RichText {
+    egui::RichText::new(text).size(10.5).color(TEXT_3)
+}
+
+impl DogCutApp {
+    pub(crate) fn inspector_panel(&mut self, ctx: &egui::Context) {
+        let mut content_right = 0.0f32;
+        egui::SidePanel::right("inspector")
+            .exact_width(330.0)
+            .resizable(false)
+            .frame(
+                Frame::none()
+                    .fill(Color32::from_rgb(19, 19, 20))
+                    .inner_margin(Margin::symmetric(10.0, 8.0)),
+            )
+            .show(ctx, |ui| {
+                self.inspector_rect = ui.max_rect().expand2(Vec2::new(10.0, 8.0));
+                let overlay_sel = self
+                    .selected_overlay
+                    .and_then(|id| self.project.overlay(id))
+                    .map(|o| (o.id, o.kind));
+                let clip_sel = self.selected_clip.filter(|id| self.project.clip(*id).is_some());
+
+                // Mode: text overlay, sticker overlay, clip or details.
+                enum Mode {
+                    Text(u64),
+                    Sticker(u64),
+                    Clip(u64),
+                    Details,
+                }
+                let mode = match overlay_sel {
+                    Some((id, OverlayKind::Sticker)) => Mode::Sticker(id),
+                    Some((id, _)) => Mode::Text(id),
+                    None => match clip_sel {
+                        Some(id) => Mode::Clip(id),
+                        None => Mode::Details,
+                    },
+                };
+
+                // Icon tab strip at the top of the panel.
+                let tabs: &[(InspectorTab, Icon, &str)] = match mode {
+                    Mode::Text(_) => &[
+                        (InspectorTab::Text, Icon::Text, "Text"),
+                        (InspectorTab::Animation, Icon::Animation, "Animation"),
+                        (InspectorTab::Tracking, Icon::Tracking, "Tracking"),
+                        (InspectorTab::Tts, Icon::Tts, "Text to speech"),
+                        (InspectorTab::Avatar, Icon::Avatar, "AI avatar"),
+                    ],
+                    Mode::Clip(_) => &[
+                        (InspectorTab::Video, Icon::Video, "Video"),
+                        (InspectorTab::Audio, Icon::Audio, "Audio"),
+                        (InspectorTab::Speed, Icon::Speed, "Speed"),
+                        (InspectorTab::Animation, Icon::Animation, "Animation"),
+                        (InspectorTab::Adjust, Icon::Adjust, "Adjust"),
+                        (InspectorTab::Ai, Icon::Ai, "AI"),
+                    ],
+                    Mode::Sticker(_) => &[(InspectorTab::Video, Icon::Stickers, "Sticker")],
+                    Mode::Details => &[],
+                };
+                if !tabs.is_empty() {
+                    if !tabs.iter().any(|(t, _, _)| *t == self.inspector_tab) {
+                        self.inspector_tab = tabs[0].0;
+                    }
+                    let avail = ui.available_width();
+                    let tw = (avail / tabs.len() as f32).floor().clamp(36.0, 70.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (tab, icon, label) in tabs {
+                            let active = self.inspector_tab == *tab;
+                            if icon_tab(ui, *icon, label, active, tw).clicked() {
+                                self.inspector_tab = *tab;
+                            }
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        draw_icon(ui.painter(), Pos2::new(ui.cursor().left() + 10.0, ui.cursor().top() + 12.0), Icon::Info, 16.0, TEXT);
+                        ui.add_space(22.0);
+                        ui.label(egui::RichText::new("Details").size(14.0).strong().color(TEXT));
+                    });
+                }
+                ui.add_space(3.0);
+                divider(ui);
+                ui.add_space(4.0);
+
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 5.0;
+                        match mode {
+                            Mode::Text(oid) => self.text_inspector(ui, oid),
+                            Mode::Sticker(oid) => self.sticker_inspector(ui, oid),
+                            Mode::Clip(cid) => self.clip_inspector(ui, cid),
+                            Mode::Details => self.inspector_details(ui),
+                        }
+                        let r = ui.min_rect().right();
+                        content_right = content_right.max(r);
+                    });
+            });
+        self.inspector_content_right = content_right;
+    }
+
+    fn after_text_edit(&mut self) {
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
+    // ------------------------------------------------------------------
+    // Text overlay inspector
+    // ------------------------------------------------------------------
+
+    fn text_inspector(&mut self, ui: &mut Ui, oid: u64) {
+        match self.inspector_tab {
+            InspectorTab::Tracking => self.tracking_tab(ui),
+            InspectorTab::Tts => self.tts_tab(ui, oid),
+            InspectorTab::Avatar => self.avatar_tab(ui),
+            InspectorTab::Animation => self.overlay_animation_tab(ui, oid),
+            _ => self.text_panel(ui, oid),
+        }
+    }
+
+    fn text_panel(&mut self, ui: &mut Ui, oid: u64) {
+        let Some(ov) = self.project.overlay(oid).cloned() else {
+            return;
+        };
+
+        // --- Text box (editable live) ---
+        let mut text = ov.text.clone();
+        let resp = ui.add(
+            egui::TextEdit::multiline(&mut text)
+                .desired_width(ui.available_width())
+                .desired_rows(2)
+                .hint_text("Default text"),
+        );
+        if resp.gained_focus() {
+            self.push_undo();
+        }
+        if resp.changed() {
+            if let Some(o) = self.project.overlay_mut(oid) {
+                o.text = text;
+            }
+            self.after_text_edit();
+        }
+        let ov = self.project.overlay(oid).cloned().unwrap_or(ov);
+        ui.add_space(2.0);
+
+        // --- Sub-tabs: Basic | Bubble | Effects ---
+        let avail = ui.available_width();
+        let seg_w = ((avail - 8.0) / 3.0).floor();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (idx, label) in ["Basic", "Bubble", "Effects"].iter().enumerate() {
+                let active = self.text_subtab == idx as u8;
+                if segment_label(ui, label, active, seg_w).clicked() {
+                    self.text_subtab = idx as u8;
+                }
+            }
+        });
+        ui.add_space(2.0);
+
+        match self.text_subtab {
+            1 => self.text_bubble_subtab(ui, oid, &ov),
+            2 => self.text_effects_subtab(ui, oid, &ov),
+            _ => self.text_basic_subtab(ui, oid, &ov),
+        }
+
+        // --- Transform section ---
+        ui.add_space(6.0);
+        divider(ui);
+        ui.add_space(2.0);
+        self.text_transform_section(ui, oid, &ov);
+    }
+
+    fn text_basic_subtab(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
+        // Font picker.
+        ui.horizontal(|ui| {
+            ui.label(label_text("Font"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let name = if ov.font_name.is_empty() { "System" } else { ov.font_name.as_str() };
+                if chip_button(ui, &truncate_name(name, 16), self.font_picker_open).clicked() {
+                    self.font_picker_open = !self.font_picker_open;
+                    if self.font_picker_open && self.font_list.is_none() {
+                        self.font_list = Some(art::system_fonts());
+                    }
+                }
+            });
+        });
+        if self.font_picker_open {
+            self.ensure_font_previews(ui.ctx());
+            let fonts = self.font_list.clone().unwrap_or_default();
+            let mut pick: Option<(String, String)> = None;
+            Frame::none()
+                .fill(Color32::from_rgb(25, 25, 26))
+                .stroke(Stroke::new(1.0, BORDER))
+                .rounding(Rounding::same(7.0))
+                .inner_margin(Margin::same(5.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ScrollArea::vertical().max_height(210.0).auto_shrink([false, false]).show(ui, |ui| {
+                        if font_row(ui, "System (Ubuntu Light)", None, ov.font_name.is_empty()) {
+                            pick = Some((String::new(), String::new()));
+                        }
+                        for (i, (name, path)) in fonts.iter().enumerate() {
+                            let fam = format!("dogcut-font-{i}");
+                            let has_preview = self.fonts_def.as_ref().map(|d| d.font_data.contains_key(&fam)).unwrap_or(false);
+                            let family = if has_preview { Some(fam.as_str()) } else { None };
+                            if font_row(ui, name, family, ov.font_path == *path) {
+                                pick = Some((name.clone(), path.clone()));
+                            }
+                        }
+                        if fonts.is_empty() {
+                            ui.label(small_label("No system font files were found. The built-in Ubuntu Light font is used."));
+                        }
+                    });
+                });
+            if let Some((name, path)) = pick {
+                self.font_picker_open = false;
+                self.edit_overlay(oid, true, |o| {
+                    o.font_path = path;
+                    o.font_name = name;
+                });
+            }
+        }
+
+        // Font size: slider + number box.
+        let size_ui = (ov.size * 176.0).round();
+        let mut set_size: Option<f32> = None;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Font size"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut v = size_ui;
+                let r = ui.add(egui::DragValue::new(&mut v).range(4.0..=120.0).speed(0.4).max_decimals(0));
+                if r.changed() {
+                    set_size = Some((v / 176.0).clamp(0.02, 0.8));
+                }
+            });
+        });
+        let mut sv = size_ui.clamp(4.0, 120.0);
+        let sr = ui.add(egui::Slider::new(&mut sv, 4.0..=120.0).show_value(false).trailing_fill(true));
+        if sr.drag_started() || (sr.changed() && !sr.dragged()) {
+            self.push_undo();
+        }
+        if sr.changed() && set_size.is_none() {
+            set_size = Some((sv / 176.0).clamp(0.02, 0.8));
+        }
+        if let Some(v) = set_size {
+            self.edit_overlay(oid, false, |o| o.size = v);
+        }
+
+        // Pattern: B / U / I.
+        let mut toggle_bold = false;
+        let mut toggle_underline = false;
+        let mut toggle_italic = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Pattern"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icon_button(ui, Icon::Italic, Vec2::new(28.0, 24.0), ov.italic, "Italic").clicked() {
+                    toggle_italic = true;
+                }
+                if icon_button(ui, Icon::Underline, Vec2::new(28.0, 24.0), ov.underline, "Underline").clicked() {
+                    toggle_underline = true;
+                }
+                if icon_button(ui, Icon::Bold, Vec2::new(28.0, 24.0), ov.bold, "Bold").clicked() {
+                    toggle_bold = true;
+                }
+            });
+        });
+        if toggle_bold {
+            self.edit_overlay(oid, true, |o| o.bold = !o.bold);
+        }
+        if toggle_underline {
+            self.edit_overlay(oid, true, |o| o.underline = !o.underline);
+        }
+        if toggle_italic {
+            self.edit_overlay(oid, true, |o| o.italic = !o.italic);
+        }
+
+        // Case: AA / aa / Aa.
+        let mut set_case: Option<u8> = None;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Case"));
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (label, mode) in [("AA", 1u8), ("aa", 2), ("Aa", 3)] {
+                let active = ov.case_mode == mode;
+                if chip_button(ui, label, active).clicked() {
+                    set_case = Some(if active { 0 } else { mode });
+                }
+            }
+        });
+        if let Some(m) = set_case {
+            self.edit_overlay(oid, true, |o| o.case_mode = m);
+        }
+
+        // Color: current swatch + custom picker + palette.
+        self.color_picker_block(ui, oid, ov.color, ColorField::Fill);
+
+        // Character and line spacing number boxes.
+        let mut set_char: Option<f32> = None;
+        let mut set_line: Option<f32> = None;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Character"));
+            let mut c = ov.char_spacing;
+            if ui.add(egui::DragValue::new(&mut c).range(-5.0..=30.0).speed(0.1).max_decimals(1)).changed() {
+                set_char = Some(c);
+            }
+            ui.add_space(6.0);
+            ui.label(label_text("Line"));
+            let mut l = ov.line_spacing;
+            if ui.add(egui::DragValue::new(&mut l).range(-5.0..=20.0).speed(0.1).max_decimals(1)).changed() {
+                set_line = Some(l);
+            }
+        });
+        if let Some(v) = set_char {
+            self.edit_overlay(oid, false, |o| o.char_spacing = v);
+        }
+        if let Some(v) = set_line {
+            self.edit_overlay(oid, false, |o| o.line_spacing = v);
+        }
+
+        // Alignment: horizontal + vertical icons.
+        ui.horizontal(|ui| {
+            ui.label(label_text("Alignment"));
+        });
+        self.align_row(ui, oid, ov);
+
+        // Preset style grid: 26 tiles.
+        ui.add_space(2.0);
+        section_label(ui, "Preset style");
+        let cols = 6usize;
+        let gap = 5.0f32;
+        let avail = ui.available_width();
+        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(24.0);
+        let mut apply: Option<u32> = None;
+        for (row_idx, chunk) in art::STYLE_PRESETS.chunks(cols).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (col_idx, preset) in chunk.iter().enumerate() {
+                    let id = (row_idx * cols + col_idx + 1) as u32;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 40.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    draw_style_tile(&p, rect, id, preset, ov.style_preset == id, resp.hovered());
+                    if resp.clicked() {
+                        apply = Some(id);
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    resp.on_hover_text(preset.name);
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(id) = apply {
+            self.edit_overlay(oid, true, |o| art::apply_style_preset(o, id));
+        }
+    }
+
+    fn text_bubble_subtab(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
+        ui.label(small_label("Bubble presets. Click one to set the bubble, background and outline. You can still edit every value below."));
+        ui.add_space(2.0);
+        let cols = 4usize;
+        let gap = 6.0f32;
+        let avail = ui.available_width();
+        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(30.0);
+        let items: Vec<(u32, &str)> = std::iter::once((0u32, "None"))
+            .chain(art::BUBBLES.iter().enumerate().map(|(i, b)| (i as u32 + 1, b.name)))
+            .collect();
+        let mut apply: Option<u32> = None;
+        for (row_idx, chunk) in items.chunks(cols).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (col_idx, (id, name)) in chunk.iter().enumerate() {
+                    let _ = (row_idx, col_idx);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 56.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    draw_bubble_tile(&p, rect, *id, ov.bubble == *id, resp.hovered());
+                    if resp.clicked() {
+                        apply = Some(*id);
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    resp.on_hover_text(*name);
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(id) = apply {
+            self.edit_overlay(oid, true, |o| art::apply_bubble_preset(o, id));
+        }
+    }
+
+    fn text_effects_subtab(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
+        ui.label(small_label("Text effects. Each one is drawn in DogCut and appears in the preview and the exported MP4."));
+        ui.add_space(2.0);
+        let cols = 4usize;
+        let gap = 6.0f32;
+        let avail = ui.available_width();
+        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(30.0);
+        let items: Vec<(u32, &str)> = std::iter::once((0u32, "None"))
+            .chain(art::EFFECTS.iter().enumerate().map(|(i, name)| (i as u32 + 1, *name)))
+            .collect();
+        let mut apply: Option<u32> = None;
+        for chunk in items.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (id, name) in chunk {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 56.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    draw_effect_tile(&p, rect, *id, ov.effect == *id, resp.hovered());
+                    if resp.clicked() {
+                        apply = Some(*id);
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    resp.on_hover_text(*name);
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(id) = apply {
+            self.edit_overlay(oid, true, |o| art::apply_effect_preset(o, id));
+        }
+    }
+
+    fn align_row(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
+        let mut set_align: Option<u8> = None;
+        let mut set_valign: Option<u8> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (icon, mode, tip) in [
+                (Icon::AlignLeft, 0u8, "Align left"),
+                (Icon::AlignCenter, 1, "Align center"),
+                (Icon::AlignRight, 2, "Align right"),
+                (Icon::AlignJustify, 3, "Justify"),
+            ] {
+                if icon_button(ui, icon, Vec2::new(28.0, 24.0), ov.align == mode, tip).clicked() {
+                    set_align = Some(mode);
+                }
+            }
+            ui.add_space(4.0);
+            for (icon, mode, tip) in [
+                (Icon::AlignTop, 0u8, "Vertical: top"),
+                (Icon::AlignMiddle, 1, "Vertical: middle"),
+                (Icon::AlignBottom, 2, "Vertical: bottom"),
+            ] {
+                if icon_button(ui, icon, Vec2::new(28.0, 24.0), ov.valign == mode, tip).clicked() {
+                    set_valign = Some(mode);
+                }
+            }
+        });
+        if let Some(m) = set_align {
+            self.edit_overlay(oid, true, |o| o.align = m);
+        }
+        if let Some(m) = set_valign {
+            self.edit_overlay(oid, true, |o| o.valign = m);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Transform + keyframes
+    // ------------------------------------------------------------------
+
+    fn text_transform_section(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
+        let t_local = self.overlay_local_time(oid);
+        let state = ov.state_at(t_local);
+        let has_at = ov.keyframe_index_at(t_local).is_some();
+        let has_any = !ov.keyframes.is_empty();
+
+        // Header row: collapse arrow, title, reset, keyframe diamond.
+        let mut toggle_open = false;
+        let mut reset = false;
+        let mut kf_click = false;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+        {
+            let p = ui.painter_at(rect);
+            let chev = if self.transform_open { Icon::ChevronDown } else { Icon::ChevronRight };
+            draw_icon(&p, Pos2::new(rect.left() + 8.0, rect.center().y), chev, 12.0, TEXT_2);
+            p.text(
+                Pos2::new(rect.left() + 22.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                "Transform",
+                FontId::new(12.5, egui::FontFamily::Proportional),
+                TEXT,
+            );
+            let reset_r = Rect::from_center_size(Pos2::new(rect.right() - 48.0, rect.center().y), Vec2::splat(22.0));
+            let kf_r = Rect::from_center_size(Pos2::new(rect.right() - 18.0, rect.center().y), Vec2::splat(22.0));
+            let reset_resp = ui.interact(reset_r, ui.id().with(("tr_reset", oid)), Sense::click());
+            let kf_resp = ui.interact(kf_r, ui.id().with(("tr_kf", oid)), Sense::click());
+            draw_icon(&p, reset_r.center(), Icon::Reset, 14.0, if reset_resp.hovered() { Color32::WHITE } else { TEXT_2 });
+            draw_icon(
+                &p,
+                kf_r.center(),
+                if has_at { Icon::DiamondFilled } else { Icon::Diamond },
+                15.0,
+                if has_at { Color32::WHITE } else if has_any { TEXT } else { TEXT_2 },
+            );
+            if reset_resp.on_hover_text("Reset transform").clicked() {
+                reset = true;
+            }
+            if kf_resp.on_hover_text("Add or remove keyframe at the playhead").clicked() {
+                kf_click = true;
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                toggle_open = true;
+            }
+        }
+        if toggle_open {
+            self.transform_open = !self.transform_open;
+        }
+        if reset {
+            self.edit_overlay(oid, true, |o| {
+                o.scale = 1.0;
+                o.x = 0.5;
+                o.y = 0.5;
+                o.rotation = 0.0;
+            });
+        }
+        if kf_click {
+            self.toggle_overlay_keyframe(oid);
+        }
+        if !self.transform_open {
+            return;
+        }
+
+        // --- Scale ---
+        let mut set_scale: Option<f32> = None;
+        let mut kf_scale = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Scale"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if diamond_button(ui, ("kf_scale", oid), has_at, has_any) {
+                    kf_scale = true;
+                }
+                let mut v = (state.scale * 100.0).round();
+                if ui.add(egui::DragValue::new(&mut v).range(10.0..=400.0).speed(0.5).suffix("%").max_decimals(0)).changed() {
+                    set_scale = Some((v / 100.0).clamp(0.1, 4.0));
+                }
+            });
+        });
+        let mut sv = (state.scale * 100.0).clamp(10.0, 400.0);
+        let sr = ui.add(egui::Slider::new(&mut sv, 10.0..=400.0).show_value(false).trailing_fill(true));
+        if sr.drag_started() || (sr.changed() && !sr.dragged()) {
+            self.push_undo();
+        }
+        if sr.changed() && set_scale.is_none() {
+            set_scale = Some((sv / 100.0).clamp(0.1, 4.0));
+        }
+        if kf_scale {
+            self.toggle_overlay_keyframe(oid);
+        }
+        if let Some(v) = set_scale {
+            self.edit_anim(oid, false, AnimProp::Scale, v);
+        }
+
+        // --- Uniform scale toggle ---
+        let mut uniform = self.uniform_scale;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Uniform scale"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if toggle_switch(ui, uniform) {
+                    uniform = !uniform;
+                }
+            });
+        });
+        if uniform != self.uniform_scale {
+            self.uniform_scale = uniform;
+        }
+
+        // --- Position X / Y ---
+        let mut set_x: Option<f32> = None;
+        let mut set_y: Option<f32> = None;
+        let mut kf_pos = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Position"));
+            let mut x = ((state.x - 0.5) * 100.0).round();
+            if ui.add(egui::DragValue::new(&mut x).range(-50.0..=50.0).speed(0.3).prefix("X ").suffix("%").max_decimals(0)).changed() {
+                set_x = Some(((x / 100.0) + 0.5).clamp(0.0, 1.0));
+            }
+            let mut y = ((state.y - 0.5) * 100.0).round();
+            if ui.add(egui::DragValue::new(&mut y).range(-50.0..=50.0).speed(0.3).prefix("Y ").suffix("%").max_decimals(0)).changed() {
+                set_y = Some(((y / 100.0) + 0.5).clamp(0.0, 1.0));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if diamond_button(ui, ("kf_pos", oid), has_at, has_any) {
+                    kf_pos = true;
+                }
+            });
+        });
+        if kf_pos {
+            self.toggle_overlay_keyframe(oid);
+        }
+        if let Some(v) = set_x {
+            self.edit_anim(oid, false, AnimProp::X, v);
+        }
+        if let Some(v) = set_y {
+            self.edit_anim(oid, false, AnimProp::Y, v);
+        }
+
+        // --- Plane rotation ---
+        let mut set_rot: Option<f32> = None;
+        let mut kf_rot = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Plane rotation"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if diamond_button(ui, ("kf_rot", oid), has_at, has_any) {
+                    kf_rot = true;
+                }
+                let mut v = state.rotation;
+                if ui.add(egui::DragValue::new(&mut v).range(-180.0..=180.0).speed(0.5).suffix("°").max_decimals(0)).changed() {
+                    set_rot = Some(v);
+                }
+            });
+        });
+        if kf_rot {
+            self.toggle_overlay_keyframe(oid);
+        }
+        if let Some(v) = set_rot {
+            self.edit_anim(oid, false, AnimProp::Rotation, v);
+        }
+
+        // --- Alignment icon row (repeated inside Transform, like CapCut) ---
+        self.align_row(ui, oid, ov);
+
+        // --- Blend ---
+        let mut blend = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Blend"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if toggle_switch(ui, ov.blend) {
+                    blend = true;
+                }
+            });
+        });
+        if blend {
+            self.edit_overlay(oid, true, |o| o.blend = !o.blend);
+        }
+        ui.label(small_label("Blend on: the text brightens the picture under it instead of covering it."));
+
+        // --- Opacity ---
+        let mut set_op: Option<f32> = None;
+        let mut kf_op = false;
+        ui.horizontal(|ui| {
+            ui.label(label_text("Opacity"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if diamond_button(ui, ("kf_op", oid), has_at, has_any) {
+                    kf_op = true;
+                }
+                let mut v = (state.opacity * 100.0).round();
+                if ui.add(egui::DragValue::new(&mut v).range(0.0..=100.0).speed(0.5).suffix("%").max_decimals(0)).changed() {
+                    set_op = Some((v / 100.0).clamp(0.0, 1.0));
+                }
+            });
+        });
+        let mut so = (state.opacity * 100.0).clamp(0.0, 100.0);
+        let sro = ui.add(egui::Slider::new(&mut so, 0.0..=100.0).show_value(false).trailing_fill(true));
+        if sro.drag_started() || (sro.changed() && !sro.dragged()) {
+            self.push_undo();
+        }
+        if sro.changed() && set_op.is_none() {
+            set_op = Some((so / 100.0).clamp(0.0, 1.0));
+        }
+        if kf_op {
+            self.toggle_overlay_keyframe(oid);
+        }
+        if let Some(v) = set_op {
+            self.edit_anim(oid, false, AnimProp::Opacity, v);
+        }
+
+        // --- Stroke ---
+        ui.add_space(2.0);
+        divider(ui);
+        let mut stroke_toggle = false;
+        ui.horizontal(|ui| {
+            if check_row(ui, "Stroke", ov.stroke_enabled) {
+                stroke_toggle = true;
+            }
+        });
+        if stroke_toggle {
+            self.edit_overlay(oid, true, |o| o.stroke_enabled = !o.stroke_enabled);
+        }
+        if ov.stroke_enabled {
+            self.slider_field(ui, "Width", ov.stroke_width, 1.0..=24.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.stroke_width = v));
+            self.color_picker_block(ui, oid, ov.stroke_color, ColorField::Stroke);
+        }
+
+        // --- Background ---
+        let mut bg_toggle = false;
+        ui.horizontal(|ui| {
+            if check_row(ui, "Background", ov.bg_enabled) {
+                bg_toggle = true;
+            }
+        });
+        if bg_toggle {
+            self.edit_overlay(oid, true, |o| o.bg_enabled = !o.bg_enabled);
+        }
+        if ov.bg_enabled {
+            self.color_picker_block(ui, oid, ov.bg_color, ColorField::Bg);
+            self.slider_field(ui, "Background opacity", ov.bg_opacity * 100.0, 0.0..=100.0, "{:.0}%", |s, v| s.edit_overlay(oid, false, |o| o.bg_opacity = v / 100.0));
+            self.slider_field(ui, "Padding", ov.bg_padding, 0.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.bg_padding = v));
+            self.slider_field(ui, "Corner radius", ov.bg_radius, 0.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.bg_radius = v));
+        }
+
+        // --- Glow ---
+        let mut glow_toggle = false;
+        ui.horizontal(|ui| {
+            if check_row(ui, "Glow", ov.glow_enabled) {
+                glow_toggle = true;
+            }
+        });
+        if glow_toggle {
+            self.edit_overlay(oid, true, |o| o.glow_enabled = !o.glow_enabled);
+        }
+        if ov.glow_enabled {
+            self.color_picker_block(ui, oid, ov.glow_color, ColorField::Glow);
+            self.slider_field(ui, "Glow radius", ov.glow_radius, 2.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.glow_radius = v));
+        }
+
+        // --- Shadow ---
+        let mut shadow_toggle = false;
+        ui.horizontal(|ui| {
+            if check_row(ui, "Shadow", ov.shadow_enabled) {
+                shadow_toggle = true;
+            }
+        });
+        if shadow_toggle {
+            self.edit_overlay(oid, true, |o| o.shadow_enabled = !o.shadow_enabled);
+        }
+        if ov.shadow_enabled {
+            self.color_picker_block(ui, oid, ov.shadow_color, ColorField::Shadow);
+            self.slider_field(ui, "Shadow offset", ov.shadow_offset, 0.0..=40.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.shadow_offset = v));
+            self.slider_field(ui, "Shadow blur", ov.shadow_blur, 0.0..=40.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.shadow_blur = v));
+        }
+        ui.add_space(8.0);
+    }
+
+    fn edit_anim(&mut self, oid: u64, push_undo: bool, prop: AnimProp, value: f32) {
+        let t = self.overlay_local_time(oid);
+        self.edit_overlay(oid, push_undo, |ov| {
+            if ov.keyframes.is_empty() {
+                match prop {
+                    AnimProp::Scale => ov.scale = value,
+                    AnimProp::X => ov.x = value,
+                    AnimProp::Y => ov.y = value,
+                    AnimProp::Rotation => ov.rotation = value,
+                    AnimProp::Opacity => ov.opacity = value,
+                }
+            } else {
+                let i = ov.add_keyframe(t.clamp(0.0, ov.duration.max(0.0)));
+                match prop {
+                    AnimProp::Scale => ov.keyframes[i].scale = value,
+                    AnimProp::X => ov.keyframes[i].x = value,
+                    AnimProp::Y => ov.keyframes[i].y = value,
+                    AnimProp::Rotation => ov.keyframes[i].rotation = value,
+                    AnimProp::Opacity => ov.keyframes[i].opacity = value,
+                }
+            }
+        });
+    }
+
+    fn slider_field(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        value: f32,
+        range: RangeInclusive<f32>,
+        fmt: &str,
+        apply: impl FnOnce(&mut Self, f32),
+    ) {
+        let mut v = value.clamp(*range.start(), *range.end());
+        ui.horizontal(|ui| {
+            ui.label(label_text(label));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(small_label(&fmt.replace("{}", &format!("{:.0}", v))));
+            });
+        });
+        let resp = ui.add(egui::Slider::new(&mut v, range).show_value(false).trailing_fill(true));
+        if resp.drag_started() {
+            self.push_undo();
+        }
+        if resp.changed() {
+            apply(self, v);
+        }
+    }
+
+    fn color_picker_block(&mut self, ui: &mut Ui, oid: u64, current: [u8; 3], field: ColorField) {
+        let mut chosen: Option<[u8; 3]> = None;
+        ui.horizontal(|ui| {
+            ui.label(label_text(match field {
+                ColorField::Fill => "Color",
+                ColorField::Stroke => "Stroke color",
+                ColorField::Bg => "Background color",
+                ColorField::Glow => "Glow color",
+                ColorField::Shadow => "Shadow color",
+            }));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut rgb = current;
+                if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                    chosen = Some(rgb);
+                }
+                let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::hover());
+                let p = ui.painter_at(r);
+                rr_fill(&p, r, 4.0, Color32::from_rgb(current[0], current[1], current[2]));
+                rr_stroke(&p, r, 4.0, Stroke::new(1.0, Color32::from_rgb(96, 96, 98)));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            for c in PALETTE {
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::click());
+                let p = ui.painter_at(r);
+                rr_fill(&p, r, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                let sel = c == current;
+                rr_stroke(
+                    &p,
+                    r,
+                    4.0,
+                    Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { Color32::WHITE } else { Color32::from_rgb(80, 80, 82) }),
+                );
+                if resp.clicked() {
+                    chosen = Some(c);
+                }
+            }
+        });
+        if let Some(rgb) = chosen {
+            self.set_overlay_color(oid, field, rgb);
+        }
+    }
+
+    fn set_overlay_color(&mut self, oid: u64, field: ColorField, rgb: [u8; 3]) {
+        self.edit_overlay(oid, true, |o| match field {
+            ColorField::Fill => o.color = rgb,
+            ColorField::Stroke => o.stroke_color = rgb,
+            ColorField::Bg => o.bg_color = rgb,
+            ColorField::Glow => o.glow_color = rgb,
+            ColorField::Shadow => o.shadow_color = rgb,
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Font picker previews
+    // ------------------------------------------------------------------
+
+    fn ensure_font_previews(&mut self, ctx: &egui::Context) {
+        if self.fonts_def.is_some() {
+            return;
+        }
+        let Some(list) = self.font_list.clone() else { return };
+        let mut defs = egui::FontDefinitions::default();
+        let fallback = defs
+            .families
+            .get(&egui::FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        let mut loaded = 0usize;
+        for (i, (_name, path)) in list.iter().enumerate() {
+            if loaded >= 16 {
+                break;
+            }
+            let Ok(meta) = std::fs::metadata(path) else { continue };
+            if meta.len() > 4_500_000 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else { continue };
+            let key = format!("dogcut-font-{i}");
+            let data = egui::FontData::from_owned(bytes);
+            defs.font_data.insert(key.clone(), data);
+            let mut fam = vec![key.clone()];
+            fam.extend(fallback.iter().cloned());
+            defs.families.insert(egui::FontFamily::Name(key.clone().into()), fam);
+            loaded += 1;
+        }
+        ctx.set_fonts(defs.clone());
+        self.fonts_def = Some(defs);
+    }
+
+    // ------------------------------------------------------------------
+    // Overlay Animation / Tracking / TTS / Avatar tabs
+    // ------------------------------------------------------------------
+
+    fn overlay_animation_tab(&mut self, ui: &mut Ui, oid: u64) {
+        let Some(ov) = self.project.overlay(oid).cloned() else {
+            return;
+        };
+        ui.label(small_label("Keyframes animate scale, position, rotation and opacity between two points in time."));
+        ui.add_space(4.0);
+        if primary_button(ui, "Add keyframe at playhead").clicked() {
+            self.toggle_overlay_keyframe(oid);
+        }
+        ui.add_space(6.0);
+        section_label(ui, &format!("Keyframes on this overlay ({})", ov.keyframes.len()));
+        if ov.keyframes.is_empty() {
+            ui.label(small_label("None yet. Move the playhead, use the diamonds in Transform, then move the playhead again and change Scale, Position, Rotation or Opacity."));
+        }
+        let mut kfs = ov.keyframes.clone();
+        kfs.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let mut seek: Option<f64> = None;
+        let mut remove: Option<f64> = None;
+        for kf in &kfs {
+            ui.horizontal(|ui| {
+                let active = (self.playhead - (ov.start + kf.time)).abs() < 0.06;
+                if chip_button(ui, &format!("{:.2}s", kf.time), active).clicked() {
+                    seek = Some(ov.start + kf.time);
+                }
+                ui.label(small_label(&format!(
+                    "{}%  x{}  y{}  {}°",
+                    (kf.scale * 100.0).round(),
+                    ((kf.x - 0.5) * 100.0).round(),
+                    ((kf.y - 0.5) * 100.0).round(),
+                    kf.rotation.round()
+                )));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, Icon::Trash, Vec2::new(24.0, 22.0), false, "Remove keyframe").clicked() {
+                        remove = Some(kf.time);
+                    }
+                });
+            });
+        }
+        if let Some(t) = seek {
+            self.pause();
+            self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
+        }
+        if let Some(t) = remove {
+            self.edit_overlay(oid, true, |o| {
+                o.remove_keyframe_at(t);
+            });
+        }
+        if !ov.keyframes.is_empty() {
+            ui.add_space(4.0);
+            if ghost_button(ui, "Clear all keyframes", false).clicked() {
+                self.edit_overlay(oid, true, |o| o.keyframes.clear());
+            }
+        }
+        ui.add_space(6.0);
+        ui.label(small_label("Preview and export both ease smoothly between keyframes."));
+    }
+
+    fn tracking_tab(&mut self, ui: &mut Ui) {
+        self.soon_panel(ui, Icon::Tracking, "Tracking", "Not available yet", "Motion tracking is planned for a later round. Until then, use position keyframes in Transform to follow a subject by hand.");
+    }
+
+    fn soon_panel(&mut self, ui: &mut Ui, icon: Icon, title: &str, line: &str, note: &str) {
+        ui.add_space(8.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 168.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        rr_fill(&p, rect, 10.0, Color32::from_rgb(23, 23, 25));
+        rr_stroke(&p, rect, 10.0, Stroke::new(1.0, BORDER_SOFT));
+        let c = Pos2::new(rect.center().x, rect.top() + 44.0);
+        p.circle_stroke(c, 24.0, Stroke::new(1.3, BORDER));
+        draw_icon(&p, c, icon, 26.0, TEXT_2);
+        p.text(
+            Pos2::new(rect.center().x, rect.top() + 88.0),
+            Align2::CENTER_CENTER,
+            title,
+            FontId::new(13.5, egui::FontFamily::Proportional),
+            TEXT,
+        );
+        p.text(
+            Pos2::new(rect.center().x, rect.top() + 108.0),
+            Align2::CENTER_CENTER,
+            line,
+            FontId::new(11.5, egui::FontFamily::Proportional),
+            TEXT_2,
+        );
+        let gal = p.layout(
+            note.to_owned(),
+            FontId::new(10.5, egui::FontFamily::Proportional),
+            TEXT_3,
+            rect.width() - 36.0,
+        );
+        p.galley(Pos2::new(rect.center().x - gal.size().x / 2.0, rect.top() + 124.0), gal, TEXT_3);
+    }
+
+    fn tts_tab(&mut self, ui: &mut Ui, oid: u64) {
+        let Some(ov) = self.project.overlay(oid).cloned() else {
+            return;
+        };
+        ui.label(small_label("Text to speech. Uses the built-in Windows voices, offline. No internet."));
+        ui.add_space(4.0);
+        section_label(ui, "Text");
+        Frame::none()
+            .fill(Color32::from_rgb(13, 13, 14))
+            .stroke(Stroke::new(1.0, BORDER_SOFT))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::same(8.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let t = if ov.text.trim().is_empty() { "(empty text)" } else { ov.text.as_str() };
+                ui.label(egui::RichText::new(truncate_name(t, 160)).size(12.0).color(TEXT));
+            });
+        ui.add_space(4.0);
+        if self.tts_voices.is_none() {
+            self.tts_voices = Some(crate::tts::list_voices());
+            self.tts_voice = 0;
+        }
+        let voices = self.tts_voices.clone().unwrap_or_default();
+        if voices.is_empty() {
+            let msg = if cfg!(windows) {
+                "No Windows voices were found on this PC. Open Windows Settings > Time & Language > Speech and add a voice, then reopen DogCut."
+            } else {
+                "Text to speech uses the built-in Windows voices. It is only available on Windows."
+            };
+            ui.add_space(4.0);
+            ui.label(small_label(msg));
+        } else {
+            section_label(ui, "Voice");
+            if self.tts_voice >= voices.len() {
+                self.tts_voice = 0;
+            }
+            let current = voices.get(self.tts_voice).map(|v| v.name.clone()).unwrap_or_default();
+            egui::ComboBox::from_id_source("tts_voice_box")
+                .width(ui.available_width().min(272.0))
+                .selected_text(truncate_name(&current, 30))
+                .show_ui(ui, |ui| {
+                    for (i, v) in voices.iter().enumerate() {
+                        ui.selectable_value(&mut self.tts_voice, i, &v.name);
+                    }
+                });
+            ui.add_space(4.0);
+            section_label(ui, "Speed");
+            let mut rate = self.tts_rate as f32;
+            let r = ui.add(egui::Slider::new(&mut rate, -5.0..=5.0).show_value(true).trailing_fill(true));
+            if r.changed() {
+                self.tts_rate = rate.round() as i32;
+            }
+            ui.add_space(6.0);
+            let can = !self.tts_busy && !ov.text.trim().is_empty();
+            ui.add_enabled_ui(can, |ui| {
+                if primary_button(ui, "Generate voice").clicked() {
+                    let vid = voices.get(self.tts_voice).map(|v| v.id.clone());
+                    self.start_tts(ov.text.clone(), vid, ov.start);
+                }
+            });
+            if !can && ov.text.trim().is_empty() {
+                ui.label(small_label("Type some text on the Text tab first."));
+            }
+        }
+        if self.tts_busy {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(small_label("Making the voice WAV..."));
+            });
+        }
+        if !self.tts_msg.is_empty() {
+            ui.add_space(4.0);
+            ui.label(small_label(&truncate_name(&self.tts_msg, 150)));
+        }
+        ui.add_space(6.0);
+        ui.label(small_label("The WAV is added on an audio track at this text start. Plain WAV file, works offline."));
+    }
+
+    fn avatar_tab(&mut self, ui: &mut Ui) {
+        ui.label(small_label("AI avatar shapes. Drawn with plain code shapes, not an AI model. Click one to add it as an overlay image at the playhead."));
+        ui.add_space(4.0);
+        let cards: [(StickerShape, Icon, &str); 4] = [
+            (StickerShape::AvatarRound, Icon::Avatar, "Round"),
+            (StickerShape::AvatarCat, Icon::Smile, "Cat"),
+            (StickerShape::AvatarBot, Icon::Robot, "Bot"),
+            (StickerShape::AvatarStar, Icon::Star, "Star"),
+        ];
+        let gap = 8.0f32;
+        let avail = ui.available_width();
+        let cw = ((avail - gap) / 2.0).floor();
+        let mut add: Option<StickerShape> = None;
+        for row in cards.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (shape, icon, name) in row {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(cw, 86.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    rr_fill(&p, rect, 8.0, if resp.hovered() { Color32::from_rgb(36, 36, 38) } else { Color32::from_rgb(23, 23, 25) });
+                    rr_stroke(
+                        &p,
+                        rect,
+                        8.0,
+                        Stroke::new(1.0, if resp.hovered() { Color32::from_rgb(96, 96, 98) } else { BORDER_SOFT }),
+                    );
+                    let c = Pos2::new(rect.center().x, rect.top() + 32.0);
+                    p.circle_stroke(c, 19.0, Stroke::new(1.2, Color32::from_rgb(60, 60, 62)));
+                    draw_icon(&p, c, *icon, 22.0, TEXT);
+                    p.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 18.0),
+                        Align2::CENTER_CENTER,
+                        *name,
+                        FontId::new(11.0, egui::FontFamily::Proportional),
+                        TEXT_2,
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        add = Some(*shape);
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(shape) = add {
+            self.add_sticker_overlay(shape);
+        }
+        ui.add_space(4.0);
+        ui.label(small_label("Drag the avatar on the preview to move it. It is saved in the project and appears in the exported MP4."));
+    }
+
+    // ------------------------------------------------------------------
+    // Sticker overlay inspector
+    // ------------------------------------------------------------------
+
+    fn sticker_inspector(&mut self, ui: &mut Ui, oid: u64) {
+        let Some(ov) = self.project.overlay(oid).cloned() else {
+            return;
+        };
+        let (name, icon) = match ov.shape {
+            StickerShape::Square => ("Square sticker", Icon::Stickers),
+            StickerShape::Circle => ("Circle sticker", Icon::Smile),
+            StickerShape::Triangle => ("Triangle sticker", Icon::Stickers),
+            StickerShape::Star => ("Star sticker", Icon::Star),
+            StickerShape::AvatarRound => ("Round avatar (code drawn)", Icon::Avatar),
+            StickerShape::AvatarCat => ("Cat avatar (code drawn)", Icon::Smile),
+            StickerShape::AvatarBot => ("Robot avatar (code drawn)", Icon::Robot),
+            StickerShape::AvatarStar => ("Star avatar (code drawn)", Icon::Star),
+        };
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+            draw_icon(ui.painter(), r.center(), icon, 18.0, TEXT);
+            ui.label(egui::RichText::new(name).size(13.0).strong().color(TEXT));
+        });
+        ui.add_space(4.0);
+        self.slider_field(ui, "Size", ov.size * 100.0, 4.0..=80.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.size = (v / 100.0).clamp(0.04, 0.8)));
+        self.color_picker_block(ui, oid, ov.color, ColorField::Fill);
+        self.slider_field(ui, "Opacity", ov.opacity * 100.0, 0.0..=100.0, "{:.0}%", |s, v| s.edit_overlay(oid, false, |o| o.opacity = v / 100.0));
+        ui.add_space(6.0);
+        if ghost_button(ui, "Delete overlay", false).clicked() {
+            self.remove_overlay(oid);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Clip inspector (video / audio)
+    // ------------------------------------------------------------------
+
+    fn clip_inspector(&mut self, ui: &mut Ui, cid: u64) {
+        let Some(clip) = self.project.clip(cid).cloned() else {
+            self.selected_clip = None;
+            return;
+        };
+        let asset = self.project.asset(clip.asset_id).cloned();
+        ui.label(egui::RichText::new(truncate_name(&asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(), 30)).size(12.5).color(TEXT));
+        ui.label(
+            small_label(&format!(
+                "Starts {}  ·  Length {}  ·  Source in {}",
+                format_time(clip.start),
+                format_time(clip.duration),
+                format_time(clip.in_point)
+            )),
+        );
+        ui.add_space(2.0);
+
+        match self.inspector_tab {
+            InspectorTab::Video => {
+                section_label(ui, "Transform");
+                if let Some(v) = self.slider_row(ui, "Scale", clip.scale, 0.2..=2.0, |v| format!("{:.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.scale = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Position X", clip.pos_x, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.pos_x = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Position Y", clip.pos_y, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.pos_y = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ghost_button(ui, "Reset transform", false).clicked() {
+                        self.edit_clip(cid, |c| {
+                            c.scale = 1.0;
+                            c.pos_x = 0.0;
+                            c.pos_y = 0.0;
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(small_label("100% scale fills the frame. Use the timeline to trim the clip edges."));
+            }
+            InspectorTab::Audio => {
+                let has_audio = asset.as_ref().map(|a| a.has_audio).unwrap_or(false);
+                if !has_audio {
+                    ui.label(small_label("This file has no audio stream."));
+                } else {
+                    section_label(ui, "Clip volume");
+                    if let Some(v) = self.slider_row(ui, "Volume", clip.volume, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
+                        if let Some(c) = self.project.clip_mut(cid) {
+                            c.volume = v;
+                        }
+                        self.after_clip_live_edit();
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if chip_button(ui, "Mute", clip.volume < 0.01).clicked() {
+                            self.edit_clip(cid, |c| c.volume = 0.0);
+                        }
+                        if chip_button(ui, "100%", (clip.volume - 1.0).abs() < 0.01).clicked() {
+                            self.edit_clip(cid, |c| c.volume = 1.0);
+                        }
+                        if chip_button(ui, "200%", (clip.volume - 2.0).abs() < 0.01).clicked() {
+                            self.edit_clip(cid, |c| c.volume = 2.0);
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(small_label("0% is silent. 100% is the original level. 200% is +6 dB."));
+                }
+            }
+            InspectorTab::Speed => {
+                section_label(ui, "Playback speed");
+                ui.label(
+                    small_label(&format!(
+                        "{:.2}x  ·  Length {:.2}s  ·  Source used {:.2}s",
+                        clip.speed,
+                        clip.duration,
+                        clip.source_span()
+                    )),
+                );
+                ui.add_space(4.0);
+                let mut v = clip.speed;
+                let resp = ui.add(egui::Slider::new(&mut v, 0.25..=4.0).show_value(false).trailing_fill(true));
+                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                    let new_speed = (v * 20.0).round() / 20.0;
+                    if (new_speed - clip.speed).abs() > 0.001 {
+                        self.apply_speed(cid, new_speed);
+                    }
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for speed in [0.5f32, 1.0, 1.5, 2.0] {
+                        let active = (clip.speed - speed).abs() < 0.02;
+                        if chip_button(ui, &format!("{speed:.1}x"), active).clicked() {
+                            self.apply_speed(cid, speed);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(small_label("The clip becomes shorter or longer, but keeps the same source frames. Audio follows the speed."));
+            }
+            InspectorTab::Animation => {
+                let max_fade = ((clip.duration * 0.45) as f32).clamp(0.05, 2.0);
+                section_label(ui, "Fade");
+                if let Some(v) = self.slider_row(ui, "Fade in", clip.fade_in.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.fade_in = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Fade out", clip.fade_out.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.fade_out = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if chip_button(ui, "Fade in 0.5s", false).clicked() {
+                        let d = 0.5f32.min(max_fade);
+                        self.edit_clip(cid, |c| c.fade_in = d);
+                    }
+                    if chip_button(ui, "Fade out 0.5s", false).clicked() {
+                        let d = 0.5f32.min(max_fade);
+                        self.edit_clip(cid, |c| c.fade_out = d);
+                    }
+                    if chip_button(ui, "Clear fades", false).clicked() {
+                        self.edit_clip(cid, |c| {
+                            c.fade_in = 0.0;
+                            c.fade_out = 0.0;
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(small_label("Fade in and fade out go to black. It shows in the preview and in the export."));
+            }
+            InspectorTab::Adjust => {
+                section_label(ui, "Picture");
+                if let Some(v) = self.slider_row(ui, "Brightness", clip.brightness, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.brightness = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Contrast", clip.contrast, 0.5..=1.5, |v| format!("{:.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.contrast = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Saturation", clip.saturation, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.saturation = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.slider_row(ui, "Blur", clip.blur, 0.0..=10.0, |v| format!("{v:.1}")) {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.blur = v;
+                    }
+                    self.after_clip_live_edit();
+                }
+                ui.add_space(6.0);
+                if ghost_button(ui, "Reset adjust", false).clicked() {
+                    self.edit_clip(cid, |c| {
+                        c.brightness = 0.0;
+                        c.contrast = 1.0;
+                        c.saturation = 1.0;
+                        c.blur = 0.0;
+                    });
+                }
+                ui.add_space(4.0);
+                ui.label(small_label("Use the Filters tab on the left for one-click presets."));
+            }
+            InspectorTab::Ai => {
+                self.soon_panel(
+                    ui,
+                    Icon::Ai,
+                    "AI tools",
+                    "Coming next",
+                    "DogCut has no AI models today. Every tool uses plain local math. Smart cut and auto captions are planned for a later round.",
+                );
+            }
+            _ => {}
+        }
+
+        ui.add_space(10.0);
+        divider(ui);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ghost_button(ui, "Split at playhead", false).clicked() {
+                self.timed("Split", |s| s.split_selected());
+            }
+            if ghost_button(ui, "Delete clip", false).clicked() {
+                self.timed("Delete clip", |s| s.delete_selected());
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Details (nothing selected)
+    // ------------------------------------------------------------------
+
+    fn detail_row(ui: &mut Ui, label: &str, value: &str) {
+        ui.horizontal(|ui| {
+            ui.label(small_label(label));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(egui::RichText::new(value).size(11.5).color(TEXT_2));
+            });
+        });
+    }
+
+    fn inspector_details(&mut self, ui: &mut Ui) {
+        if self.renaming {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.name_buf)
+                    .hint_text("Project name")
+                    .desired_width(ui.available_width()),
+            );
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.apply_rename();
+            }
+            ui.horizontal(|ui| {
+                if primary_button(ui, "Save name").clicked() {
+                    self.apply_rename();
+                }
+                if ghost_button(ui, "Cancel", false).clicked() {
+                    self.renaming = false;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(small_label("Name"));
+                    ui.label(egui::RichText::new(truncate_name(&self.project.name, 30)).size(13.5).color(TEXT));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if chip_button(ui, "Rename", false).clicked() {
+                        self.name_buf = self.project.name.clone();
+                        self.renaming = true;
+                    }
+                });
+            });
+        }
+        ui.add_space(6.0);
+
+        let path_text = self
+            .project_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Not saved yet".into());
+        ui.label(small_label("Path"));
+        ui.add(egui::Label::new(egui::RichText::new(truncate_name(&path_text, 40)).size(11.0).color(TEXT_2)).wrap());
+        ui.add_space(6.0);
+        divider(ui);
+        ui.add_space(4.0);
+
+        Self::detail_row(ui, "Imported media", &self.project.assets.len().to_string());
+        let text_count = self.project.overlays.iter().filter(|o| o.kind != OverlayKind::Sticker).count();
+        let sticker_count = self.project.overlays.iter().filter(|o| o.kind == OverlayKind::Sticker).count();
+        Self::detail_row(ui, "Text and captions", &text_count.to_string());
+        Self::detail_row(ui, "Stickers and avatars", &sticker_count.to_string());
+        divider(ui);
+        ui.add_space(4.0);
+        Self::detail_row(ui, "Resolution", &format!("{} x {}", self.project.width, self.project.height));
+        Self::detail_row(ui, "Frame rate", &format!("{} fps", self.project.fps));
+        Self::detail_row(ui, "Duration", &format_time(self.total_duration()));
+        ui.add_space(4.0);
+        divider(ui);
+        ui.add_space(4.0);
+        Self::detail_row(ui, "Preview", "720p, source fps up to 30");
+        Self::detail_row(ui, "Export quality", "H.264 CRF 16, AAC 192k");
+        ui.add_space(6.0);
+        ui.label(small_label("Select a clip or a text on the timeline to edit it here. Export keeps the source resolution and frame rate. No watermark is ever added."));
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ghost_button(ui, "Save project", false).clicked() {
+                self.timed("Save project", |s| s.save_project(false));
+            }
+            if ghost_button(ui, "Back to home", false).clicked() {
+                self.timed("Back to menu", |s| s.back_to_home());
+            }
+        });
+    }
+
+    fn apply_rename(&mut self) {
+        let new_name = self.name_buf.trim().to_string();
+        if new_name.is_empty() {
+            self.renaming = false;
+            return;
+        }
+        let old_path = self.project_path.clone();
+        self.push_undo();
+        self.project.name = new_name.clone();
+        self.renaming = false;
+        let _ = std::fs::create_dir_all(&self.projects_dir);
+        let new_path = self.projects_dir.join(format!("{}.dogcut", sanitize_name(&new_name)));
+        if let Some(old) = &old_path {
+            if old.starts_with(&self.projects_dir) && old != &new_path {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        self.project_path = Some(new_path.clone());
+        let _ = self.project.save(&new_path);
+        self.dirty = false;
+        self.status = format!("Renamed to {new_name}");
+        self.refresh_projects();
+    }
+}
+
+// ----------------------------------------------------------------------
+// Small custom widgets
+// ----------------------------------------------------------------------
+
+fn segment_label(ui: &mut Ui, label: &str, active: bool, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let fill = if active {
+        Color32::from_rgb(228, 228, 228)
+    } else if resp.hovered() {
+        HOVER
+    } else {
+        RAISED
+    };
+    rr_fill(&p, rect, 5.0, fill);
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(11.5, egui::FontFamily::Proportional),
+        if active { BLACK } else { TEXT_2 },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn diamond_button(ui: &mut Ui, id_salt: impl std::hash::Hash, at_playhead: bool, any: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+    let p = ui.painter_at(rect);
+    if resp.hovered() {
+        rr_fill(&p, rect, 4.0, HOVER);
+    }
+    let col = if at_playhead {
+        Color32::WHITE
+    } else if any {
+        TEXT
+    } else {
+        TEXT_2
+    };
+    draw_icon(
+        &p,
+        rect.center(),
+        if at_playhead { Icon::DiamondFilled } else { Icon::Diamond },
+        15.0,
+        col,
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let _ = id_salt;
+    resp.on_hover_text("Keyframe at playhead").clicked()
+}
+
+fn toggle_switch(ui: &mut Ui, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::click());
+    let p = ui.painter_at(rect);
+    rr_fill(
+        &p,
+        rect,
+        9.0,
+        if on {
+            Color32::from_rgb(228, 228, 228)
+        } else {
+            Color32::from_rgb(58, 58, 60)
+        },
+    );
+    let cx = if on { rect.right() - 9.0 } else { rect.left() + 9.0 };
+    p.circle_filled(
+        Pos2::new(cx, rect.center().y),
+        6.5,
+        if on { BLACK } else { Color32::from_rgb(176, 176, 176) },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn check_row(ui: &mut Ui, label: &str, checked: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
+    let p = ui.painter_at(rect);
+    let bx = Rect::from_center_size(Pos2::new(rect.left() + 9.0, rect.center().y), Vec2::splat(15.0));
+    rr_fill(
+        &p,
+        bx,
+        3.5,
+        if checked {
+            Color32::from_rgb(230, 230, 230)
+        } else if resp.hovered() {
+            Color32::from_rgb(44, 44, 46)
+        } else {
+            Color32::from_rgb(30, 30, 32)
+        },
+    );
+    rr_stroke(
+        &p,
+        bx,
+        3.5,
+        Stroke::new(1.0, if checked { TEXT } else { Color32::from_rgb(92, 92, 94) }),
+    );
+    if checked {
+        draw_icon(&p, bx.center(), Icon::Check, 11.0, BLACK);
+    }
+    p.text(
+        Pos2::new(bx.right() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(11.5, egui::FontFamily::Proportional),
+        if resp.hovered() { Color32::WHITE } else { TEXT },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn font_row(ui: &mut Ui, name: &str, family: Option<&str>, selected: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+    let p = ui.painter_at(rect);
+    if selected {
+        rr_fill(&p, rect, 4.0, Color32::from_rgb(44, 44, 46));
+    } else if resp.hovered() {
+        rr_fill(&p, rect, 4.0, HOVER);
+    }
+    let preview_font = match family {
+        Some(fam) => FontId::new(14.0, egui::FontFamily::Name(fam.to_string().into())),
+        None => FontId::new(13.5, egui::FontFamily::Proportional),
+    };
+    p.text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Aa",
+        preview_font,
+        if selected { Color32::WHITE } else { TEXT },
+    );
+    p.text(
+        Pos2::new(rect.left() + 44.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        FontId::new(11.5, egui::FontFamily::Proportional),
+        if selected { Color32::WHITE } else { TEXT_2 },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn draw_style_tile(
+    p: &egui::Painter,
+    rect: Rect,
+    _id: u32,
+    preset: &art::StylePreset,
+    selected: bool,
+    hovered: bool,
+) {
+    let bg = if preset.bg {
+        Color32::from_rgba_unmultiplied(preset.bg_color[0], preset.bg_color[1], preset.bg_color[2], (preset.bg_opacity * 255.0) as u8)
+    } else if preset.shadow || preset.glow {
+        Color32::from_rgb(42, 42, 46)
+    } else {
+        Color32::from_rgb(30, 30, 32)
+    };
+    rr_fill(p, rect, 6.0, bg);
+    let border = if selected {
+        Color32::WHITE
+    } else if hovered {
+        Color32::from_rgb(96, 96, 98)
+    } else {
+        Color32::from_rgb(48, 48, 50)
+    };
+    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0 }, border));
+    let fill = Color32::from_rgb(preset.fill[0], preset.fill[1], preset.fill[2]);
+    let label = if preset.uppercase { "AA" } else { "Aa" };
+    let font = FontId::new(14.0, egui::FontFamily::Proportional);
+    let c = rect.center();
+    if preset.glow {
+        let g = Color32::from_rgba_unmultiplied(preset.glow_color[0], preset.glow_color[1], preset.glow_color[2], 90);
+        p.text(c + Vec2::new(-1.0, 0.0), Align2::CENTER_CENTER, label, font.clone(), g);
+        p.text(c + Vec2::new(1.0, 0.0), Align2::CENTER_CENTER, label, font.clone(), g);
+        p.text(c + Vec2::new(0.0, -1.0), Align2::CENTER_CENTER, label, font.clone(), g);
+        p.text(c + Vec2::new(0.0, 1.0), Align2::CENTER_CENTER, label, font.clone(), g);
+    }
+    if preset.shadow {
+        p.text(c + Vec2::new(1.5, 1.5), Align2::CENTER_CENTER, label, font.clone(), Color32::from_black_alpha(190));
+    }
+    if preset.stroke {
+        let sc = Color32::from_rgb(preset.stroke_color[0], preset.stroke_color[1], preset.stroke_color[2]);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            p.text(c + Vec2::new(dx, dy), Align2::CENTER_CENTER, label, font.clone(), sc);
+        }
+    }
+    p.text(c, Align2::CENTER_CENTER, label, font, fill);
+}
+
+fn draw_bubble_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hovered: bool) {
+    rr_fill(p, rect, 6.0, Color32::from_rgb(30, 30, 32));
+    let border = if selected {
+        Color32::WHITE
+    } else if hovered {
+        Color32::from_rgb(96, 96, 98)
+    } else {
+        Color32::from_rgb(48, 48, 50)
+    };
+    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0 }, border));
+    let c = rect.center();
+    let w = rect.width() * 0.62;
+    let h = rect.height() * 0.42;
+    if id == 0 {
+        p.text(c, Align2::CENTER_CENTER, "Aa", FontId::new(14.0, egui::FontFamily::Proportional), TEXT_2);
+        return;
+    }
+    let b = art::BUBBLES[(id - 1) as usize];
+    let fill = if b.bg_opacity > 0.01 {
+        Some(Color32::from_rgba_unmultiplied(b.bg_color[0], b.bg_color[1], b.bg_color[2], (b.bg_opacity * 255.0) as u8))
+    } else {
+        None
+    };
+    let stroke_col = Color32::from_rgb(b.stroke_color[0], b.stroke_color[1], b.stroke_color[2]);
+    let st = Stroke::new(1.5, stroke_col);
+    let text_col = Color32::from_rgb(b.fill[0], b.fill[1], b.fill[2]);
+    let box_r = Rect::from_center_size(c, Vec2::new(w, h));
+    match b.shape {
+        3 => {
+            // cloud
+            for (dx, dy, r) in [(-w * 0.28, 0.0, h * 0.42), (0.0, -h * 0.22, h * 0.46), (w * 0.26, 0.0, h * 0.42)] {
+                let cc = Pos2::new(c.x + dx, c.y + dy);
+                if let Some(f) = fill {
+                    p.circle_filled(cc, r, f);
+                }
+                p.circle_stroke(cc, r, st);
+            }
+        }
+        4 => {
+            let r = box_r.expand2(Vec2::new(w * 0.06, h * 0.10));
+            if let Some(f) = fill {
+                rr_fill(p, r, r.height() * 0.48, f);
+            }
+            rr_stroke(p, r, r.height() * 0.48, st);
+            let tail = vec![
+                Pos2::new(c.x - w * 0.32, r.bottom() - 1.0),
+                Pos2::new(c.x - w * 0.42, r.bottom() + h * 0.32),
+                Pos2::new(c.x - w * 0.10, r.bottom() - 1.0),
+            ];
+            if let Some(f) = fill {
+                p.add(egui::Shape::convex_polygon(tail.clone(), f, Stroke::NONE));
+            }
+            p.add(egui::Shape::convex_polygon(tail, stroke_col, Stroke::NONE));
+        }
+        5 => {
+            let pts: Vec<Pos2> = (0..24)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 24.0;
+                    let k = if i % 2 == 0 { 1.0 } else { 0.74 };
+                    Pos2::new(c.x + a.cos() * w * 0.60 * k, c.y + a.sin() * h * 0.68 * k)
+                })
+                .collect();
+            if let Some(f) = fill {
+                p.add(egui::Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
+            }
+            for i in 0..pts.len() {
+                p.line_segment([pts[i], pts[(i + 1) % pts.len()]], st);
+            }
+        }
+        6 => {
+            if let Some(f) = fill {
+                rr_fill(p, box_r, 4.0, f);
+            }
+            for i in 0..10 {
+                let a = i as f32 * std::f32::consts::TAU / 10.0;
+                p.circle_stroke(Pos2::new(c.x + a.cos() * w * 0.48, c.y + a.sin() * h * 0.36), 3.5, st);
+            }
+        }
+        7 => {
+            let pts = vec![
+                Pos2::new(c.x - w * 0.62, c.y),
+                Pos2::new(c.x - w * 0.46, c.y - h * 0.42),
+                Pos2::new(c.x + w * 0.46, c.y - h * 0.42),
+                Pos2::new(c.x + w * 0.62, c.y),
+                Pos2::new(c.x + w * 0.46, c.y + h * 0.42),
+                Pos2::new(c.x - w * 0.46, c.y + h * 0.42),
+            ];
+            if let Some(f) = fill {
+                p.add(egui::Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
+            }
+            for i in 0..pts.len() {
+                p.line_segment([pts[i], pts[(i + 1) % pts.len()]], st);
+            }
+        }
+        8 | 14 => {
+            let pts = vec![
+                Pos2::new(c.x - w * 0.54, c.y - h * 0.4),
+                Pos2::new(c.x + w * 0.36, c.y - h * 0.4),
+                Pos2::new(c.x + w * 0.60, c.y),
+                Pos2::new(c.x + w * 0.36, c.y + h * 0.4),
+                Pos2::new(c.x - w * 0.54, c.y + h * 0.4),
+                Pos2::new(c.x - w * 0.36, c.y),
+            ];
+            if let Some(f) = fill {
+                p.add(egui::Shape::convex_polygon(pts.clone(), f, Stroke::NONE));
+            }
+            for i in 0..pts.len() {
+                p.line_segment([pts[i], pts[(i + 1) % pts.len()]], st);
+            }
+        }
+        9 => {
+            let r = Rect::from_center_size(c, Vec2::new(w * 1.20, h * 0.72));
+            if let Some(f) = fill {
+                rr_fill(p, r, 2.0, f);
+            }
+            rr_stroke(p, r, 2.0, st);
+        }
+        13 => {
+            let r = Rect::from_center_size(c, Vec2::new(w * 1.14, h * 0.62));
+            if let Some(f) = fill {
+                rr_fill(p, r, 1.5, f);
+            }
+            rr_stroke(p, r, 1.5, st);
+            for dx in [-0.42f32, 0.42] {
+                p.line_segment(
+                    [Pos2::new(c.x + w * dx, r.top()), Pos2::new(c.x + w * dx, r.bottom())],
+                    Stroke::new(1.0, Color32::from_rgb(120, 110, 90)),
+                );
+            }
+        }
+        10 => {
+            let r = Rect::from_center_size(c, Vec2::new(w, h));
+            rr_stroke(p, r, 3.0, Stroke::new(2.0, Color32::from_rgb(110, 255, 170)));
+            rr_fill(p, r.shrink(1.0), 3.0, Color32::from_rgba_unmultiplied(16, 18, 20, 200));
+        }
+        11 => {
+            let r = Rect::from_center_size(c, Vec2::new(w, h));
+            rr_stroke(p, r, 2.0, Stroke::new(1.6, stroke_col));
+        }
+        _ => {
+            if let Some(f) = fill {
+                rr_fill(p, box_r, (h * 0.35).min(12.0), f);
+            }
+            if b.stroke {
+                rr_stroke(p, box_r, (h * 0.35).min(12.0), st);
+            }
+        }
+    }
+    p.text(c, Align2::CENTER_CENTER, "Aa", FontId::new(12.0, egui::FontFamily::Proportional), text_col);
+}
+
+fn draw_effect_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hovered: bool) {
+    rr_fill(p, rect, 6.0, Color32::from_rgb(30, 30, 32));
+    let border = if selected {
+        Color32::WHITE
+    } else if hovered {
+        Color32::from_rgb(96, 96, 98)
+    } else {
+        Color32::from_rgb(48, 48, 50)
+    };
+    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0 }, border));
+    let c = rect.center();
+    let font = FontId::new(14.0, egui::FontFamily::Proportional);
+    let t = |dx: f32, dy: f32, col: Color32| {
+        p.text(c + Vec2::new(dx, dy), Align2::CENTER_CENTER, "Aa", font.clone(), col);
+    };
+    match id {
+        0 => t(0.0, 0.0, TEXT_2),
+        1 => {
+            // Neon
+            let g = Color32::from_rgba_unmultiplied(255, 90, 220, 80);
+            for (dx, dy) in [(-2.0, -2.0), (2.0, -2.0), (-2.0, 2.0), (2.0, 2.0), (0.0, -3.0), (0.0, 3.0)] {
+                t(dx, dy, g);
+            }
+            t(0.0, 0.0, Color32::from_rgb(255, 190, 245));
+        }
+        2 => {
+            t(0.0, -4.0, Color32::from_rgb(255, 255, 255));
+            t(0.0, 4.0, Color32::from_rgb(110, 170, 255));
+        }
+        3 => {
+            t(-1.5, 1.5, Color32::from_rgba_unmultiplied(255, 110, 20, 120));
+            t(0.0, -3.0, Color32::from_rgb(255, 230, 90));
+            t(0.0, 3.0, Color32::from_rgb(220, 50, 10));
+        }
+        4 => {
+            t(-2.0, 0.0, Color32::from_rgb(255, 50, 70));
+            t(2.0, 0.0, Color32::from_rgb(40, 230, 255));
+            t(0.0, 0.0, Color32::WHITE);
+        }
+        5 => {
+            // Pixel blocks
+            for (dx, dy) in [(-10.0, -8.0), (0.0, -8.0), (10.0, -8.0), (-10.0, 4.0), (0.0, 4.0), (10.0, 4.0)] {
+                let r = Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::new(8.0, 9.0));
+                rr_fill(p, r, 1.0, if dx <= 0.0 { Color32::from_rgb(235, 235, 235) } else { Color32::from_rgb(160, 160, 160) });
+            }
+        }
+        6 => {
+            for i in (1..=4).rev() {
+                let off = i as f32 * 1.4;
+                t(off, off, Color32::from_rgb(70, 70, 74));
+            }
+            t(0.0, 0.0, Color32::from_rgb(240, 240, 240));
+        }
+        7 => {
+            t(2.5, 2.5, Color32::from_black_alpha(210));
+            t(2.5, 2.5, Color32::from_rgba_unmultiplied(0, 0, 0, 150));
+            t(0.0, 0.0, Color32::WHITE);
+        }
+        8 => {
+            let w = Color32::from_rgb(240, 240, 240);
+            for (dx, dy) in [(-1.3, 0.0), (1.3, 0.0), (0.0, -1.3), (0.0, 1.3)] {
+                t(dx, dy, w);
+            }
+        }
+        9 => {
+            t(0.0, -4.0, Color32::WHITE);
+            p.text(c + Vec2::new(0.0, 10.0), Align2::CENTER_CENTER, "Aa", FontId::new(11.0, egui::FontFamily::Proportional), Color32::from_rgba_unmultiplied(220, 220, 220, 90));
+        }
+        10 => {
+            t(0.0, 0.0, Color32::from_rgb(255, 96, 96));
+            for (dx, dy) in [(-3.0, -3.0), (3.0, -2.0), (-1.0, 3.0), (2.0, 3.0)] {
+                p.circle_filled(c + Vec2::new(dx, dy), 0.9, Color32::from_rgb(30, 30, 32));
+            }
+        }
+        11 => {
+            t(0.0, 0.0, Color32::from_rgb(215, 215, 215));
+            for i in 0..9 {
+                let x = -12.0 + i as f32 * 3.0;
+                let y = if i % 2 == 0 { 4.0 } else { -5.0 };
+                p.circle_filled(c + Vec2::new(x, y), 0.8, Color32::from_rgb(40, 40, 42));
+            }
+        }
+        12 => {
+            t(0.0, -5.0, Color32::from_rgb(255, 255, 255));
+            t(0.0, 0.0, Color32::from_rgb(140, 150, 170));
+            t(0.0, 5.0, Color32::from_rgb(220, 228, 240));
+        }
+        13 => {
+            t(-2.0, 2.0, Color32::from_rgb(255, 130, 50));
+            t(2.0, -2.0, Color32::from_rgb(40, 210, 200));
+            t(0.0, 0.0, Color32::from_rgb(250, 238, 200));
+        }
+        14 => {
+            t(-2.0, 1.0, Color32::from_rgb(150, 210, 255));
+            t(2.0, 0.0, Color32::from_rgb(120, 180, 240));
+            t(0.0, -1.0, Color32::from_rgb(230, 245, 255));
+        }
+        15 => {
+            p.text(c + Vec2::new(-5.0, 0.0), Align2::CENTER_CENTER, "A", font.clone(), Color32::from_rgb(255, 90, 90));
+            p.text(c + Vec2::new(5.0, 0.0), Align2::CENTER_CENTER, "a", font.clone(), Color32::from_rgb(90, 160, 255));
+        }
+        16 => {
+            t(0.0, 0.0, Color32::from_rgb(180, 180, 180));
+            for i in 0..4 {
+                let y = -7.0 + i as f32 * 4.5;
+                p.line_segment(
+                    [Pos2::new(c.x - 11.0, c.y + y), Pos2::new(c.x + 11.0, c.y + y)],
+                    Stroke::new(1.0, Color32::from_rgb(40, 40, 42)),
+                );
+            }
+        }
+        _ => t(0.0, 0.0, TEXT),
+    }
+}
