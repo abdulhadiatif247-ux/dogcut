@@ -192,10 +192,12 @@ mod tests {
             b.extend_from_slice(&16384i16.to_le_bytes());
             b.extend_from_slice(&(-16384i16).to_le_bytes());
         }
-        let file = std::fs::File::create("/tmp/dogcut-audio-test.wav").unwrap();
+        let path = std::env::temp_dir().join(format!("dogcut-audio-test-{}.wav", std::process::id()));
+        let mut file = std::fs::File::create(&path).unwrap();
         use std::io::Write;
-        (&file).write_all(&b).unwrap();
-        Arc::new(PcmWav::open(Path::new("/tmp/dogcut-audio-test.wav")).unwrap())
+        file.write_all(&b).unwrap();
+        drop(file);
+        Arc::new(PcmWav::open(&path).unwrap())
     }
 
     #[test]
@@ -215,6 +217,8 @@ mod tests {
         let (l, r) = mix.next_stereo();
         assert!((l - 0.25).abs() < 0.01);
         assert!((r + 0.25).abs() < 0.01);
-        let _ = std::fs::remove_file("/tmp/dogcut-audio-test.wav");
+        let _ = std::fs::remove_file(
+            std::env::temp_dir().join(format!("dogcut-audio-test-{}.wav", std::process::id())),
+        );
     }
 }
