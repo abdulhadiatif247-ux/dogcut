@@ -1,0 +1,17 @@
+[workspace]
+members = ["dogcut-core", "dogcut-app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Abdul Hadi Atif"]
+repository = "https://github.com/abdulhadiatif247-ux/dogcut"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"

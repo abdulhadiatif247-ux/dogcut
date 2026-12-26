@@ -1,0 +1,303 @@
+use crate::model::{Asset, TrackKind};
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::UNIX_EPOCH;
+
+/// Small preview streams are written at this rate. Full-quality export reads
+/// the original file and is not limited by this number.
+pub const PROXY_FPS: f64 = 15.0;
+pub const PROXY_HEIGHT: u32 = 360;
+
+#[derive(Clone, Debug)]
+pub struct MediaTools {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+}
+
+fn exe_name(base: &str) -> String {
+    if cfg!(windows) {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
+impl MediaTools {
+    /// Look for bundled tools first, then the system PATH.
+    pub fn discover() -> Self {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = std::env::var_os("DOGCUT_FFMPEG_DIR") {
+            dirs.push(PathBuf::from(dir));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                dirs.push(dir.to_path_buf());
+                dirs.push(dir.join("ffmpeg"));
+                if let Some(parent) = dir.parent() {
+                    dirs.push(parent.join("vendor").join("ffmpeg").join("bin"));
+                }
+            }
+        }
+        for dir in dirs {
+            let ffmpeg = dir.join(exe_name("ffmpeg"));
+            let ffprobe = dir.join(exe_name("ffprobe"));
+            if ffmpeg.is_file() && ffprobe.is_file() {
+                return Self { ffmpeg, ffprobe };
+            }
+        }
+        Self {
+            ffmpeg: PathBuf::from(exe_name("ffmpeg")),
+            ffprobe: PathBuf::from(exe_name("ffprobe")),
+        }
+    }
+
+    pub fn available(&self) -> bool {
+        Command::new(&self.ffmpeg)
+            .arg("-version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
+
+pub fn default_cache_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("DOGCUT_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("DogCut").join("cache");
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        return PathBuf::from(xdg).join("dogcut");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".cache").join("dogcut");
+    }
+    std::env::temp_dir().join("dogcut-cache")
+}
+
+pub fn asset_cache_dir(cache_dir: &Path, key: &str) -> PathBuf {
+    cache_dir.join("assets").join(key)
+}
+
+pub fn proxy_video_path(cache_dir: &Path, asset: &Asset) -> PathBuf {
+    asset_cache_dir(cache_dir, &asset.cache_key).join("proxy.mjpeg")
+}
+
+pub fn proxy_audio_path(cache_dir: &Path, asset: &Asset) -> PathBuf {
+    asset_cache_dir(cache_dir, &asset.cache_key).join("audio.wav")
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+pub fn cache_key_for(path: &Path) -> String {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut seed = canonical.to_string_lossy().as_bytes().to_vec();
+    if let Ok(meta) = std::fs::metadata(path) {
+        seed.extend_from_slice(&meta.len().to_le_bytes());
+        if let Ok(t) = meta.modified() {
+            if let Ok(d) = t.duration_since(UNIX_EPOCH) {
+                seed.extend_from_slice(&d.as_secs().to_le_bytes());
+                seed.extend_from_slice(&d.subsec_nanos().to_le_bytes());
+            }
+        }
+    }
+    format!("{:016x}", fnv1a(&seed))
+}
+
+fn parse_rate(s: &str) -> Option<f64> {
+    if let Some((a, b)) = s.split_once('/') {
+        let a: f64 = a.parse().ok()?;
+        let b: f64 = b.parse().ok()?;
+        if b > 0.0 && a > 0.0 {
+            return Some(a / b);
+        }
+        None
+    } else {
+        s.parse::<f64>().ok().filter(|v| *v > 0.0)
+    }
+}
+
+pub fn probe(tools: &MediaTools, path: &Path) -> Result<Value, String> {
+    let output = Command::new(&tools.ffprobe)
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path)
+        .output()
+        .map_err(|e| {
+            format!(
+                "Could not start ffprobe ({}). Keep ffmpeg and ffprobe next to DogCut.exe. ({e})",
+                tools.ffprobe.display()
+            )
+        })?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Could not read this file: {}", err.trim()));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("Could not read file details: {e}"))
+}
+
+fn run_ffmpeg(tools: &MediaTools, args: &[&OsStr], what: &str) -> Result<(), String> {
+    let output = Command::new(&tools.ffmpeg)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start ffmpeg for {what}: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr);
+        let tail: String = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+        Err(format!("Could not prepare {what}: {tail}"))
+    }
+}
+
+/// Read a media file, make a small preview copy and an audio copy if needed.
+/// Existing cache entries are reused, so opening a project again is fast.
+pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Result<Asset, String> {
+    if !path.is_file() {
+        return Err(format!("File not found: {}", path.display()));
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = cache_key_for(&canonical);
+    let dir = asset_cache_dir(cache_dir, &key);
+    let meta_path = dir.join("meta.json");
+
+    if meta_path.is_file() {
+        if let Ok(text) = std::fs::read_to_string(&meta_path) {
+            if let Ok(mut asset) = serde_json::from_str::<Asset>(&text) {
+                let proxy_ok = if asset.kind == TrackKind::Video {
+                    dir.join("proxy.mjpeg").is_file()
+                } else {
+                    true
+                };
+                let audio_ok = !asset.has_audio || dir.join("audio.wav").is_file();
+                if proxy_ok && audio_ok {
+                    asset.path = canonical.clone();
+                    return Ok(asset);
+                }
+            }
+        }
+    }
+
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create cache folder: {e}"))?;
+    let info = probe(tools, &canonical)?;
+    let streams = info.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
+    let format = info.get("format").cloned().unwrap_or(Value::Null);
+
+    let video = streams.iter().find(|s| s.get("codec_type").and_then(Value::as_str) == Some("video"));
+    let audio = streams.iter().find(|s| s.get("codec_type").and_then(Value::as_str) == Some("audio"));
+
+    let fmt_dur: f64 = format
+        .get("duration")
+        .and_then(Value::as_str)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+
+    let (kind, duration, width, height, fps) = if let Some(v) = video {
+        let width = v.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = v.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let vdur: f64 = v
+            .get("duration")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(fmt_dur);
+        let fps = v
+            .get("avg_frame_rate")
+            .and_then(Value::as_str)
+            .and_then(parse_rate)
+            .or_else(|| v.get("r_frame_rate").and_then(Value::as_str).and_then(parse_rate))
+            .unwrap_or(30.0);
+        (TrackKind::Video, vdur, width, height, fps)
+    } else if audio.is_some() {
+        (TrackKind::Audio, fmt_dur, 0, 0, 0.0)
+    } else {
+        return Err(format!("{} has no video or audio stream.", path.display()));
+    };
+
+    if duration <= 0.01 {
+        return Err(format!("{} has no usable length.", path.display()));
+    }
+    if width > 16384 || height > 16384 {
+        return Err(format!("{} has an unsupported frame size.", path.display()));
+    }
+
+    let has_audio = audio.is_some();
+
+    if kind == TrackKind::Video {
+        let proxy = dir.join("proxy.mjpeg");
+        let filter = format!("fps={PROXY_FPS},scale=-2:{PROXY_HEIGHT}:flags=bilinear");
+        let args: Vec<std::ffi::OsString> = vec![
+            "-y".into(),
+            "-v".into(),
+            "error".into(),
+            "-i".into(),
+            canonical.as_os_str().to_os_string(),
+            "-an".into(),
+            "-vf".into(),
+            filter.into(),
+            "-c:v".into(),
+            "mjpeg".into(),
+            "-q:v".into(),
+            "5".into(),
+            "-threads".into(),
+            "1".into(),
+            proxy.as_os_str().to_os_string(),
+        ];
+        let arg_refs: Vec<&OsStr> = args.iter().map(|s| s.as_os_str()).collect();
+        run_ffmpeg(tools, &arg_refs, "video preview")?;
+    }
+
+    if has_audio {
+        let wav = dir.join("audio.wav");
+        let arg_refs: Vec<&OsStr> = vec![
+            OsStr::new("-y"),
+            OsStr::new("-v"),
+            OsStr::new("error"),
+            OsStr::new("-i"),
+            canonical.as_os_str(),
+            OsStr::new("-vn"),
+            OsStr::new("-ac"),
+            OsStr::new("2"),
+            OsStr::new("-ar"),
+            OsStr::new("48000"),
+            OsStr::new("-c:a"),
+            OsStr::new("pcm_s16le"),
+            OsStr::new("-threads"),
+            OsStr::new("1"),
+            wav.as_os_str(),
+        ];
+        run_ffmpeg(tools, &arg_refs, "audio")?;
+    }
+
+    let asset = Asset {
+        id: 0,
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Media".into()),
+        path: canonical,
+        kind,
+        duration,
+        width,
+        height,
+        fps,
+        has_audio,
+        cache_key: key,
+    };
+    let text = serde_json::to_string_pretty(&asset).map_err(|e| e.to_string())?;
+    std::fs::write(&meta_path, text).map_err(|e| format!("Could not save media cache: {e}"))?;
+    Ok(asset)
+}

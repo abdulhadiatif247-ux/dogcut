@@ -1,0 +1,5 @@
+/target
+/dist
+/vendor
+*.dogcut
+.DS_Store

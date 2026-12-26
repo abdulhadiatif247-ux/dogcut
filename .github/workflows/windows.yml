@@ -1,0 +1,98 @@
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Get FFmpeg shared build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-dist -Force
+          $bin = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $bin) { throw "ffmpeg.exe was not found in the archive" }
+          New-Item -ItemType Directory -Force -Path dist/DogCut | Out-Null
+          Copy-Item "$($bin.Directory.FullName)\*" dist/DogCut -Force
+          Get-ChildItem dist/DogCut | Select-Object Name, Length
+
+      - name: Test engine
+        shell: pwsh
+        run: cargo test -p dogcut-core
+
+      - name: Build release exe
+        shell: pwsh
+        run: |
+          cargo build --release -p dogcut-app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/DogCut.exe dist/DogCut/DogCut.exe -Force
+          Get-Item dist/DogCut/DogCut.exe | Select-Object Name, Length
+
+      - name: Run self-test on Windows
+        shell: pwsh
+        run: |
+          $env:DOGCUT_SELFTEST_WORK = "$env:RUNNER_TEMP\dogcut-selftest"
+          $report = "$env:DOGCUT_SELFTEST_WORK\report.txt"
+          if (Test-Path $report) { Remove-Item $report -Force }
+          $p = Start-Process -FilePath "dist\DogCut\DogCut.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if (Test-Path $report) {
+            Get-Content $report | Write-Host
+            Copy-Item $report dist/DogCut/report.txt -Force
+          } else {
+            Write-Host "No report file was written."
+          }
+          if ($p.ExitCode -ne 0) { throw "DogCut self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $zip = "dist/DogCut-0.1.0-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DogCut-0.1.0-windows-x64
+          path: dist/DogCut-0.1.0-windows-x64.zip
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          name: DogCut 0.1.0 - Phase 1
+          body: |
+            First runnable Windows build of DogCut.
+
+            - Import by drag and drop
+            - Multi-track timeline, trim, split, move, delete, snap
+            - Preview with audio and clip volume
+            - Undo and redo
+            - Save and open projects
+            - Export MP4 at 720p and 1080p, 30 or 60 fps, no watermark
+            - Local Performance panel and memory stress test
+
+            Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
+            This early build is not code-signed, so Windows SmartScreen may ask for confirmation.
+          files: dist/DogCut-0.1.0-windows-x64.zip
+          fail_on_unmatched_files: true
