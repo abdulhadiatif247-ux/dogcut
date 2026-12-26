@@ -10,6 +10,7 @@ pub mod keyer;
 pub mod media;
 pub mod model;
 pub mod preview;
+pub mod process;
 pub mod selftest;
 
 pub use media::MediaTools;

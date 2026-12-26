@@ -76,7 +76,9 @@ fn main() -> eframe::Result<()> {
                     passed = false;
                 }
             }
+            let bench_guard = dogcut_core::process::ConsoleGuard::start();
             let times = app::run_ui_bench(&ctx);
+            let bench_console = bench_guard.finish();
             if !times.is_empty() {
                 block.push_str("UI actions (state + one repaint frame, headless, ms):\n");
                 for (name, ms) in &times {
@@ -85,6 +87,10 @@ fn main() -> eframe::Result<()> {
                         passed = false;
                     }
                 }
+            }
+            if let Err(e) = bench_console {
+                block.push_str(&format!("no console window during UI actions: FAILED ({e})\n"));
+                passed = false;
             }
             if !block.is_empty() {
                 if let Some(pos) = report.find("RESULT:") {

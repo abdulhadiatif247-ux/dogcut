@@ -3,8 +3,8 @@ use crate::export::{export_video, ExportOptions};
 use crate::media::{default_cache_dir, prepare_asset, preview_fps, proxy_audio_path, MediaTools};
 use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use crate::preview::PreviewEngine;
+use crate::process::{hidden_command, ConsoleGuard};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -39,6 +39,8 @@ pub struct SelfTestReport {
     pub silence_after: f64,
     pub logo_ok: bool,
     pub empty_flow_ok: bool,
+    pub no_console_ok: bool,
+    pub no_console_error: Option<String>,
     pub timings: Vec<(String, f64)>,
 }
 
@@ -70,6 +72,7 @@ impl SelfTestReport {
             && self.silence_ok
             && self.logo_ok
             && self.empty_flow_ok
+            && self.no_console_ok
     }
 }
 
@@ -110,7 +113,7 @@ pub fn process_memory_bytes() -> (u64, u64) {
 }
 
 fn run_ffmpeg(tools: &MediaTools, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(&tools.ffmpeg)
+    let output = hidden_command(&tools.ffmpeg)
         .args(args)
         .output()
         .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
@@ -125,7 +128,7 @@ fn run_ffmpeg(tools: &MediaTools, args: &[&str]) -> Result<(), String> {
 }
 
 fn probe_video(tools: &MediaTools, path: &Path) -> Result<(u32, u32, f64), String> {
-    let output = Command::new(&tools.ffprobe)
+    let output = hidden_command(&tools.ffprobe)
         .args([
             "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height,avg_frame_rate",
@@ -164,7 +167,7 @@ fn output_size(tools: &MediaTools, path: &Path, want_w: u32, want_h: u32) -> Res
 /// PSNR and SSIM of `exported` compared with `reference` (the source clip).
 fn quality_metrics(tools: &MediaTools, exported: &Path, reference: &Path) -> Result<(f64, f64), String> {
     let run = |filter: &str| -> Result<String, String> {
-        let output = Command::new(&tools.ffmpeg)
+        let output = hidden_command(&tools.ffmpeg)
             .args(["-hide_banner", "-i"])
             .arg(exported)
             .arg("-i")
@@ -850,6 +853,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         silence_after,
         logo_ok,
         empty_flow_ok,
+        no_console_ok: true,
+        no_console_error: None,
         timings,
     })
 }
@@ -863,7 +868,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -893,6 +898,11 @@ pub fn format_report(r: &SelfTestReport) -> String {
         if r.silence_ok { "ok" } else { "failed" },
         if r.empty_flow_ok { "ok" } else { "failed" },
         if r.logo_ok { "ok" } else { "failed" },
+        if r.no_console_ok {
+            "ok".to_string()
+        } else {
+            format!("failed ({})", r.no_console_error.as_deref().unwrap_or("unknown"))
+        },
         if r.font_found { "ok (built-in font, PNG overlay, no external text filter)" } else { "failed" },
         times,
         if r.passed() { "PASS" } else { "FAIL" }
@@ -904,7 +914,16 @@ pub fn run_with_defaults(work_dir: Option<PathBuf>) -> Result<String, String> {
     let tools = MediaTools::discover();
     let cache = default_cache_dir();
     let work = work_dir.unwrap_or_else(|| std::env::temp_dir().join("dogcut-selftest"));
-    let report = run_self_test(&tools, &cache, &work)?;
+    // Watch for any console window (including a short flash) while the
+    // self-test imports, previews and exports through ffmpeg and ffprobe.
+    let guard = ConsoleGuard::start();
+    let result = run_self_test(&tools, &cache, &work);
+    let console = guard.finish();
+    let mut report = result?;
+    if let Err(e) = console {
+        report.no_console_ok = false;
+        report.no_console_error = Some(e);
+    }
     Ok(format_report(&report))
 }
 

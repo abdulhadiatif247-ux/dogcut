@@ -1,8 +1,8 @@
 use crate::model::{Asset, TrackKind};
+use crate::process::hidden_command;
 use serde_json::Value;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 /// Preview copies are written at 720p and at the source frame rate, capped
@@ -85,7 +85,7 @@ impl MediaTools {
     }
 
     pub fn available(&self) -> bool {
-        Command::new(&self.ffmpeg)
+        hidden_command(&self.ffmpeg)
             .arg("-version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -164,7 +164,7 @@ fn parse_rate(s: &str) -> Option<f64> {
 }
 
 pub fn probe(tools: &MediaTools, path: &Path) -> Result<Value, String> {
-    let output = Command::new(&tools.ffprobe)
+    let output = hidden_command(&tools.ffprobe)
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
         .arg(path)
         .output()
@@ -182,7 +182,7 @@ pub fn probe(tools: &MediaTools, path: &Path) -> Result<Value, String> {
 }
 
 fn run_ffmpeg(tools: &MediaTools, args: &[&OsStr], what: &str) -> Result<(), String> {
-    let output = Command::new(&tools.ffmpeg)
+    let output = hidden_command(&tools.ffmpeg)
         .args(args)
         .stdout(std::process::Stdio::null())
         .output()

@@ -139,7 +139,7 @@ impl DogCutApp {
                                         self.show_export = true;
                                     }
                                     "About DogCut" => {
-                                        self.status = "DogCut 0.2.2. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry.".into();
+                                        self.status = "DogCut 0.2.3. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry. No console window, ever.".into();
                                     }
                                     _ => {}
                                 }

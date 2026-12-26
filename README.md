@@ -8,11 +8,20 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.2.2-windows-x64.zip`.
+1. Download `DogCut-0.2.3-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.2.3
+
+- **No console window, ever.** DogCut never opens a terminal, console or PowerShell window: not on startup, New project, import, preview, export, error or when it calls ffmpeg/ffprobe. Not even a quick flash.
+- **True Windows GUI app.** Release builds use `windows_subsystem = "windows"`, so Windows attaches no console to `DogCut.exe`. The Windows CI build reads the PE header of the release exe and fails if the subsystem is not 2 (Windows GUI).
+- **Hidden child processes.** Every `ffmpeg.exe` and `ffprobe.exe` call goes through one helper, `dogcut_core::process::hidden_command`. It starts the program directly with `CREATE_NO_WINDOW` (0x08000000) and captures output through pipes. DogCut never uses a shell, cmd, PowerShell, batch file or VBS launcher. CI scans the source and fails if any other `Command::new` appears or if a script launcher exists.
+- **Runtime proof in CI.** The Windows self-test runs the full export (and the removal tool exports) inside a watcher that checks the process has no console and that no visible console window appears, even for a moment. The report line `no console window ...: ok` is required for PASS.
+- **No installer, uninstaller or first-run setup.** DogCut is the unzipped folder, so nothing else starts or shows a window.
+- All 0.2.2 features stay.
 
 ## What is in 0.2.2
 
@@ -123,7 +132,7 @@ This covers the editor process during editing and preview. It does not cover:
 
 Open **Performance** in DogCut (Menu > Performance) to see the current and peak working set for the app. It reads the same "Memory" number Windows Task Manager shows. It sends nothing anywhere.
 
-The Windows release build runs `cargo test --workspace` and `DogCut.exe --self-test` in GitHub Actions. It creates a 1080p clip, prepares the preview and audio copies, composites 60 preview frames, checks preview quality, exports 720p and source-quality 1080p MP4s, checks export quality (PSNR, SSIM, bitrate, resolution and frame rate against the source), starts an empty project and adds a photo and music, drops a photo on the overlay track, raster-checks rounded corners and the logo cutout, and times the main UI actions plus one headless repaint frame each. The results go to `report.txt`.
+The Windows release build runs `cargo test --workspace`, a PE-header and source check for hidden child processes, and `DogCut.exe --self-test` in GitHub Actions. It creates a 1080p clip, prepares the preview and audio copies, composites 60 preview frames, checks preview quality, exports 720p and source-quality 1080p MP4s, checks export quality (PSNR, SSIM, bitrate, resolution and frame rate against the source), starts an empty project and adds a photo and music, drops a photo on the overlay track, raster-checks rounded corners and the logo cutout, and times the main UI actions plus one headless repaint frame each. The results go to `report.txt`.
 
 ## Build from source
 
@@ -144,7 +153,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. Still open: keyframes and faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. Still open: keyframes and faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

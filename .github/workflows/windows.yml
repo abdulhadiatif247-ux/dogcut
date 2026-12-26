@@ -48,7 +48,57 @@ jobs:
           Copy-Item target/release/DogCut.exe dist/DogCut/DogCut.exe -Force
           Get-Item dist/DogCut/DogCut.exe | Select-Object Name, Length
 
-      - name: Run self-test on Windows
+      - name: Check release exe is a Windows GUI app (no console)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $path = "dist/DogCut/DogCut.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($path)
+          if ($bytes.Length -lt 0x100 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "DogCut.exe is not a Windows executable" }
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          $sig = [System.Text.Encoding]::ASCII.GetString($bytes, $pe, 4)
+          if ($sig -ne "PE`0`0") { throw "DogCut.exe has no PE header" }
+          # Optional header starts at PE + 4 (signature) + 20 (COFF header).
+          # The Subsystem field is at offset 68 of the optional header.
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 4 + 20 + 68)
+          if ($subsystem -ne 2) { throw "DogCut.exe subsystem is $subsystem, expected 2 (Windows GUI). A console window could appear." }
+          Write-Host "DogCut.exe PE subsystem: 2 (Windows GUI, no console attached)"
+
+      - name: Check every child process is hidden (CREATE_NO_WINDOW)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # No command may be started with Command::new outside the one hidden
+          # helper, so every ffmpeg/ffprobe call goes through it.
+          $bad = Get-ChildItem -Path dogcut-core/src, dogcut-app/src -Recurse -Filter *.rs |
+            Where-Object { $_.Name -ne "process.rs" } |
+            Select-String -Pattern 'Command::new\s*\('
+          if ($bad) {
+            $bad | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "Found Command::new outside dogcut-core/src/process.rs"
+          }
+          $helper = Get-Content dogcut-core/src/process.rs -Raw
+          if ($helper -notmatch 'CREATE_NO_WINDOW') { throw "process.rs does not use CREATE_NO_WINDOW" }
+          if ($helper -notmatch '0x0800_0000') { throw "process.rs does not set CREATE_NO_WINDOW = 0x0800_0000" }
+          if ($helper -notmatch 'creation_flags\s*\(\s*CREATE_NO_WINDOW\s*\)') { throw "process.rs does not pass CREATE_NO_WINDOW to creation_flags" }
+          if ($helper -notmatch 'Stdio::piped') { throw "process.rs does not capture output through pipes" }
+          if ($helper -match 'Stdio::inherit\s*\(') { throw "process.rs must not inherit console handles" }
+          # No command shell, script host or launcher anywhere in the source.
+          $shells = Get-ChildItem -Path dogcut-core/src, dogcut-app/src -Recurse -Filter *.rs |
+            Select-String -Pattern 'powershell\.exe|cmd\.exe|cmd\s*/c|\.bat\b|\.cmd\b|\.vbs\b|Stdio::inherit\s*\('
+          if ($shells) {
+            $shells | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "Found a shell, launcher or inherited console handle in the source"
+          }
+          $launchers = Get-ChildItem -Path .\* -Recurse -File -Include *.bat, *.cmd, *.vbs, *.ps1 |
+            Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' }
+          if ($launchers) {
+            $launchers | ForEach-Object { Write-Host $_.FullName }
+            throw "Found a script launcher file; DogCut must not use one"
+          }
+          Write-Host "All child processes use hidden_command with CREATE_NO_WINDOW and pipes. No shell or launcher files."
+
+      - name: Run self-test on Windows (includes export and watches for console windows)
         shell: pwsh
         run: |
           $env:DOGCUT_SELFTEST_WORK = "$env:RUNNER_TEMP\dogcut-selftest"
@@ -66,7 +116,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.2.2-windows-x64.zip"
+          $zip = "dist/DogCut-0.2.3-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -74,28 +124,26 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.2.2-windows-x64
-          path: dist/DogCut-0.2.2-windows-x64.zip
+          name: DogCut-0.2.3-windows-x64
+          path: dist/DogCut-0.2.3-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.2
-          name: DogCut 0.2.2 - Rounded UI, clean logo, drag and drop, empty project
+          tag_name: v0.2.3
+          name: DogCut 0.2.3 - No console window, ever
           body: |
-            DogCut 0.2.2 for Windows x64.
+            DogCut 0.2.3 for Windows x64.
 
-            - Rounded corners fixed everywhere: buttons, tabs, cards, sliders, panels, popups, timeline clips and thumbnails now draw real rounded corners with anti-aliased edges. No square colour or square image shows past a rounded corner.
-            - Dog logo: the flat white background is now a clean transparent alpha cutout with a soft edge and no white fringe. It sits cleanly on dark and light backgrounds at every size, including the window icon.
-            - Snappier UI: preview frames are composed on a worker thread, thumbnails are decoded on worker threads, and clicks, tab switches, drags and scrolls do not wait for image work.
-            - New empty project: start an empty project straight in the editor from the home screen or the New video screen, then add photos, videos and music later. The import-first flow still works.
-            - CapCut-style drag and drop: drag media from the left panel to any track on the timeline, reorder clips by dragging, trim with the visible edge handles, drag text and stickers on the preview canvas, and drop files from Explorer into the app.
-            - Multi-track timeline: an Overlay row for text, captions and stickers, a main video track, an overlay video track for images, and audio/music tracks. Text and stickers are real elements that can be moved, trimmed and deleted. Watermark and silence tools stay.
-            - All 0.2.1 features stay: Green, Colour, BG, Watermark, Silence, import, preview and export.
-            - Self-test on Windows CI covers: empty project then add photo and music, photo drop on the overlay track, rounded corner raster check, logo alpha/fringe check, and all earlier export checks.
+            - No console window, ever. DogCut never opens a terminal, console or PowerShell window: not on startup, New project, import, preview, export, error, or when it calls ffmpeg or ffprobe. Not even a quick flash.
+            - DogCut.exe is built as a true Windows GUI app (Windows subsystem). Windows attaches no console to it.
+            - Every child process (ffmpeg.exe, ffprobe.exe) is started directly with the hidden CREATE_NO_WINDOW flag (0x08000000) and its output is captured through pipes. DogCut never uses a shell, cmd, PowerShell, batch file or VBS launcher.
+            - There is no installer, uninstaller or first-run setup. DogCut is the unzipped folder, so nothing runs behind your back.
+            - Windows CI now proves it: it checks the PE header of the release exe (subsystem = 2, Windows GUI), scans the source to confirm every child process call goes through the one hidden helper with CREATE_NO_WINDOW and no shell or script launcher exists, and runs the full self-test export in the runner while watching for any visible console window. The report must say the no-console check is ok.
+            - All 0.2.2 features stay: rounded corners everywhere, clean dog logo with no white fringe, snappy preview and thumbnails, empty project, drag and drop with multi-track timeline, and all removal tools (Green, Colour, BG, Watermark, Silence), import, preview and export.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.2.2-windows-x64.zip
+          files: dist/DogCut-0.2.3-windows-x64.zip
           fail_on_unmatched_files: true

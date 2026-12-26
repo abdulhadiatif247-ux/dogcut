@@ -1,6 +1,7 @@
 use crate::keyer::{apply_keyer_rgba, apply_look_rgba, clone_source_rect, watermark_rect};
 use crate::media::MediaTools;
 use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
+use crate::process::hidden_command;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -280,7 +281,7 @@ fn render_keyed_clip(
     if dw != src_w || dh != src_h {
         vf.push_str(&format!(",scale={dw}:{dh}:flags=bicubic"));
     }
-    let mut dcmd = Command::new(&tools.ffmpeg);
+    let mut dcmd = hidden_command(&tools.ffmpeg);
     dcmd.args(["-y", "-v", "error"]);
     if asset.is_image {
         dcmd.args(["-loop", "1", "-framerate", &fps.to_string(), "-t", &fmt(src_len)]);
@@ -292,12 +293,11 @@ fn render_keyed_clip(
         .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    dcmd.creation_flags_no_window();
     let mut decoder = dcmd
         .spawn()
         .map_err(|e| format!("Could not start ffmpeg for the removal tool: {e}"))?;
 
-    let mut ecmd = Command::new(&tools.ffmpeg);
+    let mut ecmd = hidden_command(&tools.ffmpeg);
     ecmd.args([
         "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s",
         &format!("{dw}x{dh}"), "-r", &fps.to_string(), "-i", "pipe:0", "-an", "-c:v", "qtrle",
@@ -307,7 +307,6 @@ fn render_keyed_clip(
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
     .stderr(Stdio::piped());
-    ecmd.creation_flags_no_window();
     let mut encoder = match ecmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -805,7 +804,7 @@ pub fn build_export_command(
     args.push("-1".into());
     args.push(output_abs.to_string_lossy().to_string());
 
-    let mut cmd = Command::new(&tools.ffmpeg);
+    let mut cmd = hidden_command(&tools.ffmpeg);
     cmd.args(&args);
     if need_temp_cwd {
         cmd.current_dir(&tmp_dir);
@@ -826,8 +825,7 @@ pub fn export_video(
     let mut cmd = build_export_command(tools, project, opts, output)?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .creation_flags_no_window();
+        .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -895,21 +893,6 @@ fn parse_time(line: &str) -> Option<f64> {
     let m: f64 = parts.next()?.parse().ok()?;
     let s: f64 = parts.next()?.parse().ok()?;
     Some(h * 3600.0 + m * 60.0 + s)
-}
-
-trait NoWindow {
-    fn creation_flags_no_window(&mut self) -> &mut Self;
-}
-
-impl NoWindow for Command {
-    fn creation_flags_no_window(&mut self) -> &mut Self {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            self.creation_flags(0x08000000);
-        }
-        self
-    }
 }
 
 #[cfg(test)]
