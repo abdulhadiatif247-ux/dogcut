@@ -5,10 +5,41 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
-/// Small preview streams are written at this rate. Full-quality export reads
-/// the original file and is not limited by this number.
-pub const PROXY_FPS: f64 = 15.0;
-pub const PROXY_HEIGHT: u32 = 360;
+/// Preview copies are written at 720p and at the source frame rate, capped
+/// at 30 fps. Full-quality export reads the original file and is not limited
+/// by these numbers.
+pub const PROXY_MAX_FPS: f64 = 30.0;
+pub const PROXY_HEIGHT: u32 = 720;
+/// Bump this when the preview format changes so old caches are rebuilt.
+const CACHE_VERSION: &str = "v2-720p-q2";
+
+/// Preview frame rate for a source with `source_fps` frames per second.
+pub fn preview_fps(source_fps: f64) -> f64 {
+    if source_fps <= 0.0 {
+        30.0
+    } else {
+        source_fps.min(PROXY_MAX_FPS).max(1.0)
+    }
+}
+
+/// Folder that holds saved DogCut projects shown on the home screen.
+pub fn default_projects_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("DOGCUT_PROJECTS_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local).join("DogCut").join("projects");
+        }
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(data).join("dogcut").join("projects");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".local").join("share").join("dogcut").join("projects");
+    }
+    std::env::temp_dir().join("dogcut-projects")
+}
 
 #[derive(Clone, Debug)]
 pub struct MediaTools {
@@ -105,7 +136,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 pub fn cache_key_for(path: &Path) -> String {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut seed = canonical.to_string_lossy().as_bytes().to_vec();
+    let mut seed = CACHE_VERSION.as_bytes().to_vec();
+    seed.extend_from_slice(canonical.to_string_lossy().as_bytes());
     if let Ok(meta) = std::fs::metadata(path) {
         seed.extend_from_slice(&meta.len().to_le_bytes());
         if let Ok(t) = meta.modified() {
@@ -238,7 +270,10 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
 
     if kind == TrackKind::Video {
         let proxy = dir.join("proxy.mjpeg");
-        let filter = format!("fps={PROXY_FPS},scale=-2:{PROXY_HEIGHT}:flags=bilinear");
+        let fps = preview_fps(fps);
+        // Keep the source frame rate (up to 30 fps), scale with Lanczos and
+        // encode at high JPEG quality so the preview stays sharp.
+        let filter = format!("fps={fps:.6},scale=-2:{PROXY_HEIGHT}:flags=lanczos");
         let args: Vec<std::ffi::OsString> = vec![
             "-y".into(),
             "-v".into(),
@@ -251,9 +286,7 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
             "-c:v".into(),
             "mjpeg".into(),
             "-q:v".into(),
-            "5".into(),
-            "-threads".into(),
-            "1".into(),
+            "2".into(),
             proxy.as_os_str().to_os_string(),
         ];
         let arg_refs: Vec<&OsStr> = args.iter().map(|s| s.as_os_str()).collect();

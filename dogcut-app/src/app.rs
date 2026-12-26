@@ -2,137 +2,247 @@ use crate::audio::AudioEngine;
 use crate::theme::{self, *};
 use dogcut_core::audio::{AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_video, ExportOptions};
-use dogcut_core::media::{default_cache_dir, prepare_asset, proxy_audio_path, MediaTools};
-use dogcut_core::model::{Asset, Project, TrackKind};
+use dogcut_core::media::{
+    default_cache_dir, default_projects_dir, prepare_asset, proxy_audio_path, MediaTools,
+};
+use dogcut_core::model::{Asset, OverlayKind, Project, StickerShape, TrackKind};
 use dogcut_core::preview::{synthetic_frame, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect,
-    Rounding, ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Vec2,
+    self, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions,
 };
 #[cfg(not(windows))]
 use crate::rfd;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const HEADER_W: f32 = 104.0;
-const RULER_H: f32 = 26.0;
-const TRACK_H: f32 = 58.0;
-const TRACK_GAP: f32 = 6.0;
-const EDGE: f32 = 7.0;
-const MEM_TARGET_MB: f64 = 100.0;
+pub(crate) const HEADER_W: f32 = 84.0;
+pub(crate) const RULER_H: f32 = 24.0;
+pub(crate) const TRACK_H: f32 = 56.0;
+pub(crate) const TRACK_GAP: f32 = 6.0;
+pub(crate) const EDGE: f32 = 7.0;
+pub(crate) const MEM_TARGET_MB: f64 = 100.0;
 
-struct ImportResult {
-    result: Result<Asset, String>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Screen {
+    Home,
+    NewVideo,
+    Editor,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DragMode {
+pub(crate) enum ToolTab {
+    Media,
+    Audio,
+    Text,
+    Stickers,
+    Effects,
+    Transitions,
+    Captions,
+    Filters,
+}
+
+pub(crate) const TOOL_TABS: [ToolTab; 8] = [
+    ToolTab::Media,
+    ToolTab::Audio,
+    ToolTab::Text,
+    ToolTab::Stickers,
+    ToolTab::Effects,
+    ToolTab::Transitions,
+    ToolTab::Captions,
+    ToolTab::Filters,
+];
+
+impl ToolTab {
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolTab::Media => "Media",
+            ToolTab::Audio => "Audio",
+            ToolTab::Text => "Text",
+            ToolTab::Stickers => "Stickers",
+            ToolTab::Effects => "Effects",
+            ToolTab::Transitions => "Transitions",
+            ToolTab::Captions => "Captions",
+            ToolTab::Filters => "Filters",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InspectorTab {
+    Video,
+    Audio,
+    Speed,
+    Animation,
+    Adjust,
+}
+
+pub(crate) struct ImportResult {
+    pub result: Result<Asset, String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DragMode {
     Move,
     TrimLeft,
     TrimRight,
 }
 
 #[derive(Clone)]
-struct DragState {
-    clip_id: u64,
-    mode: DragMode,
-    press_x: f32,
-    press_y: f32,
-    origin_start: f64,
-    origin_in: f64,
-    origin_dur: f64,
-    origin_track: usize,
+pub(crate) struct DragState {
+    pub clip_id: u64,
+    pub mode: DragMode,
+    pub press_x: f32,
+    pub press_y: f32,
+    pub origin_start: f64,
+    pub origin_in: f64,
+    pub origin_dur: f64,
+    pub origin_track: usize,
+    pub speed: f64,
+    pub before: Project,
 }
 
-struct ClipHit {
-    clip_id: u64,
-    track: usize,
-    rect: Rect,
+pub(crate) struct ClipHit {
+    pub clip_id: u64,
+    pub track: usize,
+    pub rect: Rect,
 }
 
-enum ExportMsg {
+pub(crate) enum ExportMsg {
     Progress(f32, String),
     Done(Result<PathBuf, String>),
 }
 
-struct ExportState {
-    progress: f32,
-    label: String,
-    path: PathBuf,
+pub(crate) struct ExportState {
+    pub progress: f32,
+    pub label: String,
+    pub path: PathBuf,
 }
 
-struct MemTest {
-    frames: Vec<image::RgbaImage>,
-    canvas: image::RgbaImage,
-    remaining: u32,
-    total: u32,
-    peak: u64,
-    start: u64,
+pub(crate) struct MemTest {
+    pub frames: Vec<image::RgbaImage>,
+    pub canvas: image::RgbaImage,
+    pub remaining: u32,
+    pub total: u32,
+    pub peak: u64,
+    pub start: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct ProjectEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub modified: SystemTime,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration: f64,
+}
+
+#[derive(Clone)]
+pub(crate) struct VideoFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
 }
 
 pub struct DogCutApp {
-    project: Project,
-    tools: MediaTools,
-    cache_dir: PathBuf,
-    preview: PreviewEngine,
-    bank: AudioBank,
-    audio: AudioEngine,
-    project_path: Option<PathBuf>,
-    dirty: bool,
-    selected_clip: Option<u64>,
-    selected_track: Option<usize>,
-    playhead: f64,
-    playing: bool,
-    play_from: f64,
-    play_started: Instant,
-    zoom: f32,
-    scroll_x: f32,
-    scroll_y: f32,
-    snap: bool,
-    undo: Vec<Project>,
-    redo: Vec<Project>,
-    status: String,
-    import_tx: Sender<ImportResult>,
-    import_rx: Receiver<ImportResult>,
-    pending_imports: usize,
-    preview_tex: Option<TextureHandle>,
-    preview_key: (u64, u64),
-    preview_rev: u64,
-    drag: Option<DragState>,
-    last_timeline_width: f32,
-    show_export: bool,
-    export_size: u8,
-    export_fps: u32,
-    export_rx: Option<Receiver<ExportMsg>>,
-    exporting: Option<ExportState>,
-    export_result: Option<Result<PathBuf, String>>,
-    show_perf: bool,
-    mem_now: u64,
-    mem_peak: u64,
-    mem_last: Instant,
-    mem_test: Option<MemTest>,
-    mem_report: Option<String>,
-    started: Instant,
+    pub(crate) screen: Screen,
+    pub(crate) project: Project,
+    pub(crate) tools: MediaTools,
+    pub(crate) cache_dir: PathBuf,
+    pub(crate) projects_dir: PathBuf,
+    pub(crate) preview: PreviewEngine,
+    pub(crate) bank: AudioBank,
+    pub(crate) audio: AudioEngine,
+    pub(crate) project_path: Option<PathBuf>,
+    pub(crate) dirty: bool,
+    pub(crate) selected_clip: Option<u64>,
+    pub(crate) selected_track: Option<usize>,
+    pub(crate) playhead: f64,
+    pub(crate) playing: bool,
+    pub(crate) play_from: f64,
+    pub(crate) play_started: Instant,
+    pub(crate) zoom: f32,
+    pub(crate) scroll_x: f32,
+    pub(crate) scroll_y: f32,
+    pub(crate) snap: bool,
+    pub(crate) undo: Vec<Project>,
+    pub(crate) redo: Vec<Project>,
+    pub(crate) status: String,
+    pub(crate) import_tx: Sender<ImportResult>,
+    pub(crate) import_rx: Receiver<ImportResult>,
+    pub(crate) pending_imports: usize,
+    pub(crate) preview_tex: Option<TextureHandle>,
+    pub(crate) preview_key: (u64, u64),
+    pub(crate) preview_rev: u64,
+    pub(crate) thumbs: HashMap<u64, Vec<TextureHandle>>,
+    pub(crate) logo_tex: Option<TextureHandle>,
+    pub(crate) drag: Option<DragState>,
+    pub(crate) drag_changed: bool,
+    pub(crate) scrub: bool,
+    pub(crate) last_timeline_width: f32,
+    pub(crate) show_export: bool,
+    pub(crate) export_size: u8,
+    pub(crate) export_fps: u8,
+    pub(crate) export_rx: Option<Receiver<ExportMsg>>,
+    pub(crate) exporting: Option<ExportState>,
+    pub(crate) export_result: Option<Result<PathBuf, String>>,
+    pub(crate) show_perf: bool,
+    pub(crate) mem_now: u64,
+    pub(crate) mem_peak: u64,
+    pub(crate) mem_last: Instant,
+    pub(crate) mem_test: Option<MemTest>,
+    pub(crate) mem_report: Option<String>,
+    pub(crate) started: Instant,
+    pub(crate) active_tab: ToolTab,
+    pub(crate) inspector_tab: InspectorTab,
+    pub(crate) renaming: bool,
+    pub(crate) name_buf: String,
+    pub(crate) preview_zoom: f32,
+    pub(crate) projects: Vec<ProjectEntry>,
+    pub(crate) video_files: Vec<VideoFile>,
+    pub(crate) selected_video: Option<usize>,
+    pub(crate) action_times: Vec<(String, f64)>,
+    pub(crate) menu_open: bool,
+    pub(crate) fit_pending: bool,
+    pub(crate) recent_imported: HashSet<PathBuf>,
 }
 
 impl DogCutApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup(&cc.egui_ctx);
+        Self::new_headless(&cc.egui_ctx)
+    }
+
+    pub fn new_headless(ctx: &egui::Context) -> Self {
         let tools = MediaTools::discover();
         let cache_dir = default_cache_dir();
+        let projects_dir = default_projects_dir();
+        Self::build(ctx, tools, cache_dir, projects_dir)
+    }
+
+    fn build(
+        ctx: &egui::Context,
+        tools: MediaTools,
+        cache_dir: PathBuf,
+        projects_dir: PathBuf,
+    ) -> Self {
         let (import_tx, import_rx) = mpsc::channel();
         let (mem_now, mem_peak) = process_memory_bytes();
-        let mut status = "Drop video or audio files anywhere to start.".to_string();
+        let mut status = String::new();
         if !tools.available() {
             status = "ffmpeg was not found. Keep ffmpeg.exe and ffprobe.exe next to DogCut.exe.".into();
         }
-        Self {
+        let mut app = Self {
+            screen: Screen::Home,
             project: Project::new(),
             preview: PreviewEngine::new(cache_dir.clone()),
             tools,
             cache_dir,
+            projects_dir,
             bank: AudioBank::new(),
             audio: AudioEngine::new(),
             project_path: None,
@@ -143,7 +253,7 @@ impl DogCutApp {
             playing: false,
             play_from: 0.0,
             play_started: Instant::now(),
-            zoom: 10.0,
+            zoom: 12.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
             snap: true,
@@ -156,11 +266,15 @@ impl DogCutApp {
             preview_tex: None,
             preview_key: (u64::MAX, u64::MAX),
             preview_rev: 0,
+            thumbs: HashMap::new(),
+            logo_tex: None,
             drag: None,
+            drag_changed: false,
+            scrub: false,
             last_timeline_width: 800.0,
             show_export: false,
-            export_size: 1,
-            export_fps: 30,
+            export_size: 0,
+            export_fps: 0,
             export_rx: None,
             exporting: None,
             export_result: None,
@@ -171,18 +285,44 @@ impl DogCutApp {
             mem_test: None,
             mem_report: None,
             started: Instant::now(),
-        }
+            active_tab: ToolTab::Media,
+            inspector_tab: InspectorTab::Video,
+            renaming: false,
+            name_buf: String::new(),
+            preview_zoom: 1.0,
+            projects: Vec::new(),
+            video_files: Vec::new(),
+            selected_video: None,
+            action_times: Vec::new(),
+            menu_open: false,
+            fit_pending: false,
+            recent_imported: HashSet::new(),
+        };
+        app.ensure_logo(ctx);
+        app.refresh_projects();
+        app
     }
 
     // ------------------------------------------------------------------
-    // Project history and state helpers
+    // Helpers, history and state
     // ------------------------------------------------------------------
 
-    fn total_duration(&self) -> f64 {
+    pub(crate) fn timed<R>(&mut self, name: &str, f: impl FnOnce(&mut Self) -> R) -> R {
+        let t = Instant::now();
+        let r = f(self);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        self.action_times.push((name.to_string(), ms));
+        if self.action_times.len() > 24 {
+            self.action_times.remove(0);
+        }
+        r
+    }
+
+    pub(crate) fn total_duration(&self) -> f64 {
         self.project.total_duration()
     }
 
-    fn push_undo(&mut self) {
+    pub(crate) fn push_undo(&mut self) {
         if self.undo.len() >= 50 {
             self.undo.remove(0);
         }
@@ -192,12 +332,7 @@ impl DogCutApp {
         self.preview_rev = self.preview_rev.wrapping_add(1);
     }
 
-    fn clear_history(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
-    }
-
-    fn validate_selection(&mut self) {
+    pub(crate) fn validate_selection(&mut self) {
         if let Some(id) = self.selected_clip {
             if self.project.clip(id).is_none() {
                 self.selected_clip = None;
@@ -205,7 +340,7 @@ impl DogCutApp {
         }
     }
 
-    fn load_audio_bank(&mut self) {
+    pub(crate) fn load_audio_bank(&mut self) {
         self.bank.clear();
         for asset in &self.project.assets {
             if asset.has_audio {
@@ -217,7 +352,7 @@ impl DogCutApp {
         }
     }
 
-    fn load_audio_for(&mut self, asset_id: u64) {
+    pub(crate) fn load_audio_for(&mut self, asset_id: u64) {
         if let Some(asset) = self.project.asset(asset_id).cloned() {
             if asset.has_audio {
                 let path = proxy_audio_path(&self.cache_dir, &asset);
@@ -228,7 +363,7 @@ impl DogCutApp {
         }
     }
 
-    fn undo(&mut self) {
+    pub(crate) fn undo(&mut self) {
         self.pause();
         if let Some(prev) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.project, prev));
@@ -237,7 +372,7 @@ impl DogCutApp {
         }
     }
 
-    fn redo(&mut self) {
+    pub(crate) fn redo(&mut self) {
         self.pause();
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.project, next));
@@ -261,7 +396,7 @@ impl DogCutApp {
     // Playback
     // ------------------------------------------------------------------
 
-    fn pause(&mut self) {
+    pub(crate) fn pause(&mut self) {
         if self.playing {
             let total = self.total_duration();
             self.playhead = (self.play_from + self.play_started.elapsed().as_secs_f64()).min(total);
@@ -270,7 +405,7 @@ impl DogCutApp {
         }
     }
 
-    fn start_playback(&mut self, ctx: &egui::Context) {
+    pub(crate) fn start_playback(&mut self, ctx: &egui::Context) {
         let total = self.total_duration();
         if total <= 0.02 {
             self.status = "Add a clip before playing.".into();
@@ -288,16 +423,15 @@ impl DogCutApp {
         ctx.request_repaint();
     }
 
-    fn toggle_play(&mut self, ctx: &egui::Context) {
+    pub(crate) fn toggle_play(&mut self, ctx: &egui::Context) {
         if self.playing {
             self.pause();
         } else {
             self.start_playback(ctx);
         }
-        self.sync_audio_if_playing();
     }
 
-    fn sync_audio_if_playing(&mut self) {
+    pub(crate) fn sync_audio_if_playing(&mut self) {
         if self.playing {
             let mut mix = TimelineAudio::from_project(&self.project, &self.bank);
             mix.seek(self.playhead);
@@ -321,16 +455,238 @@ impl DogCutApp {
         }
     }
 
-    fn seek(&mut self, t: f64) {
+    pub(crate) fn seek(&mut self, t: f64) {
         self.pause();
         self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
     }
 
     // ------------------------------------------------------------------
-    // Import, open, save
+    // Project library, storage, import
     // ------------------------------------------------------------------
 
-    fn queue_import(&mut self, paths: Vec<PathBuf>) {
+    pub(crate) fn refresh_projects(&mut self) {
+        self.projects.clear();
+        if let Ok(rd) = std::fs::read_dir(&self.projects_dir) {
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("dogcut")) != Some(true) {
+                    continue;
+                }
+                let Ok(project) = Project::load(&path) else { continue };
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(UNIX_EPOCH);
+                self.projects.push(ProjectEntry {
+                    path,
+                    name: project.name.clone(),
+                    modified,
+                    width: project.width,
+                    height: project.height,
+                    fps: project.fps,
+                    duration: project.total_duration(),
+                });
+            }
+        }
+        self.projects.sort_by(|a, b| b.modified.cmp(&a.modified));
+    }
+
+    pub(crate) fn refresh_video_files(&mut self) {
+        self.video_files = scan_user_videos(&self.projects_dir);
+        self.selected_video = None;
+    }
+
+    fn library_path_for(&self, name: &str) -> PathBuf {
+        let safe = sanitize_name(name);
+        let mut path = self.projects_dir.join(format!("{safe}.dogcut"));
+        let mut n = 2;
+        while path.exists() {
+            path = self.projects_dir.join(format!("{safe} {n}.dogcut"));
+            n += 1;
+        }
+        path
+    }
+
+    /// Save a copy of the project in the project library, so the home screen
+    /// always shows the latest state.
+    pub(crate) fn save_library_copy(&mut self) {
+        let _ = std::fs::create_dir_all(&self.projects_dir);
+        let safe = sanitize_name(&self.project.name);
+        let path = self.projects_dir.join(format!("{safe}.dogcut"));
+        let _ = self.project.save(&path);
+    }
+
+    pub(crate) fn auto_save(&mut self) {
+        let in_library = self
+            .project_path
+            .as_ref()
+            .map(|p| p.starts_with(&self.projects_dir))
+            .unwrap_or(false);
+        if in_library {
+            if let Some(path) = self.project_path.clone() {
+                let _ = self.project.save(&path);
+                self.dirty = false;
+            }
+        }
+    }
+
+    pub(crate) fn save_project(&mut self, ask_path: bool) {
+        let path: Option<PathBuf> = if !ask_path && self.project_path.is_some() {
+            self.project_path.clone()
+        } else {
+            let default_name = format!("{}.dogcut", self.project.name);
+            rfd::FileDialog::new()
+                .add_filter("DogCut project", &["dogcut"])
+                .set_file_name(&default_name)
+                .save_file()
+        };
+        let Some(mut path) = path else { return };
+        if path.extension().is_none() {
+            path.set_extension("dogcut");
+        }
+        if ask_path {
+            if let Some(stem) = path.file_stem() {
+                self.project.name = stem.to_string_lossy().to_string();
+            }
+        }
+        match self.project.save(&path) {
+            Ok(()) => {
+                self.project_path = Some(path.clone());
+                self.dirty = false;
+                self.save_library_copy();
+                self.status = format!(
+                    "Saved {}",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                );
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    pub(crate) fn back_to_home(&mut self) {
+        self.pause();
+        self.playing = false;
+        self.audio.stop();
+        if self.dirty {
+            if self
+                .project_path
+                .as_ref()
+                .map(|p| p.starts_with(&self.projects_dir))
+                .unwrap_or(false)
+            {
+                self.auto_save();
+            } else {
+                self.save_library_copy();
+            }
+        }
+        self.screen = Screen::Home;
+        self.menu_open = false;
+        self.show_export = false;
+        self.show_perf = false;
+        self.project = Project::new();
+        self.project_path = None;
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.playhead = 0.0;
+        self.undo.clear();
+        self.redo.clear();
+        self.preview.clear();
+        self.bank.clear();
+        self.thumbs.clear();
+        self.preview_tex = None;
+        self.preview_key = (u64::MAX, u64::MAX);
+        self.status.clear();
+        self.refresh_projects();
+    }
+
+    fn reset_editor_state(&mut self) {
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.playhead = 0.0;
+        self.playing = false;
+        self.audio.stop();
+        self.undo.clear();
+        self.redo.clear();
+        self.drag = None;
+        self.drag_changed = false;
+        self.scrub = false;
+        self.zoom = 12.0;
+        self.scroll_x = 0.0;
+        self.scroll_y = 0.0;
+        self.preview.clear();
+        self.bank.clear();
+        self.thumbs.clear();
+        self.preview_tex = None;
+        self.preview_key = (u64::MAX, u64::MAX);
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.fit_pending = true;
+        self.renaming = false;
+        self.active_tab = ToolTab::Media;
+        self.inspector_tab = InspectorTab::Video;
+        self.preview_zoom = 1.0;
+        self.show_export = false;
+        self.export_result = None;
+        self.exporting = None;
+        self.export_rx = None;
+        self.show_perf = false;
+    }
+
+    pub(crate) fn start_blank_project(&mut self, name: &str) {
+        let _ = std::fs::create_dir_all(&self.projects_dir);
+        let mut p = Project::new();
+        p.name = name.to_string();
+        self.project = p;
+        self.reset_editor_state();
+        let path = self.library_path_for(name);
+        let _ = self.project.save(&path);
+        self.project_path = Some(path);
+        self.dirty = false;
+        self.screen = Screen::Editor;
+        self.status = "New project".into();
+    }
+
+    pub(crate) fn create_new_video(&mut self, path: Option<PathBuf>) {
+        let name = path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "New video".into());
+        self.start_blank_project(&name);
+        if let Some(p) = path {
+            self.queue_import(vec![p]);
+        }
+    }
+
+    pub(crate) fn open_project(&mut self, path: PathBuf) {
+        self.pause();
+        match Project::load(&path) {
+            Ok(mut project) => {
+                for asset in &mut project.assets {
+                    if let Ok(fresh) = prepare_asset(&self.tools, &self.cache_dir, &asset.path) {
+                        asset.duration = fresh.duration;
+                        asset.width = fresh.width;
+                        asset.height = fresh.height;
+                        asset.fps = fresh.fps;
+                        asset.has_audio = fresh.has_audio;
+                        asset.kind = fresh.kind;
+                    }
+                }
+                self.project = project;
+                self.project_path = Some(path.clone());
+                self.dirty = false;
+                self.reset_editor_state();
+                self.load_audio_bank();
+                self.screen = Screen::Editor;
+                self.status = format!(
+                    "Opened {}",
+                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                );
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    pub(crate) fn queue_import(&mut self, paths: Vec<PathBuf>) {
         let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
         if files.is_empty() {
             return;
@@ -357,29 +713,53 @@ impl DogCutApp {
         for msg in messages {
             self.pending_imports = self.pending_imports.saturating_sub(1);
             match msg.result {
-                Ok(asset) => {
-                    self.pause();
-                    let name = asset.name.clone();
-                    self.push_undo();
-                    let id = self.project.add_asset(asset);
-                    self.load_audio_for(id);
-                    let clip = self.project.append_asset(id);
-                    if let Some(cid) = clip {
-                        self.selected_clip = Some(cid);
-                        self.status = format!("Added {name}");
-                    } else {
-                        self.status = format!("Could not place {name} on the timeline.");
-                    }
-                    self.preview_rev = self.preview_rev.wrapping_add(1);
-                }
-                Err(e) => {
-                    self.status = e;
-                }
+                Ok(asset) => self.add_ready_asset(asset),
+                Err(e) => self.status = e,
             }
         }
     }
 
-    fn add_existing_asset(&mut self, asset_id: u64) {
+    pub(crate) fn add_ready_asset(&mut self, asset: Asset) {
+        self.pause();
+        self.push_undo();
+        let name = asset.name.clone();
+        let is_video = asset.kind == TrackKind::Video;
+        let has_video_clip = self
+            .project
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .flat_map(|t| t.clips.iter())
+            .any(|c| {
+                self.project
+                    .asset(c.asset_id)
+                    .map(|a| a.kind == TrackKind::Video)
+                    .unwrap_or(false)
+            });
+        if is_video && !has_video_clip {
+            // Keep the source resolution and frame rate for export.
+            self.project.width = (asset.width & !1).max(2);
+            self.project.height = (asset.height & !1).max(2);
+            self.project.fps = asset.fps.round().clamp(1.0, 120.0) as u32;
+        }
+        let first_clip = self.project.tracks.iter().all(|t| t.clips.is_empty());
+        let id = self.project.add_asset(asset);
+        self.load_audio_for(id);
+        if let Some(cid) = self.project.append_asset(id) {
+            self.selected_clip = Some(cid);
+            self.status = format!("Added {name}");
+            if first_clip {
+                self.fit_pending = true;
+            }
+        } else {
+            self.status = format!("Could not place {name} on the timeline.");
+        }
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    pub(crate) fn add_existing_asset(&mut self, asset_id: u64) {
         self.pause();
         self.push_undo();
         match self.project.append_asset(asset_id) {
@@ -387,6 +767,7 @@ impl DogCutApp {
                 self.selected_clip = Some(cid);
                 self.preview_rev = self.preview_rev.wrapping_add(1);
                 self.status = "Added to timeline".into();
+                self.auto_save();
             }
             None => {
                 self.undo.pop();
@@ -395,87 +776,26 @@ impl DogCutApp {
         }
     }
 
-    fn open_project_dialog(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("DogCut project", &["dogcut"])
-            .pick_file()
-        {
-            self.open_project(path);
-        }
-    }
-
-    fn open_project(&mut self, path: PathBuf) {
-        self.pause();
-        match Project::load(&path) {
-            Ok(mut project) => {
-                self.status = "Checking media...".into();
-                for asset in &mut project.assets {
-                    if let Ok(fresh) = prepare_asset(&self.tools, &self.cache_dir, &asset.path) {
-                        asset.duration = fresh.duration;
-                        asset.width = fresh.width;
-                        asset.height = fresh.height;
-                        asset.fps = fresh.fps;
-                        asset.has_audio = fresh.has_audio;
-                        asset.kind = fresh.kind;
-                    }
-                }
-                self.project = project;
-                self.project_path = Some(path.clone());
-                self.dirty = false;
-                self.selected_clip = None;
-                self.selected_track = None;
-                self.playhead = 0.0;
-                self.zoom = 10.0;
-                self.scroll_x = 0.0;
-                self.scroll_y = 0.0;
-                self.clear_history();
-                self.preview.clear();
-                self.preview_rev = self.preview_rev.wrapping_add(1);
-                self.load_audio_bank();
-                self.status = format!(
-                    "Opened {}",
-                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-                );
-            }
-            Err(e) => self.status = e,
-        }
-    }
-
-    fn save_project(&mut self, ask_path: bool) {
-        let path = if !ask_path {
-            self.project_path.clone()
+    pub(crate) fn import_dialog(&mut self, audio_only: bool) {
+        let dialog = rfd::FileDialog::new();
+        let dialog = if audio_only {
+            dialog.add_filter("Audio", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "wma"])
         } else {
-            let default_name = format!("{}.dogcut", self.project.name);
-            rfd::FileDialog::new()
-                .add_filter("DogCut project", &["dogcut"])
-                .set_file_name(&default_name)
-                .save_file()
+            dialog.add_filter(
+                "Video and audio",
+                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
+            )
         };
-        let Some(mut path) = path else { return };
-        if path.extension().is_none() {
-            path.set_extension("dogcut");
-        }
-        if let Some(stem) = path.file_stem() {
-            self.project.name = stem.to_string_lossy().to_string();
-        }
-        match self.project.save(&path) {
-            Ok(()) => {
-                self.project_path = Some(path.clone());
-                self.dirty = false;
-                self.status = format!(
-                    "Saved {}",
-                    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
-                );
-            }
-            Err(e) => self.status = e,
+        if let Some(paths) = dialog.pick_files() {
+            self.queue_import(paths);
         }
     }
 
     // ------------------------------------------------------------------
-    // Editing
+    // Editing actions
     // ------------------------------------------------------------------
 
-    fn split_selected(&mut self) {
+    pub(crate) fn split_selected(&mut self) {
         self.pause();
         self.push_undo();
         let n = self.project.split_at(self.selected_clip, self.playhead);
@@ -485,11 +805,15 @@ impl DogCutApp {
         } else {
             self.status = "Split".into();
             self.preview_rev = self.preview_rev.wrapping_add(1);
+            self.auto_save();
         }
     }
 
-    fn delete_selected(&mut self) {
-        let Some(id) = self.selected_clip else { return };
+    pub(crate) fn delete_selected(&mut self) {
+        let Some(id) = self.selected_clip else {
+            self.status = "Select a clip first.".into();
+            return;
+        };
         self.pause();
         self.push_undo();
         if self.project.remove_clip(id).is_some() {
@@ -501,23 +825,24 @@ impl DogCutApp {
             if self.playhead > total {
                 self.playhead = total;
             }
+            self.auto_save();
         } else {
             self.undo.pop();
         }
     }
 
-    fn nudge_playhead(&mut self, delta: f64) {
+    pub(crate) fn nudge_playhead(&mut self, delta: f64) {
         self.seek(self.playhead + delta);
     }
 
-    fn fit_timeline(&mut self) {
+    pub(crate) fn fit_timeline(&mut self) {
         let total = self.total_duration();
         let width = (self.last_timeline_width - 40.0).max(100.0);
         self.zoom = ((width - 20.0) / (total.max(2.0) as f32 + 1.0)).clamp(2.0, 120.0);
         self.scroll_x = 0.0;
     }
 
-    fn display_tracks(&self) -> Vec<usize> {
+    pub(crate) fn display_tracks(&self) -> Vec<usize> {
         let videos: Vec<usize> = self
             .project
             .tracks
@@ -537,7 +862,7 @@ impl DogCutApp {
         videos.into_iter().rev().chain(audios).collect()
     }
 
-    fn snap_points(&self, ignore: Option<u64>) -> Vec<f64> {
+    pub(crate) fn snap_points(&self, ignore: Option<u64>) -> Vec<f64> {
         let mut pts = vec![0.0, self.playhead];
         for track in &self.project.tracks {
             for c in &track.clips {
@@ -551,7 +876,7 @@ impl DogCutApp {
         pts
     }
 
-    fn snap_value(&self, value: f64, ignore: Option<u64>) -> Option<f64> {
+    pub(crate) fn snap_value(&self, value: f64, ignore: Option<u64>) -> Option<f64> {
         let threshold = 8.0 / self.zoom.max(0.1) as f64;
         let mut best: Option<(f64, f64)> = None;
         for p in self.snap_points(ignore) {
@@ -563,137 +888,104 @@ impl DogCutApp {
         best.map(|(p, _)| p)
     }
 
-    fn apply_drag(&mut self, drag: &DragState, pos: Pos2, display: &[usize], tracks_top: f32, content_left: f32) {
-        let Some((cur_ti, _)) = self.project.locate_clip(drag.clip_id) else {
-            self.drag = None;
-            return;
-        };
-        let Some(clip_asset) = self
-            .project
-            .clip(drag.clip_id)
-            .and_then(|c| self.project.asset(c.asset_id))
-            .cloned()
-        else {
-            return;
-        };
-        let mut changed = false;
+    pub(crate) fn set_tool_tab(&mut self, tab: ToolTab) {
+        if self.active_tab != tab {
+            self.active_tab = tab;
+        }
+    }
 
-        match drag.mode {
-            DragMode::Move => {
-                let dt = ((pos.x - drag.press_x) / self.zoom) as f64;
-                let mut start = (drag.origin_start + dt).max(0.0);
-                if self.snap {
-                    let end = start + drag.origin_dur;
-                    let s_snap = self.snap_value(start, Some(drag.clip_id));
-                    let e_snap = self.snap_value(end, Some(drag.clip_id));
-                    match (s_snap, e_snap) {
-                        (Some(s), Some(e)) => {
-                            if (s - start).abs() <= (e - end).abs() {
-                                start = s;
-                            } else {
-                                start = e - drag.origin_dur;
-                            }
-                        }
-                        (Some(s), None) => start = s,
-                        (None, Some(e)) => start = e - drag.origin_dur,
-                        _ => {}
-                    }
-                }
-                start = start.max(0.0);
-
-                // Pick the lane under the pointer if it can hold this clip.
-                let target_lane = ((pos.y - tracks_top) / (TRACK_H + TRACK_GAP)).floor() as isize;
-                let mut target_ti = cur_ti;
-                if target_lane >= 0 && (target_lane as usize) < display.len() {
-                    let candidate = display[target_lane as usize];
-                    let tk = self.project.tracks[candidate].kind;
-                    let ok = match tk {
-                        TrackKind::Video => clip_asset.kind == TrackKind::Video,
-                        TrackKind::Audio => clip_asset.has_audio && clip_asset.kind == TrackKind::Audio,
-                    };
-                    if ok {
-                        target_ti = candidate;
-                    }
-                }
-                let end = start + drag.origin_dur;
-                if !self.project.overlaps(target_ti, Some(drag.clip_id), start, end) {
-                    if target_ti != cur_ti {
-                        if let Some(clip) = self.project.remove_clip(drag.clip_id) {
-                            let mut moved = clip;
-                            moved.start = start;
-                            self.project.tracks[target_ti].clips.push(moved);
-                            if self.selected_track.is_some() {
-                                self.selected_track = Some(target_ti);
-                            }
-                            changed = true;
-                        }
-                    } else if let Some(c) = self.project.clip_mut(drag.clip_id) {
-                        if (c.start - start).abs() > 1e-9 {
-                            c.start = start;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            DragMode::TrimLeft => {
-                let dt = ((pos.x - drag.press_x) / self.zoom) as f64;
-                let end = drag.origin_start + drag.origin_dur;
-                let mut ns = (drag.origin_start + dt).clamp(0.0, end - 0.05);
-                if self.snap {
-                    if let Some(s) = self.snap_value(ns, Some(drag.clip_id)) {
-                        ns = s;
-                    }
-                }
-                ns = ns.clamp(0.0, end - 0.05);
-                // Never move the source in-point before the start of the file.
-                if drag.origin_in + (ns - drag.origin_start) < 0.0 {
-                    ns = drag.origin_start - drag.origin_in;
-                }
-                if !self.project.overlaps(cur_ti, Some(drag.clip_id), ns, end) {
-                    if let Some(c) = self.project.clip_mut(drag.clip_id) {
-                        let new_in = (drag.origin_in + (ns - drag.origin_start)).max(0.0);
-                        let new_dur = end - ns;
-                        if (c.start - ns).abs() > 1e-9 || (c.duration - new_dur).abs() > 1e-9 {
-                            c.start = ns;
-                            c.in_point = new_in;
-                            c.duration = new_dur;
-                            changed = true;
-                        }
-                    }
-                }
-            }
-            DragMode::TrimRight => {
-                let dt = ((pos.x - drag.press_x) / self.zoom) as f64;
-                let max_end = drag.origin_start + (clip_asset.duration - drag.origin_in);
-                let mut ne = (drag.origin_start + drag.origin_dur + dt)
-                    .clamp(drag.origin_start + 0.05, max_end);
-                if self.snap {
-                    if let Some(s) = self.snap_value(ne, Some(drag.clip_id)) {
-                        ne = s;
-                    }
-                }
-                ne = ne.clamp(drag.origin_start + 0.05, max_end);
-                if !self.project.overlaps(cur_ti, Some(drag.clip_id), drag.origin_start, ne) {
-                    if let Some(c) = self.project.clip_mut(drag.clip_id) {
-                        let new_dur = ne - drag.origin_start;
-                        if (c.duration - new_dur).abs() > 1e-9 {
-                            c.duration = new_dur;
-                            changed = true;
-                        }
-                    }
-                }
+    /// Change clip speed and keep the source span. The clip length changes so
+    /// the same source frames are played faster or slower.
+    pub(crate) fn apply_speed(&mut self, clip_id: u64, new_speed: f32) {
+        let new_speed = new_speed.clamp(0.25, 4.0);
+        let Some(clip) = self.project.clip(clip_id).cloned() else { return };
+        if (clip.speed - new_speed).abs() < 0.001 {
+            return;
+        }
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else { return };
+        let span = (clip.duration * clip.speed.max(0.01) as f64).min((asset.duration - clip.in_point).max(0.05));
+        let mut new_dur = span / new_speed as f64;
+        if let Some((ti, _)) = self.project.locate_clip(clip_id) {
+            let next_start = self.project.tracks[ti]
+                .clips
+                .iter()
+                .filter(|c| c.id != clip_id && c.start >= clip.start - 1e-6)
+                .map(|c| c.start)
+                .filter(|s| *s >= clip.start + 0.05)
+                .fold(f64::INFINITY, f64::min);
+            if new_dur > next_start - clip.start - 0.01 {
+                new_dur = (next_start - clip.start - 0.01).max(0.0);
             }
         }
+        if new_dur < 0.1 {
+            self.status = "No room to change speed here.".into();
+            return;
+        }
+        self.push_undo();
+        if let Some(c) = self.project.clip_mut(clip_id) {
+            c.speed = new_speed;
+            c.duration = new_dur;
+            c.fade_in = c.fade_in.min((new_dur * 0.45) as f32);
+            c.fade_out = c.fade_out.min((new_dur * 0.45) as f32);
+        }
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.sync_audio_if_playing();
+        self.auto_save();
+    }
 
-        if changed {
+    pub(crate) fn add_text_overlay(&mut self, kind: OverlayKind) {
+        self.pause();
+        let start = self.playhead.min(self.total_duration());
+        let remaining = (self.total_duration() - start).max(0.0);
+        let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
+        self.push_undo();
+        let (text, shape, x, y, size) = match kind {
+            OverlayKind::Text => ("Your text".to_string(), StickerShape::Circle, 0.5, 0.5, 0.085),
+            OverlayKind::Caption => ("Caption".to_string(), StickerShape::Circle, 0.5, 0.88, 0.055),
+            OverlayKind::Sticker => (String::new(), StickerShape::Circle, 0.5, 0.45, 0.22),
+        };
+        self.project
+            .add_overlay(kind, text, shape, start, duration, x, y, size);
+        self.status = match kind {
+            OverlayKind::Text => "Added text".into(),
+            OverlayKind::Caption => "Added caption".into(),
+            OverlayKind::Sticker => "Added sticker".into(),
+        };
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    pub(crate) fn add_sticker_overlay(&mut self, shape: StickerShape) {
+        self.pause();
+        let start = self.playhead.min(self.total_duration());
+        let remaining = (self.total_duration() - start).max(0.0);
+        let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
+        self.push_undo();
+        self.project
+            .add_overlay(OverlayKind::Sticker, "", shape, start, duration, 0.5, 0.45, 0.22);
+        self.status = "Added sticker".into();
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    pub(crate) fn remove_overlay(&mut self, id: u64) {
+        self.push_undo();
+        if self.project.remove_overlay(id).is_some() {
+            let total = self.total_duration();
+            if self.playhead > total {
+                self.playhead = total;
+            }
+            self.status = "Removed overlay".into();
             self.dirty = true;
-            self.preview_rev = self.preview_rev.wrapping_add(1);
+            self.auto_save();
+        } else {
+            self.undo.pop();
         }
-        let _ = content_left;
     }
 
     // ------------------------------------------------------------------
-    // Memory
+    // Memory test and export workers
     // ------------------------------------------------------------------
 
     fn sample_memory(&mut self) {
@@ -705,7 +997,7 @@ impl DogCutApp {
         }
     }
 
-    fn start_mem_test(&mut self) {
+    pub(crate) fn start_mem_test(&mut self) {
         let frames = vec![
             synthetic_frame(1280, 720, 1),
             synthetic_frame(1280, 720, 2),
@@ -724,7 +1016,7 @@ impl DogCutApp {
         self.mem_report = None;
     }
 
-    fn run_mem_test_step(&mut self, ctx: &egui::Context) {
+    pub(crate) fn run_mem_test_step(&mut self, ctx: &egui::Context) {
         let Some(test) = &mut self.mem_test else { return };
         for _ in 0..2 {
             if test.remaining == 0 {
@@ -755,11 +1047,7 @@ impl DogCutApp {
         }
     }
 
-    // ------------------------------------------------------------------
-    // Export
-    // ------------------------------------------------------------------
-
-    fn start_export(&mut self, opts: ExportOptions, output: PathBuf) {
+    pub(crate) fn start_export(&mut self, opts: ExportOptions, output: PathBuf) {
         let (tx, rx) = mpsc::channel();
         self.export_rx = Some(rx);
         self.exporting = Some(ExportState {
@@ -823,13 +1111,34 @@ impl DogCutApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if !dropped.is_empty() {
-            self.queue_import(dropped);
+        if dropped.is_empty() {
+            return;
+        }
+        match self.screen {
+            Screen::Editor => self.queue_import(dropped),
+            Screen::Home | Screen::NewVideo => {
+                if let Some(first) = dropped.iter().find(|p| is_video_path(p)).cloned() {
+                    self.create_new_video(Some(first));
+                    let rest: Vec<PathBuf> = dropped.into_iter().filter(|p| is_video_path(p) || is_audio_path(p)).collect();
+                    if rest.len() > 1 {
+                        self.queue_import(rest);
+                    }
+                }
+            }
         }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let (command, shift, space, del, s, z, y, e, o, left, right) = ctx.input(|i| {
+        if self.screen != Screen::Editor {
+            if self.screen == Screen::NewVideo && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.screen = Screen::Home;
+            }
+            return;
+        }
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let (command, shift, space, del, s, z, y, e, o, left, right, esc) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -842,1025 +1151,133 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::O),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Escape),
             )
         });
+        if esc {
+            self.menu_open = false;
+            return;
+        }
         if command && s {
             self.save_project(false);
         } else if command && o {
-            self.open_project_dialog();
+            if let Some(path) = rfd::FileDialog::new().add_filter("DogCut project", &["dogcut"]).pick_file() {
+                self.timed("Open project", |s| s.open_project(path));
+            }
         } else if command && e {
+            self.export_result = None;
             self.show_export = true;
         } else if command && z && !shift {
             self.undo();
         } else if (command && z && shift) || (command && y) {
             self.redo();
         } else if space {
-            self.toggle_play(ctx);
+            let ctx = ctx.clone();
+            self.timed("Play", |s| s.toggle_play(&ctx));
         } else if del {
-            self.delete_selected();
+            self.timed("Delete clip", |s| s.delete_selected());
         } else if s && !command {
-            self.split_selected();
+            self.timed("Split", |s| s.split_selected());
         } else if left && !command {
-            self.nudge_playhead(-1.0 / 30.0);
+            self.nudge_playhead(-1.0 / self.project.fps.max(1) as f64);
         } else if right && !command {
-            self.nudge_playhead(1.0 / 30.0);
+            self.nudge_playhead(1.0 / self.project.fps.max(1) as f64);
         }
     }
 
     // ------------------------------------------------------------------
-    // UI: top bar
+    // Textures: logo and thumbnails
     // ------------------------------------------------------------------
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top_bar")
-            .exact_height(50.0)
-            .frame(
-                Frame::none()
-                    .fill(PANEL_2)
-                    .inner_margin(Margin::symmetric(14.0, 0.0)),
-            )
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                theme::gradient_rect(
-                    ui.painter(),
-                    rect,
-                    Color32::from_rgb(28, 28, 29),
-                    Color32::from_rgb(17, 17, 18),
-                    Rounding::ZERO,
-                );
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(2.0);
-                    // Small simple mark: white rounded square with a black D.
-                    let (mark_rect, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                    ui.painter().rect_filled(mark_rect, Rounding::same(7.0), TEXT);
-                    ui.painter().text(
-                        mark_rect.center() + Vec2::new(0.0, -0.5),
-                        Align2::CENTER_CENTER,
-                        "D",
-                        FontId::new(16.0, egui::FontFamily::Proportional),
-                        BLACK,
-                    );
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new("DogCut").size(18.0).strong().color(TEXT));
-                    ui.add_space(8.0);
-                    let (pill, _) = ui.allocate_exact_size(Vec2::new(36.0, 18.0), Sense::hover());
-                    ui.painter().rect_filled(pill, Rounding::same(9.0), RAISED);
-                    ui.painter().text(
-                        pill.center(),
-                        Align2::CENTER_CENTER,
-                        "BETA",
-                        FontId::new(9.0, egui::FontFamily::Proportional),
-                        TEXT_2,
-                    );
-                    ui.add_space(18.0);
-                    ui.label(egui::RichText::new(&self.project.name).size(13.5).color(TEXT));
-                    ui.label(
-                        egui::RichText::new(if self.dirty { "Unsaved" } else { "Saved" })
-                            .size(11.0)
-                            .color(TEXT_3),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::primary_button(ui, "Export").clicked() {
-                            self.export_result = None;
-                            self.show_export = true;
-                        }
-                        if theme::ghost_button(ui, "Save", false).clicked() {
-                            self.save_project(self.project_path.is_none());
-                        }
-                        if theme::ghost_button(ui, "Open", false).clicked() {
-                            self.open_project_dialog();
-                        }
-                        if theme::ghost_button(ui, "Performance", self.show_perf).clicked() {
-                            self.show_perf = !self.show_perf;
-                        }
-                        ui.add_space(4.0);
-                        if theme::ghost_button(ui, "Redo", false).clicked() {
-                            self.redo();
-                        }
-                        if theme::ghost_button(ui, "Undo", false).clicked() {
-                            self.undo();
-                        }
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(format!("{:.0} MB", self.mem_now as f64 / 1048576.0))
-                                .size(11.0)
-                                .color(TEXT_3),
-                        );
-                    });
-                });
-            });
+    pub(crate) fn ensure_logo(&mut self, ctx: &egui::Context) {
+        if self.logo_tex.is_some() {
+            return;
+        }
+        let bytes = include_bytes!("../../assets/logo.png");
+        if let Ok(img) = image::load_from_memory(bytes) {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let color = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw());
+            self.logo_tex = Some(ctx.load_texture("dogcut-logo", color, TextureOptions::LINEAR));
+        }
     }
 
-    // ------------------------------------------------------------------
-    // UI: media panel
-    // ------------------------------------------------------------------
-
-    fn media_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("media_panel")
-            .exact_width(228.0)
-            .resizable(false)
-            .frame(
-                Frame::none()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Media").size(15.0).strong().color(TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::ghost_button(ui, "Import", false).clicked() {
-                            let files = rfd::FileDialog::new()
-                                .add_filter("Video and audio", &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "m4a", "aac", "flac", "ogg"])
-                                .pick_files();
-                            if let Some(paths) = files {
-                                self.queue_import(paths);
-                            }
-                        }
-                    });
-                });
-                theme::divider(ui);
-                ui.add_space(2.0);
-                if self.pending_imports > 0 {
-                    ui.label(
-                        egui::RichText::new(format!("Preparing {} file(s)...", self.pending_imports))
-                            .size(11.5)
-                            .color(TEXT_2),
-                    );
-                }
-                if self.project.assets.is_empty() {
-                    ui.add_space(14.0);
-                    ui.label(
-                        egui::RichText::new("No media yet.")
-                            .size(13.0)
-                            .color(TEXT_2),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Drop video or audio files anywhere in this window.")
-                            .size(12.0)
-                            .color(TEXT_3),
-                    );
-                } else {
-                    let mut add_id = None;
-                    ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            for asset in &self.project.assets {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 54.0),
-                                    Sense::click(),
-                                );
-                                let hovered = resp.hovered();
-                                let fill = if hovered { RAISED } else { Color32::from_rgb(21, 21, 22) };
-                                let p = ui.painter_at(rect);
-                                p.rect_filled(rect, Rounding::same(7.0), fill);
-                                p.rect_stroke(
-                                    rect,
-                                    Rounding::same(7.0),
-                                    Stroke::new(1.0, if hovered { Color32::from_rgb(66, 66, 68) } else { BORDER_SOFT }),
-                                );
-                                let tag = if asset.kind == TrackKind::Video { "VIDEO" } else { "AUDIO" };
-                                p.text(
-                                    rect.left_top() + Vec2::new(10.0, 10.0),
-                                    Align2::LEFT_TOP,
-                                    tag,
-                                    FontId::new(9.0, egui::FontFamily::Proportional),
-                                    TEXT_3,
-                                );
-                                let dur = format!("{}  {}", theme::format_short(asset.duration), if asset.has_audio { "sound" } else { "silent" });
-                                p.text(
-                                    rect.right_top() + Vec2::new(-10.0, 10.0),
-                                    Align2::RIGHT_TOP,
-                                    dur,
-                                    FontId::new(10.0, egui::FontFamily::Proportional),
-                                    TEXT_3,
-                                );
-                                let name = truncate_name(&asset.name, 27);
-                                p.text(
-                                    rect.left_bottom() + Vec2::new(10.0, -11.0),
-                                    Align2::LEFT_BOTTOM,
-                                    name,
-                                    FontId::new(12.5, egui::FontFamily::Proportional),
-                                    TEXT,
-                                );
-                                if resp.clicked() {
-                                    add_id = Some(asset.id);
-                                }
-                                resp.on_hover_text("Click to add to the timeline");
-                            }
-                        });
-                    if let Some(id) = add_id {
-                        self.add_existing_asset(id);
-                    }
-                }
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.label(
-                        egui::RichText::new("Drag the clip edges to trim. S splits. Delete removes. Space plays.")
-                            .size(11.0)
-                            .color(TEXT_3),
-                    );
-                });
-            });
-    }
-
-    // ------------------------------------------------------------------
-    // UI: inspector
-    // ------------------------------------------------------------------
-
-    fn inspector(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("inspector")
-            .exact_width(250.0)
-            .resizable(false)
-            .frame(
-                Frame::none()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new("Inspector").size(15.0).strong().color(TEXT));
-                theme::divider(ui);
-                ui.add_space(4.0);
-
-                if let Some(cid) = self.selected_clip {
-                    if let Some(clip) = self.project.clip(cid).cloned() {
-                        let asset = self.project.asset(clip.asset_id).cloned();
-                        let track_name = self
-                            .project
-                            .locate_clip(cid)
-                            .and_then(|(ti, _)| self.project.tracks.get(ti))
-                            .map(|t| t.name.clone())
-                            .unwrap_or_default();
-                        theme::section_label(ui, "Clip");
-                        ui.label(egui::RichText::new(truncate_name(&asset.as_ref().map(|a| a.name.clone()).unwrap_or_default(), 28)).size(13.5).color(TEXT));
-                        ui.add_space(4.0);
-                        egui::Grid::new("clip_info")
-                            .num_columns(2)
-                            .spacing([12.0, 5.0])
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new("Track").size(12.0).color(TEXT_3));
-                                ui.label(egui::RichText::new(track_name).size(12.0).color(TEXT_2));
-                                ui.end_row();
-                                ui.label(egui::RichText::new("Starts").size(12.0).color(TEXT_3));
-                                ui.label(egui::RichText::new(theme::format_time(clip.start)).size(12.0).color(TEXT_2));
-                                ui.end_row();
-                                ui.label(egui::RichText::new("Length").size(12.0).color(TEXT_3));
-                                ui.label(egui::RichText::new(theme::format_time(clip.duration)).size(12.0).color(TEXT_2));
-                                ui.end_row();
-                                ui.label(egui::RichText::new("Source in").size(12.0).color(TEXT_3));
-                                ui.label(egui::RichText::new(theme::format_time(clip.in_point)).size(12.0).color(TEXT_2));
-                                ui.end_row();
-                            });
-                        ui.add_space(8.0);
-                        theme::divider(ui);
-                        ui.add_space(6.0);
-                        theme::section_label(ui, "Volume");
-                        let mut vol = clip.volume;
-                        let resp = ui.add(
-                            egui::Slider::new(&mut vol, 0.0..=2.0)
-                                .show_value(false)
-                                .trailing_fill(true),
-                        );
-                        let started = resp.drag_started();
-                        let changed = resp.changed();
-                        if started {
-                            self.push_undo();
-                        }
-                        if changed {
-                            if let Some(c) = self.project.clip_mut(cid) {
-                                c.volume = vol;
-                            }
-                            self.dirty = true;
-                            self.preview_rev = self.preview_rev.wrapping_add(1);
-                            self.sync_audio_if_playing();
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("{:.0}%", vol * 100.0)).size(13.0).color(TEXT));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if theme::ghost_button(ui, "100%", false).clicked() {
-                                    self.push_undo();
-                                    if let Some(c) = self.project.clip_mut(cid) {
-                                        c.volume = 1.0;
-                                    }
-                                    self.dirty = true;
-                                    self.sync_audio_if_playing();
-                                }
-                            });
-                        });
-                        ui.add_space(10.0);
-                        if asset.as_ref().map(|a| a.has_audio).unwrap_or(false) {
-                            ui.label(
-                                egui::RichText::new("0% is silent. 100% is the original level. 200% is +6 dB.")
-                                    .size(11.0)
-                                    .color(TEXT_3),
-                            );
-                        } else {
-                            ui.label(
-                                egui::RichText::new("This file has no audio stream.")
-                                    .size(11.0)
-                                    .color(TEXT_3),
-                            );
-                        }
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if theme::primary_button(ui, "Split at playhead").clicked() {
-                                self.split_selected();
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            if theme::ghost_button(ui, "Delete clip", false).clicked() {
-                                self.delete_selected();
-                            }
-                        });
-                    }
-                } else {
-                    theme::section_label(ui, "Project");
-                    ui.label(egui::RichText::new(&self.project.name).size(15.0).color(TEXT));
-                    ui.add_space(6.0);
-                    egui::Grid::new("project_info")
-                        .num_columns(2)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("Duration").size(12.0).color(TEXT_3));
-                            ui.label(egui::RichText::new(theme::format_time(self.total_duration())).size(12.0).color(TEXT_2));
-                            ui.end_row();
-                            ui.label(egui::RichText::new("Video tracks").size(12.0).color(TEXT_3));
-                            let n = self.project.tracks.iter().filter(|t| t.kind == TrackKind::Video).count();
-                            ui.label(egui::RichText::new(n.to_string()).size(12.0).color(TEXT_2));
-                            ui.end_row();
-                            ui.label(egui::RichText::new("Audio tracks").size(12.0).color(TEXT_3));
-                            let n = self.project.tracks.iter().filter(|t| t.kind == TrackKind::Audio).count();
-                            ui.label(egui::RichText::new(n.to_string()).size(12.0).color(TEXT_2));
-                            ui.end_row();
-                            ui.label(egui::RichText::new("Media files").size(12.0).color(TEXT_3));
-                            ui.label(egui::RichText::new(self.project.assets.len().to_string()).size(12.0).color(TEXT_2));
-                            ui.end_row();
-                        });
-                    ui.add_space(12.0);
-                    ui.label(
-                        egui::RichText::new("Select a clip to change its volume, trim it, split it, or delete it.")
-                            .size(12.0)
-                            .color(TEXT_3),
-                    );
-                }
-
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Edge to edge. No login. No ads. No watermark.\nUp {:.0}s",
-                            self.started.elapsed().as_secs()
-                        ))
-                        .size(10.5)
-                        .color(TEXT_3),
-                    );
-                });
-            });
-    }
-
-    // ------------------------------------------------------------------
-    // UI: preview
-    // ------------------------------------------------------------------
-
-    fn preview_panel(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default()
-            .frame(Frame::none().fill(BG))
-            .show(ctx, |ui| {
-                let area = ui.available_rect_before_wrap();
-                let painter = ui.painter().clone();
-                theme::gradient_rect(
-                    &painter,
-                    area,
-                    Color32::from_rgb(14, 14, 15),
-                    Color32::from_rgb(6, 6, 7),
-                    Rounding::ZERO,
-                );
-
-                let controls_h = 48.0;
-                let usable_h = (area.height() - controls_h - 16.0).max(100.0);
-                let usable_w = (area.width() - 48.0).max(100.0);
-                let scale = (usable_w / 16.0).min(usable_h / 9.0);
-                let cw = 16.0 * scale;
-                let ch = 9.0 * scale;
-                let canvas = Rect::from_center_size(
-                    Pos2::new(area.center().x, area.top() + 8.0 + usable_h / 2.0),
-                    Vec2::new(cw, ch),
-                );
-
-                // Render only when the preview frame changed.
-                let frame_key = ((self.playhead * 15.0).floor().max(0.0) as u64, self.preview_rev);
-                if frame_key != self.preview_key || self.preview_tex.is_none() {
-                    let img = self.preview.render(&self.project, self.playhead, 640, 360);
-                    let color = ColorImage::from_rgba_unmultiplied([640, 360], img.as_raw());
-                    if let Some(tex) = &mut self.preview_tex {
-                        tex.set(color, TextureOptions::LINEAR);
-                    } else {
-                        self.preview_tex = Some(ctx.load_texture("preview", color, TextureOptions::LINEAR));
-                    }
-                    self.preview_key = frame_key;
-                }
-
-                painter.rect_filled(canvas.expand(1.0), Rounding::same(4.0), Color32::from_rgb(1, 1, 1));
-                if let Some(tex) = &self.preview_tex {
-                    painter.image(
-                        tex.id(),
-                        canvas,
-                        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                painter.rect_stroke(canvas.expand(1.0), Rounding::same(4.0), Stroke::new(1.0, Color32::from_rgb(38, 38, 39)));
-
-                if self.project.assets.is_empty() {
-                    painter.text(
-                        canvas.center() + Vec2::new(0.0, -8.0),
-                        Align2::CENTER_CENTER,
-                        "Drop video or audio to start",
-                        FontId::new(18.0, egui::FontFamily::Proportional),
-                        TEXT_2,
-                    );
-                    painter.text(
-                        canvas.center() + Vec2::new(0.0, 18.0),
-                        Align2::CENTER_CENTER,
-                        "Everything stays on this computer",
-                        FontId::new(12.0, egui::FontFamily::Proportional),
-                        TEXT_3,
-                    );
-                }
-
-                // Playback controls, centered under the canvas.
-                let cy = area.bottom() - 22.0;
-                let time_rect = Rect::from_center_size(Pos2::new(area.center().x - 96.0, cy), Vec2::new(128.0, 30.0));
-                painter.text(
-                    time_rect.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{} / {}", theme::format_time(self.playhead), theme::format_time(self.total_duration())),
-                    FontId::new(12.0, egui::FontFamily::Monospace),
-                    TEXT_2,
-                );
-                let play_rect = Rect::from_center_size(Pos2::new(area.center().x + 46.0, cy), Vec2::new(84.0, 32.0));
-                let play_resp = ui.interact(play_rect, ui.id().with("play_btn"), Sense::click());
-                let fill = if play_resp.is_pointer_button_down_on() {
-                    Color32::from_rgb(205, 205, 205)
-                } else if play_resp.hovered() {
-                    Color32::WHITE
-                } else {
-                    Color32::from_rgb(230, 230, 230)
-                };
-                let p = ui.painter_at(play_rect);
-                p.rect_filled(play_rect, Rounding::same(7.0), fill);
-                if self.playing {
-                    let c = play_rect.center();
-                    p.rect_filled(Rect::from_min_size(Pos2::new(c.x - 7.0, c.y - 7.0), Vec2::new(4.5, 14.0)), Rounding::same(1.0), BLACK);
-                    p.rect_filled(Rect::from_min_size(Pos2::new(c.x + 2.0, c.y - 7.0), Vec2::new(4.5, 14.0)), Rounding::same(1.0), BLACK);
-                } else {
-                    let c = play_rect.center();
-                    p.add(egui::Shape::convex_polygon(
-                        vec![Pos2::new(c.x - 5.0, c.y - 7.0), Pos2::new(c.x + 8.0, c.y), Pos2::new(c.x - 5.0, c.y + 7.0)],
-                        BLACK,
-                        Stroke::NONE,
+    pub(crate) fn ensure_thumbs(&mut self, ctx: &egui::Context) {
+        let assets: Vec<Asset> = self
+            .project
+            .assets
+            .iter()
+            .filter(|a| a.kind == TrackKind::Video && !self.thumbs.contains_key(&a.id))
+            .cloned()
+            .collect();
+        for asset in assets {
+            let Some(index) = self.preview.open_index(&asset) else { continue };
+            let n = index.frame_count();
+            let mut frames: Vec<TextureHandle> = Vec::new();
+            for k in 0..3usize {
+                let idx = (n.saturating_sub(1) * (k * 2 + 1)) / 6;
+                if let Some(img) = index.decode(idx) {
+                    let small = image::imageops::resize(&img, 96, 54, image::imageops::FilterType::Triangle);
+                    let color = ColorImage::from_rgba_unmultiplied([96, 54], small.as_raw());
+                    frames.push(ctx.load_texture(
+                        format!("thumb-{}-{}", asset.id, k),
+                        color,
+                        TextureOptions::LINEAR,
                     ));
                 }
-                if play_resp.clicked() {
-                    self.toggle_play(ctx);
-                }
-
-                let back_rect = Rect::from_center_size(Pos2::new(area.center().x + 112.0, cy), Vec2::new(28.0, 30.0));
-                let back = ui.interact(back_rect, ui.id().with("frame_back"), Sense::click());
-                ui.painter().text(back_rect.center(), Align2::CENTER_CENTER, "<", FontId::new(15.0, egui::FontFamily::Proportional), if back.hovered() { TEXT } else { TEXT_3 });
-                if back.clicked() {
-                    self.nudge_playhead(-1.0 / 30.0);
-                }
-                let fwd_rect = Rect::from_center_size(Pos2::new(area.center().x + 146.0, cy), Vec2::new(28.0, 30.0));
-                let fwd = ui.interact(fwd_rect, ui.id().with("frame_fwd"), Sense::click());
-                ui.painter().text(fwd_rect.center(), Align2::CENTER_CENTER, ">", FontId::new(15.0, egui::FontFamily::Proportional), if fwd.hovered() { TEXT } else { TEXT_3 });
-                if fwd.clicked() {
-                    self.nudge_playhead(1.0 / 30.0);
-                }
-
-                // Status line at the lower left of the preview panel.
-                let status = if self.status.chars().count() > 86 { format!("{}...", self.status.chars().take(83).collect::<String>()) } else { self.status.clone() };
-                painter.text(
-                    Pos2::new(area.left() + 16.0, area.bottom() - 16.0),
-                    Align2::LEFT_CENTER,
-                    status,
-                    FontId::new(11.0, egui::FontFamily::Proportional),
-                    TEXT_3,
-                );
-            });
-    }
-
-    // ------------------------------------------------------------------
-    // UI: timeline
-    // ------------------------------------------------------------------
-
-    fn timeline_panel(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("timeline_panel")
-            .exact_height(344.0)
-            .frame(
-                Frame::none()
-                    .fill(PANEL)
-                    .inner_margin(Margin::symmetric(12.0, 8.0)),
-            )
-            .show(ctx, |ui| {
-                // Toolbar
-                ui.horizontal(|ui| {
-                    if theme::ghost_button(ui, "Split", false).clicked() {
-                        self.split_selected();
-                    }
-                    if theme::ghost_button(ui, "Delete", false).clicked() {
-                        self.delete_selected();
-                    }
-                    ui.add_space(4.0);
-                    if theme::ghost_button(ui, "+ Video track", false).clicked() {
-                        self.pause();
-                        self.push_undo();
-                        self.project.add_track(TrackKind::Video);
-                    }
-                    if theme::ghost_button(ui, "+ Audio track", false).clicked() {
-                        self.pause();
-                        self.push_undo();
-                        self.project.add_track(TrackKind::Audio);
-                    }
-                    ui.add_space(4.0);
-                    if theme::ghost_button(ui, if self.snap { "Snap: On" } else { "Snap: Off" }, self.snap).clicked() {
-                        self.snap = !self.snap;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::ghost_button(ui, "Fit", false).clicked() {
-                            self.fit_timeline();
-                        }
-                        ui.add_space(2.0);
-                        if theme::ghost_button(ui, "+", false).clicked() {
-                            self.zoom = (self.zoom * 1.25).clamp(2.0, 120.0);
-                        }
-                        ui.label(egui::RichText::new(format!("{:.0} px/s", self.zoom)).size(11.0).color(TEXT_3));
-                        if theme::ghost_button(ui, "-", false).clicked() {
-                            self.zoom = (self.zoom / 1.25).clamp(2.0, 120.0);
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-                self.draw_timeline(ui);
-            });
-    }
-
-    fn draw_timeline(&mut self, ui: &mut egui::Ui) {
-        let avail = ui.available_size();
-        let height = avail.y.max(120.0);
-        let (area, _response) = ui.allocate_exact_size(Vec2::new(avail.x, height), Sense::click_and_drag());
-        let painter = ui.painter().clone();
-        theme::gradient_rect(&painter, area, Color32::from_rgb(19, 19, 20), Color32::from_rgb(11, 11, 12), Rounding::same(8.0));
-
-        let content_left = area.left() + HEADER_W;
-        let content_right = area.right() - 2.0;
-        let content = Rect::from_min_max(Pos2::new(content_left, area.top()), Pos2::new(content_right, area.bottom()));
-        let content_w = content.width().max(10.0);
-        self.last_timeline_width = content_w;
-
-        let display = self.display_tracks();
-        let tracks_view_h = (height - RULER_H - 10.0).max(40.0);
-        let total_tracks_h = display.len() as f32 * (TRACK_H + TRACK_GAP) - TRACK_GAP;
-        let max_scroll_y = (total_tracks_h - tracks_view_h + 12.0).max(0.0);
-        let total = self.total_duration();
-        let content_span = (total as f32 + 10.0) * self.zoom;
-        let max_scroll_x = (content_span - content_w).max(0.0);
-
-        // Mouse wheel: shift + wheel scrolls time, plain wheel scrolls tracks.
-        if area.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
-            let (delta, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
-            if shift || delta.x.abs() > delta.y.abs() {
-                self.scroll_x = (self.scroll_x - delta.x - if shift { delta.y } else { 0.0 }).clamp(0.0, max_scroll_x);
-            } else if max_scroll_y > 0.0 {
-                self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll_y);
+            }
+            if !frames.is_empty() {
+                self.thumbs.insert(asset.id, frames);
             }
         }
+    }
 
-        // Follow the playhead while playing or after a seek.
-        let play_x = content_left + self.playhead as f32 * self.zoom - self.scroll_x;
-        if (self.playing && (play_x > content_right - 24.0 || play_x < content_left + 24.0))
-            || (play_x < content_left || play_x > content_right) && self.playing
+    // ------------------------------------------------------------------
+    // Root UI
+    // ------------------------------------------------------------------
+
+    pub fn ui_root(&mut self, ctx: &egui::Context) {
+        self.poll_imports();
+        self.poll_export();
+        self.update_playback(ctx);
+        self.sample_memory();
+        self.run_mem_test_step(ctx);
+        self.handle_dropped(ctx);
+        self.handle_shortcuts(ctx);
+        self.validate_selection();
+        self.ensure_logo(ctx);
+
+        match self.screen {
+            Screen::Home => self.home_ui(ctx),
+            Screen::NewVideo => self.new_video_ui(ctx),
+            Screen::Editor => {
+                self.ensure_thumbs(ctx);
+                self.editor_ui(ctx);
+            }
+        }
+        self.drop_overlay(ctx);
+
+        if self.playing
+            || self.export_rx.is_some()
+            || self.mem_test.is_some()
+            || self.pending_imports > 0
         {
-            self.scroll_x = (self.playhead as f32 * self.zoom - content_w * 0.3).clamp(0.0, max_scroll_x);
+            ctx.request_repaint_after(Duration::from_millis(40));
         }
-
-        let tracks_top = area.top() + RULER_H + 4.0 - self.scroll_y;
-        let content_painter = painter.with_clip_rect(content);
-        let lane_painter = ui.painter_at(content);
-
-        // Left header background and ruler background.
-        painter.rect_filled(Rect::from_min_max(area.left_top(), Pos2::new(content_left, area.bottom())), Rounding::same(8.0), PANEL_2);
-        lane_painter.rect_filled(Rect::from_min_max(Pos2::new(content_left, area.top()), Pos2::new(content_right, area.top() + RULER_H)), Rounding::ZERO, PANEL_2);
-        lane_painter.line_segment([Pos2::new(content_left, area.top() + RULER_H), Pos2::new(content_right, area.top() + RULER_H)], Stroke::new(1.0, BORDER_SOFT));
-
-        // Ruler ticks.
-        let step = if self.zoom >= 48.0 {
-            1.0
-        } else if self.zoom >= 22.0 {
-            2.0
-        } else if self.zoom >= 9.0 {
-            5.0
-        } else if self.zoom >= 4.0 {
-            10.0
-        } else {
-            30.0
-        };
-        let t0 = (self.scroll_x / self.zoom).max(0.0);
-        let t1 = ((self.scroll_x + content_w) / self.zoom).max(t0 + 1.0);
-        let first = (t0 / step).floor() * step;
-        let mut t = first;
-        while t <= t1 + step {
-            let x = content_left + t as f32 * self.zoom - self.scroll_x;
-            if x >= content_left - 1.0 && x <= content_right + 1.0 {
-                lane_painter.line_segment([Pos2::new(x, area.top() + RULER_H - 7.0), Pos2::new(x, area.top() + RULER_H)], Stroke::new(1.0, Color32::from_rgb(82, 82, 84)));
-                lane_painter.text(Pos2::new(x + 4.0, area.top() + 8.0), Align2::LEFT_TOP, theme::format_short(t as f64), FontId::new(10.0, egui::FontFamily::Proportional), TEXT_3);
-            }
-            t += step;
-        }
-
-        let mut hits: Vec<ClipHit> = Vec::new();
-        let min_clip_width = 2.0f32;
-
-        for (di, &ti) in display.iter().enumerate() {
-            let y = tracks_top + di as f32 * (TRACK_H + TRACK_GAP);
-            if y + TRACK_H < area.top() + RULER_H || y > area.bottom() + 4.0 {
-                continue;
-            }
-            let kind = self.project.tracks[ti].kind;
-            let name = self.project.tracks[ti].name.clone();
-
-            // Track header.
-            let header = Rect::from_min_size(Pos2::new(area.left() + 2.0, y), Vec2::new(HEADER_W - 8.0, TRACK_H));
-            let hp = painter.with_clip_rect(Rect::from_min_max(Pos2::new(area.left(), area.top() + RULER_H), Pos2::new(content_left - 2.0, area.bottom())));
-            hp.rect_filled(header, Rounding::same(6.0), if y + TRACK_H < area.top() + RULER_H { PANEL } else { Color32::from_rgb(25, 25, 26) });
-            hp.rect_stroke(header, Rounding::same(6.0), Stroke::new(1.0, BORDER_SOFT));
-            hp.text(Pos2::new(header.left() + 11.0, header.center().y - 7.0), Align2::LEFT_CENTER, &name, FontId::new(12.5, egui::FontFamily::Proportional), TEXT);
-            hp.text(
-                Pos2::new(header.left() + 11.0, header.center().y + 9.0),
-                Align2::LEFT_CENTER,
-                if kind == TrackKind::Video { "VIDEO" } else { "AUDIO" },
-                FontId::new(9.0, egui::FontFamily::Proportional),
-                TEXT_3,
-            );
-
-            // Lane.
-            let lane = Rect::from_min_size(Pos2::new(content_left, y), Vec2::new(content_w, TRACK_H));
-            lane_painter.rect_filled(lane, Rounding::same(6.0), Color32::from_rgb(21, 21, 22));
-            lane_painter.rect_stroke(lane, Rounding::same(6.0), Stroke::new(1.0, BORDER_SOFT));
-
-            // Clips.
-            let clips = self.project.tracks[ti].clips.clone();
-            for clip in &clips {
-                let x0 = content_left + clip.start as f32 * self.zoom - self.scroll_x;
-                let w = (clip.duration as f32 * self.zoom).max(min_clip_width);
-                let x1 = x0 + w;
-                if x1 < content_left || x0 > content_right - 4.0 {
-                    continue;
-                }
-                let rect = Rect::from_min_max(Pos2::new(x0, y + 4.0), Pos2::new(x1, y + TRACK_H - 4.0));
-                let selected = self.selected_clip == Some(clip.id);
-                let top = if selected { Color32::from_rgb(85, 85, 87) } else { Color32::from_rgb(50, 50, 52) };
-                let bottom = if selected { Color32::from_rgb(50, 50, 52) } else { Color32::from_rgb(33, 33, 35) };
-                // Gradient fill.
-                let mut mesh = egui::epaint::Mesh::default();
-                mesh.colored_vertex(rect.left_top(), top);
-                mesh.colored_vertex(rect.right_top(), top);
-                mesh.colored_vertex(rect.right_bottom(), bottom);
-                mesh.colored_vertex(rect.left_bottom(), bottom);
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(0, 2, 3);
-                content_painter.add(egui::Shape::mesh(mesh));
-                let rounding = Rounding::same(4.0);
-                content_painter.rect_stroke(rect, rounding, Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { TEXT } else { Color32::from_rgb(78, 78, 80) }));
-
-                let clip_painter = content_painter.with_clip_rect(rect.intersect(content).shrink(1.0));
-                if kind == TrackKind::Audio {
-                    // A simple waveform mark, drawn from the clip id so it stays calm.
-                    let mid = rect.center().y + 7.0;
-                    let mut bx = rect.left() + 7.0;
-                    let mut k = 0u32;
-                    while bx < rect.right() - 6.0 {
-                        let h = 2.0 + (((clip.id as u32).wrapping_mul(31).wrapping_add(k.wrapping_mul(17))) % 9) as f32;
-                        clip_painter.line_segment([Pos2::new(bx, mid - h), Pos2::new(bx, mid + h)], Stroke::new(1.0, Color32::from_rgb(96, 96, 98)));
-                        bx += 4.0;
-                        k += 1;
-                    }
-                }
-                let asset_name = self.project.asset(clip.asset_id).map(|a| a.name.clone()).unwrap_or_else(|| "Clip".into());
-                if w > 58.0 {
-                    clip_painter.text(
-                        Pos2::new(rect.left() + 8.0, rect.top() + 9.0),
-                        Align2::LEFT_TOP,
-                        truncate_name(&asset_name, ((w - 16.0) / 6.7).max(3.0) as usize),
-                        FontId::new(11.5, egui::FontFamily::Proportional),
-                        TEXT,
-                    );
-                    clip_painter.text(
-                        Pos2::new(rect.left() + 8.0, rect.bottom() - 7.0),
-                        Align2::LEFT_BOTTOM,
-                        format!("{:.1}s", clip.duration),
-                        FontId::new(9.5, egui::FontFamily::Proportional),
-                        TEXT_3,
-                    );
-                }
-                hits.push(ClipHit { clip_id: clip.id, track: ti, rect });
-            }
-        }
-
-        // Empty state hint.
-        if self.project.tracks.iter().all(|t| t.clips.is_empty()) {
-            lane_painter.text(
-                Pos2::new(content_left + 18.0, tracks_top + TRACK_H * 1.5),
-                Align2::LEFT_CENTER,
-                "Your timeline",
-                FontId::new(16.0, egui::FontFamily::Proportional),
-                TEXT_2,
-            );
-            lane_painter.text(
-                Pos2::new(content_left + 18.0, tracks_top + TRACK_H * 1.5 + 22.0),
-                Align2::LEFT_CENTER,
-                "Imported files appear here. Drag clips to move them. Drag edges to trim.",
-                FontId::new(11.5, egui::FontFamily::Proportional),
-                TEXT_3,
-            );
-        }
-
-        // Playhead.
-        let px = content_left + self.playhead as f32 * self.zoom - self.scroll_x;
-        if px >= content_left - 0.5 && px <= content_right + 0.5 {
-            content_painter.line_segment(
-                [Pos2::new(px, area.top() + 4.0), Pos2::new(px, area.bottom() - 2.0)],
-                Stroke::new(1.5, TEXT),
-            );
-            content_painter.circle_filled(Pos2::new(px, area.top() + RULER_H - 5.0), 3.5, TEXT);
-        }
-
-        // --- Input handling ---
-        let pointer = ui.input(|i| i.pointer.interact_pos());
-        let pressed = ui.input(|i| i.pointer.primary_pressed());
-        let down = ui.input(|i| i.pointer.primary_down());
-
-        if pressed {
-            if let Some(pos) = pointer {
-                if area.contains(pos) {
-                    if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
-                        self.pause();
-                        self.selected_clip = Some(hit.clip_id);
-                        self.selected_track = Some(hit.track);
-                        if let Some(clip) = self.project.clip(hit.clip_id).cloned() {
-                            let local_x = pos.x - hit.rect.left();
-                            let mode = if local_x <= EDGE && hit.rect.width() > EDGE * 2.5 {
-                                DragMode::TrimLeft
-                            } else if hit.rect.right() - pos.x <= EDGE && hit.rect.width() > EDGE * 2.5 {
-                                DragMode::TrimRight
-                            } else {
-                                DragMode::Move
-                            };
-                            self.push_undo();
-                            self.drag = Some(DragState {
-                                clip_id: hit.clip_id,
-                                mode,
-                                press_x: pos.x,
-                                press_y: pos.y,
-                                origin_start: clip.start,
-                                origin_in: clip.in_point,
-                                origin_dur: clip.duration,
-                                origin_track: hit.track,
-                            });
-                        }
-                    } else if pos.x >= content_left && pos.y <= area.top() + RULER_H + 2.0 {
-                        self.pause();
-                        let t = ((pos.x - content_left + self.scroll_x) / self.zoom) as f64;
-                        self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
-                        self.drag = None;
-                    } else if pos.x >= content_left && pos.y > area.top() + RULER_H {
-                        self.selected_clip = None;
-                        self.selected_track = None;
-                    }
-                }
-            }
-        }
-
-        if let Some(drag) = self.drag.clone() {
-            if !ui.input(|i| i.pointer.primary_down()) {
-                self.drag = None;
-            } else if let Some(pos) = pointer {
-                self.apply_drag(&drag, pos, &display, tracks_top, content_left);
-                ctx_cursor(ui, drag.mode);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // UI: Performance and Export windows
-    // ------------------------------------------------------------------
-
-    fn performance_window(&mut self, ctx: &egui::Context) {
-        if !self.show_perf {
-            return;
-        }
-        let mut open = self.show_perf;
-        egui::Window::new("Performance")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(312.0)
-            .anchor(Align2::RIGHT_TOP, [-266.0, 62.0])
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new("LOCAL ONLY. NO TELEMETRY.").size(10.0).color(TEXT_3));
-                ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(format!("{:.1} MB", self.mem_now as f64 / 1048576.0))
-                        .size(34.0)
-                        .color(TEXT),
-                );
-                ui.label(egui::RichText::new("Current memory for this app").size(11.5).color(TEXT_2));
-                ui.add_space(8.0);
-
-                // 100 MB bar.
-                let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
-                ui.painter().rect_filled(bar, Rounding::same(4.0), RAISED);
-                let frac = ((self.mem_now as f64 / 1048576.0) / MEM_TARGET_MB).clamp(0.0, 1.0) as f32;
-                if frac > 0.0 {
-                    let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * frac).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(4.0), TEXT);
-                }
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Peak {:.1} MB", self.mem_peak as f64 / 1048576.0)).size(11.5).color(TEXT_2));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let under = (self.mem_now as f64 / 1048576.0) < MEM_TARGET_MB;
-                        ui.label(egui::RichText::new(if under { "Under 100 MB" } else { "Over 100 MB" }).size(11.5).color(if under { TEXT_2 } else { TEXT }));
-                    });
-                });
-                ui.add_space(8.0);
-                theme::divider(ui);
-                ui.add_space(6.0);
-                theme::section_label(ui, "Memory stress test");
-                ui.label(
-                    egui::RichText::new("Runs 90 composited frames of three 720p layers. It does not touch your project.")
-                        .size(11.5)
-                        .color(TEXT_3),
-                );
-                ui.add_space(4.0);
-                if let Some(test) = &self.mem_test {
-                    let done = test.total - test.remaining;
-                    let frac = done as f32 / test.total as f32;
-                    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(3.0), RAISED);
-                    let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * frac).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(3.0), TEXT);
-                    ui.label(egui::RichText::new(format!("Running... {} / {}", done, test.total)).size(11.5).color(TEXT_2));
-                } else if theme::primary_button(ui, "Run memory test").clicked() {
-                    self.start_mem_test();
-                }
-                if let Some(report) = &self.mem_report {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(report).size(11.5).color(TEXT_2));
-                }
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new("The 100 MB goal is for editing and preview. Export and this stress test can go above it.")
-                        .size(10.5)
-                        .color(TEXT_3),
-                );
-            });
-        self.show_perf = open;
-    }
-
-    fn export_window(&mut self, ctx: &egui::Context) {
-        if !self.show_export {
-            return;
-        }
-        let mut open = self.show_export;
-        egui::Window::new("Export")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(390.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                if let Some(exp) = &self.exporting {
-                    ui.label(egui::RichText::new("Exporting MP4").size(15.0).strong().color(TEXT));
-                    ui.add_space(6.0);
-                    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
-                    ui.painter().rect_filled(bar, Rounding::same(4.0), RAISED);
-                    let fill = Rect::from_min_size(bar.left_top(), Vec2::new((bar.width() * exp.progress).max(2.0), bar.height()));
-                    ui.painter().rect_filled(fill, Rounding::same(4.0), TEXT);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("{:.0}%", exp.progress * 100.0)).size(12.0).color(TEXT));
-                        ui.label(egui::RichText::new(truncate_name(&exp.path.to_string_lossy(), 38)).size(11.0).color(TEXT_3));
-                    });
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new("DogCut is writing the MP4. You can keep this window open.").size(11.5).color(TEXT_3));
-                } else if let Some(result) = &self.export_result {
-                    match result {
-                        Ok(path) => {
-                            ui.label(egui::RichText::new("Export finished").size(16.0).strong().color(TEXT));
-                            ui.add_space(4.0);
-                            ui.label(egui::RichText::new("No watermark. No account. The file is ready.").size(12.0).color(TEXT_2));
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(path.to_string_lossy()).size(11.5).color(TEXT_3));
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
-                                if theme::primary_button(ui, "Export another").clicked() {
-                                    self.export_result = None;
-                                }
-                                if theme::ghost_button(ui, "Close", false).clicked() {
-                                    self.export_result = None;
-                                    self.show_export = false;
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            ui.label(egui::RichText::new("Export failed").size(16.0).strong().color(TEXT));
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(e).size(12.0).color(TEXT_2));
-                            ui.add_space(10.0);
-                            if theme::ghost_button(ui, "Back", false).clicked() {
-                                self.export_result = None;
-                            }
-                        }
-                    }
-                } else {
-                    ui.label(egui::RichText::new("Export MP4").size(16.0).strong().color(TEXT));
-                    ui.label(egui::RichText::new("H.264 video and AAC audio. Free at every size.").size(12.0).color(TEXT_2));
-                    ui.add_space(8.0);
-                    theme::section_label(ui, "Resolution");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.export_size, 0, "720p  (1280 x 720)");
-                        ui.selectable_value(&mut self.export_size, 1, "1080p  (1920 x 1080)");
-                    });
-                    ui.add_space(4.0);
-                    theme::section_label(ui, "Frame rate");
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.export_fps, 30, "30 fps");
-                        ui.selectable_value(&mut self.export_fps, 60, "60 fps");
-                    });
-                    ui.add_space(8.0);
-                    theme::divider(ui);
-                    ui.add_space(6.0);
-                    let total = self.total_duration();
-                    ui.label(egui::RichText::new(format!("Length: {}", theme::format_time(total))).size(12.0).color(TEXT_2));
-                    ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(11.0).color(TEXT_3));
-                    ui.add_space(10.0);
-                    let can_export = total > 0.05 && self.exporting.is_none();
-                    ui.add_enabled_ui(can_export, |ui| {
-                        if theme::primary_button(ui, "Choose file and export").clicked() {
-                            let opts = if self.export_size == 0 {
-                                ExportOptions { width: 1280, height: 720, fps: self.export_fps, crf: 20 }
-                            } else {
-                                ExportOptions { width: 1920, height: 1080, fps: self.export_fps, crf: 20 }
-                            };
-                            let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
-                            let default_name = format!("{base}_{}p.mp4", if self.export_size == 0 { "720" } else { "1080" });
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("MP4 video", &["mp4"])
-                                .set_file_name(&default_name)
-                                .save_file()
-                            {
-                                let mut path = path;
-                                if path.extension().is_none() {
-                                    path.set_extension("mp4");
-                                }
-                                self.start_export(opts, path);
-                            }
-                        }
-                    });
-                    if !can_export {
-                        ui.label(egui::RichText::new("Add a clip to the timeline first.").size(11.5).color(TEXT_3));
-                    }
-                }
-            });
-        self.show_export = open;
-    }
-
-    fn drop_overlay(&mut self, ctx: &egui::Context) {
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if !hovering {
-            return;
-        }
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop_overlay")));
-        let screen = ctx.screen_rect();
-        painter.rect_filled(screen, Rounding::ZERO, Color32::from_black_alpha(170));
-        let card = Rect::from_center_size(screen.center(), Vec2::new(420.0, 130.0));
-        painter.rect_filled(card, Rounding::same(12.0), Color32::from_rgb(22, 22, 23));
-        painter.rect_stroke(card, Rounding::same(12.0), Stroke::new(1.5, Color32::from_rgb(150, 150, 150)));
-        painter.text(card.center() + Vec2::new(0.0, -12.0), Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), TEXT);
-        painter.text(card.center() + Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, "Video or audio files", FontId::new(12.5, egui::FontFamily::Proportional), TEXT_2);
     }
 }
 
-fn ctx_cursor(ui: &egui::Ui, mode: DragMode) {
-    match mode {
-        DragMode::Move => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
-        DragMode::TrimLeft | DragMode::TrimRight => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
+impl eframe::App for DogCutApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ui_root(ctx);
     }
 }
 
-fn truncate_name(name: &str, max_chars: usize) -> String {
+// ----------------------------------------------------------------------
+// Shared helpers
+// ----------------------------------------------------------------------
+
+pub(crate) fn truncate_name(name: &str, max_chars: usize) -> String {
     let count = name.chars().count();
     if count <= max_chars {
         name.to_string()
@@ -1872,31 +1289,255 @@ fn truncate_name(name: &str, max_chars: usize) -> String {
     }
 }
 
-impl eframe::App for DogCutApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_imports();
-        self.poll_export();
-        self.update_playback(ctx);
-        self.sample_memory();
-        self.run_mem_test_step(ctx);
-        self.handle_dropped(ctx);
-        self.handle_shortcuts(ctx);
-        self.validate_selection();
-
-        self.top_bar(ctx);
-        self.timeline_panel(ctx);
-        self.media_panel(ctx);
-        self.inspector(ctx);
-        self.preview_panel(ctx);
-        self.performance_window(ctx);
-        self.export_window(ctx);
-        self.drop_overlay(ctx);
-
-        if self.playing || self.export_rx.is_some() || self.mem_test.is_some() || self.pending_imports > 0 {
-            ctx.request_repaint_after(Duration::from_millis(60));
+pub(crate) fn sanitize_name(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        if ch.is_alphanumeric() || ch == ' ' || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else if ch == '.' || ch == '/' || ch == '\\' || ch == ':' {
+            out.push('_');
         }
+    }
+    let out = out.trim().to_string();
+    if out.is_empty() {
+        "project".into()
+    } else {
+        out.chars().take(60).collect()
     }
 }
 
-// Small helper module path for the memory test's image types.
-use image;
+pub(crate) fn is_video_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "3gp")
+    )
+}
+
+pub(crate) fn is_audio_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "wma")
+    )
+}
+
+/// Look in the user's Videos, Desktop and Downloads folders for videos.
+fn scan_user_videos(projects_dir: &Path) -> Vec<VideoFile> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(base) = std::env::var_os(var) {
+            let base = PathBuf::from(base);
+            for sub in ["Videos", "Desktop", "Downloads"] {
+                let dir = base.join(sub);
+                if dir.is_dir() {
+                    roots.push(dir);
+                }
+            }
+        }
+    }
+    if cfg!(windows) {
+        if let Some(public) = std::env::var_os("PUBLIC") {
+            let dir = PathBuf::from(public).join("Videos");
+            if dir.is_dir() {
+                roots.push(dir);
+            }
+        }
+    }
+    // Also include media used by projects in the library.
+    if let Ok(rd) = std::fs::read_dir(projects_dir) {
+        for entry in rd.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("dogcut") {
+                if let Ok(p) = Project::load(&entry.path()) {
+                    for a in p.assets {
+                        if is_video_path(&a.path) {
+                            if let Some(dir) = a.path.parent() {
+                                let dir = dir.to_path_buf();
+                                if !roots.contains(&dir) {
+                                    roots.push(dir);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut files: Vec<(u64, VideoFile)> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for root in roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !is_video_path(&path) {
+                continue;
+            }
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "video".into());
+            files.push((modified, VideoFile { path, name, size }));
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.into_iter().take(80).map(|(_, f)| f).collect()
+}
+
+pub(crate) fn format_modified(t: SystemTime) -> String {
+    let Ok(d) = t.duration_since(UNIX_EPOCH) else { return "just now".into() };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return "just now".into() };
+    let secs = now.as_secs().saturating_sub(d.as_secs());
+    if secs < 60 {
+        "just now".into()
+    } else if secs < 3600 {
+        format!("{} min ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86400)
+    }
+}
+
+pub(crate) fn draw_drop_overlay(ctx: &egui::Context) {
+    let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    if !hovering {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop_overlay")));
+    let screen = ctx.screen_rect();
+    painter.rect_filled(screen, egui::Rounding::ZERO, Color32::from_black_alpha(170));
+    let card = Rect::from_center_size(screen.center(), egui::vec2(420.0, 130.0));
+    painter.rect_filled(card, egui::Rounding::same(10.0), Color32::from_rgb(22, 22, 23));
+    painter.rect_stroke(card, egui::Rounding::same(10.0), egui::Stroke::new(1.5, Color32::from_rgb(150, 150, 150)));
+    painter.text(card.center() + egui::vec2(0.0, -12.0), egui::Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), TEXT);
+    painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Video or audio files", FontId::new(12.5, egui::FontFamily::Proportional), TEXT_2);
+}
+
+/// Headless timing of the main clicks. It runs the real UI code and one
+/// repaint frame per action on the CI machine (no GPU needed).
+pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    let tools = MediaTools::discover();
+    let cache = default_cache_dir();
+    let work = std::env::var_os("DOGCUT_SELFTEST_WORK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("dogcut-selftest"));
+    let Ok((vid, aud)) = dogcut_core::selftest::ensure_sample(&tools, &cache, &work) else {
+        return out;
+    };
+    let projects_dir = work.join("bench-projects");
+    let _ = std::fs::remove_dir_all(&projects_dir);
+    let _ = std::fs::create_dir_all(&projects_dir);
+    let mut app = DogCutApp::build(ctx, tools.clone(), cache.clone(), projects_dir.clone());
+    app.refresh_projects();
+    run_frame(ctx, &mut app);
+
+    // A saved project with one clip and audio, as if made earlier.
+    let mut p = Project::new();
+    p.name = "Bench".into();
+    p.width = vid.width & !1;
+    p.height = vid.height & !1;
+    p.fps = vid.fps.round().max(1.0) as u32;
+    let v_id = p.add_asset(vid.clone());
+    let a_id = p.add_asset(aud.clone());
+    let _ = p.add_clip(0, v_id, 0.0, 0.0, 2.5, 1.0);
+    let _ = p.add_clip(2, a_id, 0.0, 0.0, 2.5, 1.0);
+    let project_file = projects_dir.join("Bench.dogcut");
+    let _ = p.save(&project_file);
+
+    let t = Instant::now();
+    app.open_project(project_file);
+    run_frame(ctx, &mut app);
+    out.push(("open project".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    let t = Instant::now();
+    app.start_blank_project("New video");
+    run_frame(ctx, &mut app);
+    out.push(("new project".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    let t = Instant::now();
+    if let Ok(asset) = prepare_asset(&tools, &cache, &vid.path) {
+        app.add_ready_asset(asset);
+    }
+    run_frame(ctx, &mut app);
+    out.push(("import (cached)".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    app.playhead = 0.5;
+    let t = Instant::now();
+    app.toggle_play(ctx);
+    run_frame(ctx, &mut app);
+    out.push(("play".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.pause();
+
+    app.playhead = 1.0;
+    if app.selected_clip.is_none() {
+        app.selected_clip = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();
+    }
+    let t = Instant::now();
+    app.split_selected();
+    run_frame(ctx, &mut app);
+    out.push(("split".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    let t = Instant::now();
+    app.set_tool_tab(ToolTab::Filters);
+    run_frame(ctx, &mut app);
+    out.push(("tab switch".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    // Visit every screen, tab and panel once to catch runtime problems.
+    app.add_text_overlay(OverlayKind::Text);
+    app.add_sticker_overlay(StickerShape::Star);
+    app.add_text_overlay(OverlayKind::Caption);
+    for tab in TOOL_TABS {
+        app.set_tool_tab(tab);
+        run_frame(ctx, &mut app);
+    }
+    if let Some(cid) = app.selected_clip {
+        app.selected_clip = Some(cid);
+        for tab in [
+            InspectorTab::Video,
+            InspectorTab::Audio,
+            InspectorTab::Speed,
+            InspectorTab::Animation,
+            InspectorTab::Adjust,
+        ] {
+            app.inspector_tab = tab;
+            run_frame(ctx, &mut app);
+        }
+    }
+    app.show_perf = true;
+    run_frame(ctx, &mut app);
+    app.show_perf = false;
+    app.show_export = true;
+    run_frame(ctx, &mut app);
+    app.show_export = false;
+    app.screen = Screen::NewVideo;
+    app.refresh_video_files();
+    if !app.video_files.is_empty() {
+        app.selected_video = Some(0);
+    }
+    run_frame(ctx, &mut app);
+    app.screen = Screen::Editor;
+    run_frame(ctx, &mut app);
+
+    let t = Instant::now();
+    app.back_to_home();
+    run_frame(ctx, &mut app);
+    out.push(("back to menu".into(), t.elapsed().as_secs_f64() * 1000.0));
+    out
+}
+
+pub(crate) fn run_frame(ctx: &egui::Context, app: &mut DogCutApp) {
+    let mut input = egui::RawInput::default();
+    input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1440.0, 900.0)));
+    let _ = ctx.run(input, |ctx| app.ui_root(ctx));
+}
+

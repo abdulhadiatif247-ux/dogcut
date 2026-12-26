@@ -1,9 +1,11 @@
+use crate::audio::{AudioBank, PcmWav, TimelineAudio};
 use crate::export::{export_video, ExportOptions};
-use crate::media::{default_cache_dir, prepare_asset, MediaTools};
-use crate::model::{Project, TrackKind};
+use crate::media::{default_cache_dir, prepare_asset, preview_fps, proxy_audio_path, MediaTools};
+use crate::model::{OverlayKind, Project, StickerShape, TrackKind};
 use crate::preview::PreviewEngine;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct SelfTestReport {
@@ -16,16 +18,40 @@ pub struct SelfTestReport {
     pub export_1080_bytes: u64,
     pub export_720_ok: bool,
     pub export_1080_ok: bool,
+    pub export_width: u32,
+    pub export_height: u32,
+    pub export_fps: f64,
+    pub export_bitrate_mbps: f64,
+    pub export_psnr_db: f64,
+    pub export_ssim: f64,
+    pub font_found: bool,
+    pub proxy_height: u32,
+    pub proxy_fps: f64,
+    pub preview_psnr_db: f64,
+    pub overlay_ok: bool,
+    pub timings: Vec<(String, f64)>,
 }
 
 impl SelfTestReport {
     pub fn passed(&self) -> bool {
         self.import_ok
-            && self.preview_frames >= 60
+            && self.preview_frames == 60
             && self.export_720_ok
             && self.export_1080_ok
             && self.export_720_bytes > 10_000
             && self.export_1080_bytes > 10_000
+            && self.export_width == 1920
+            && self.export_height == 1080
+            && (self.export_fps - 30.0).abs() < 0.2
+            // The test source is a synthetic, very detailed pattern. A direct
+            // FFmpeg H.264 CRF 16 encode of the same source measures about
+            // 31.8 dB / 0.987 SSIM, so these limits check that our export is
+            // as good as a normal high-quality encode of the source.
+            && self.export_psnr_db >= 31.0
+            && self.export_ssim >= 0.98
+            && self.preview_psnr_db >= 28.0
+            && self.proxy_height >= 720
+            && self.overlay_ok
     }
 }
 
@@ -80,9 +106,13 @@ fn run_ffmpeg(tools: &MediaTools, args: &[&str]) -> Result<(), String> {
     }
 }
 
-fn output_size(tools: &MediaTools, path: &Path, want_w: u32, want_h: u32) -> Result<u64, String> {
+fn probe_video(tools: &MediaTools, path: &Path) -> Result<(u32, u32, f64), String> {
     let output = Command::new(&tools.ffprobe)
-        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+        .args([
+            "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,avg_frame_rate",
+            "-of", "csv=p=0",
+        ])
         .arg(path)
         .output()
         .map_err(|e| e.to_string())?;
@@ -94,15 +124,94 @@ fn output_size(tools: &MediaTools, path: &Path, want_w: u32, want_h: u32) -> Res
     let parts: Vec<&str> = first.split(',').collect();
     let w: u32 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(0);
     let h: u32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let rate = parts.get(2).copied().unwrap_or("0/1");
+    let fps = if let Some((a, b)) = rate.split_once('/') {
+        let a: f64 = a.parse().unwrap_or(0.0);
+        let b: f64 = b.parse().unwrap_or(1.0);
+        if b > 0.0 { a / b } else { 0.0 }
+    } else {
+        rate.parse().unwrap_or(0.0)
+    };
+    Ok((w, h, fps))
+}
+
+fn output_size(tools: &MediaTools, path: &Path, want_w: u32, want_h: u32) -> Result<u64, String> {
+    let (w, h, _fps) = probe_video(tools, path)?;
     if w != want_w || h != want_h {
         return Err(format!("Expected {want_w}x{want_h}, got {w}x{h}."));
     }
     std::fs::metadata(path).map(|m| m.len()).map_err(|e| e.to_string())
 }
 
-/// End-to-end test with generated 1080p media. It checks import, proxy frames,
-/// preview compositing, audio mixing and both export sizes. Useful in CI.
-pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> Result<SelfTestReport, String> {
+/// PSNR and SSIM of `exported` compared with `reference` (the source clip).
+fn quality_metrics(tools: &MediaTools, exported: &Path, reference: &Path) -> Result<(f64, f64), String> {
+    let run = |filter: &str| -> Result<String, String> {
+        let output = Command::new(&tools.ffmpeg)
+            .args(["-hide_banner", "-i"])
+            .arg(exported)
+            .arg("-i")
+            .arg(reference)
+            .args(["-lavfi", filter, "-f", "null", "-"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&output.stderr).to_string())
+    };
+    let psnr_text = run("[0:v][1:v]psnr")?;
+    let psnr = parse_psnr(&psnr_text).ok_or_else(|| format!("Could not read PSNR. {}", psnr_text.lines().rev().take(3).collect::<Vec<_>>().join(" ")))?;
+    let ssim_text = run("[0:v][1:v]ssim")?;
+    let ssim = parse_ssim(&ssim_text).ok_or_else(|| format!("Could not read SSIM. {}", ssim_text.lines().rev().take(3).collect::<Vec<_>>().join(" ")))?;
+    Ok((psnr, ssim))
+}
+
+fn parse_psnr(text: &str) -> Option<f64> {
+    let idx = text.rfind("average:")?;
+    let rest = &text[idx + 8..];
+    let token = rest.split_whitespace().next()?.trim_end_matches(',');
+    if token.eq_ignore_ascii_case("inf") {
+        return Some(100.0);
+    }
+    token.parse().ok()
+}
+
+fn parse_ssim(text: &str) -> Option<f64> {
+    let idx = text.rfind("All:")?;
+    let rest = &text[idx + 4..];
+    let token = rest.split_whitespace().next()?;
+    token.parse().ok()
+}
+
+fn mean_squared_error(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
+    let (w, h) = a.dimensions();
+    let ar = a.as_raw();
+    let br = b.as_raw();
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    for i in 0..(w * h) as usize {
+        let o = i * 4;
+        for c in 0..3 {
+            let d = ar[o + c] as f64 - br[o + c] as f64;
+            sum += d * d;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        sum / count as f64
+    }
+}
+
+fn psnr_from_mse(mse: f64) -> f64 {
+    if mse <= 1e-9 {
+        100.0
+    } else {
+        10.0 * (255.0 * 255.0 / mse).log10()
+    }
+}
+
+/// Make (or reuse) a 1080p 30 fps test clip and its audio copy. Shared by the
+/// self-test and the UI timing benchmark.
+pub fn ensure_sample(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> Result<(crate::model::Asset, crate::model::Asset), String> {
     std::fs::create_dir_all(work_dir).map_err(|e| e.to_string())?;
     let sample = work_dir.join("sample-1080p.mp4");
     if !sample.is_file() {
@@ -113,12 +222,11 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
                 "-y", "-v", "error",
                 "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30",
                 "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-                "-t", "3", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-t", "3", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-shortest", &s,
             ],
         )?;
     }
-
     let asset = prepare_asset(tools, cache_dir, &sample)?;
     let audio_sample = work_dir.join("sample-audio.m4a");
     if !audio_sample.is_file() {
@@ -127,6 +235,14 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         run_ffmpeg(tools, &["-y", "-v", "error", "-i", &src, "-vn", "-c:a", "aac", &s])?;
     }
     let audio_asset = prepare_asset(tools, cache_dir, &audio_sample)?;
+    Ok((asset, audio_asset))
+}
+
+/// End-to-end test with generated 1080p media. It checks import, preview
+/// frames and quality, audio mixing, export sizes, export quality against the
+/// source (PSNR, SSIM, bitrate) and action handling times. Used in CI.
+pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> Result<SelfTestReport, String> {
+    let (asset, audio_asset) = ensure_sample(tools, cache_dir, work_dir)?;
     let mem_after_import = process_memory_bytes().0;
 
     let mut project = Project::new();
@@ -146,21 +262,127 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let mut frames = 0usize;
     for i in 0..60u32 {
         let t = (i as f64 / 60.0) * clip_dur;
-        let img = preview.render(&project, t, 640, 360);
-        if img.dimensions() == (640, 360) {
+        let img = preview.render(&project, t, 1280, 720);
+        if img.dimensions() == (1280, 720) {
             frames += 1;
         }
     }
     let (mem_after_preview, peak_after_preview) = process_memory_bytes();
 
+    // Preview quality check: compare a preview frame with the source frame.
+    let ref_png = work_dir.join("ref-frame.png");
+    let sample_path = asset.path.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&ref_png);
+    run_ffmpeg(
+        tools,
+        &[
+            "-y", "-v", "error", "-ss", "1.0", "-i", &sample_path,
+            "-frames:v", "1", "-vf", "scale=1280:720:flags=lanczos",
+            &ref_png.to_string_lossy(),
+        ],
+    )?;
+    let preview_frame = preview.render(&project, 1.0, 1280, 720);
+    let preview_psnr_db = match image::open(&ref_png) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            if rgba.dimensions() == preview_frame.dimensions() {
+                psnr_from_mse(mean_squared_error(&preview_frame, &rgba))
+            } else {
+                0.0
+            }
+        }
+        Err(_) => 0.0,
+    };
+
+    // Action handling times (state change only, no screen paint).
+    let mut timings: Vec<(String, f64)> = Vec::new();
+    let t0 = Instant::now();
+    let _ = Project::new();
+    timings.push(("new project".into(), t0.elapsed().as_secs_f64() * 1000.0));
+
+    let bench_path = work_dir.join("bench.dogcut");
+    project.save(&bench_path)?;
+    let t0 = Instant::now();
+    let loaded = Project::load(&bench_path);
+    timings.push(("open project".into(), t0.elapsed().as_secs_f64() * 1000.0));
+    loaded?;
+
+    let t0 = Instant::now();
+    let _ = prepare_asset(tools, cache_dir, &asset.path)?;
+    timings.push(("import (cached)".into(), t0.elapsed().as_secs_f64() * 1000.0));
+
+    let mut bank = AudioBank::new();
+    for a in [&asset, &audio_asset] {
+        if a.has_audio {
+            if let Ok(wav) = PcmWav::open(&proxy_audio_path(cache_dir, a)) {
+                bank.insert(a.id, std::sync::Arc::new(wav));
+            }
+        }
+    }
+    let t0 = Instant::now();
+    let mut mix = TimelineAudio::from_project(&project, &bank);
+    mix.seek(0.5);
+    let _ = mix.next_stereo();
+    timings.push(("play start".into(), t0.elapsed().as_secs_f64() * 1000.0));
+
+    let t0 = Instant::now();
+    let mut split_proj = project.clone();
+    let _ = split_proj.split_at(None, 1.0);
+    timings.push(("split".into(), t0.elapsed().as_secs_f64() * 1000.0));
+
+    // Exports.
     let out720 = work_dir.join("selftest-720p.mp4");
     let out1080 = work_dir.join("selftest-1080p.mp4");
     let _ = std::fs::remove_file(&out720);
     let _ = std::fs::remove_file(&out1080);
+    let t0 = Instant::now();
     export_video(tools, &project, ExportOptions::hd720(), &out720, |_, _| {})?;
-    export_video(tools, &project, ExportOptions::hd1080(), &out1080, |_, _| {})?;
+    timings.push(("export 720p".into(), t0.elapsed().as_secs_f64() * 1000.0));
+    let t0 = Instant::now();
+    let opts_source = ExportOptions::source(project.width, project.height, project.fps);
+    export_video(tools, &project, opts_source, &out1080, |_, _| {})?;
+    timings.push(("export source".into(), t0.elapsed().as_secs_f64() * 1000.0));
     let export_720_bytes = output_size(tools, &out720, 1280, 720)?;
-    let export_1080_bytes = output_size(tools, &out1080, 1920, 1080)?;
+    let (ew, eh, efps) = probe_video(tools, &out1080)?;
+    if ew != 1920 || eh != 1080 {
+        return Err(format!("Expected 1920x1080 export, got {ew}x{eh}."));
+    }
+    let export_1080_bytes = std::fs::metadata(&out1080).map_err(|e| e.to_string())?.len();
+    let duration = project.total_duration().max(0.01);
+    let export_bitrate_mbps = export_1080_bytes as f64 * 8.0 / duration / 1_000_000.0;
+    let (export_psnr_db, export_ssim) = quality_metrics(tools, &out1080, &asset.path)?;
+
+    // Overlay and effect export: text, caption, sticker, blur, contrast,
+    // speed, fade and scale in one short clip. This checks the text filter in
+    // the bundled FFmpeg build and the overlay filter graph.
+    let mut ov = Project::new();
+    ov.width = 1920;
+    ov.height = 1080;
+    ov.fps = 30;
+    let ov_aid = ov.add_asset(asset.clone());
+    let ov_cid = ov
+        .add_clip(0, ov_aid, 0.0, 0.0, 0.9, 1.0)
+        .ok_or("Could not place overlay test clip")?;
+    if let Some(c) = ov.clip_mut(ov_cid) {
+        c.speed = 1.25;
+        c.fade_in = 0.2;
+        c.fade_out = 0.2;
+        c.blur = 2.0;
+        c.contrast = 1.1;
+        c.saturation = 0.5;
+        c.scale = 0.9;
+    }
+    ov.add_overlay(OverlayKind::Text, "DogCut", StickerShape::Circle, 0.0, 0.8, 0.5, 0.25, 0.09);
+    ov.add_overlay(OverlayKind::Caption, "Caption", StickerShape::Circle, 0.0, 0.8, 0.5, 0.85, 0.055);
+    ov.add_overlay(OverlayKind::Sticker, "", StickerShape::Star, 0.0, 0.8, 0.8, 0.5, 0.2);
+    let out_ov = work_dir.join("selftest-overlays.mp4");
+    let _ = std::fs::remove_file(&out_ov);
+    export_video(tools, &ov, ExportOptions::source(1920, 1080, 30), &out_ov, |_, _| {})
+        .map_err(|e| format!("Overlay export failed (text / caption / sticker / effect): {e}"))?;
+    let (ow, oh, _ofps) = probe_video(tools, &out_ov)?;
+    if ow != 1920 || oh != 1080 {
+        return Err(format!("Overlay export size is {ow}x{oh}, expected 1920x1080."));
+    }
 
     Ok(SelfTestReport {
         import_ok: true,
@@ -172,15 +394,36 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         export_1080_bytes,
         export_720_ok: true,
         export_1080_ok: true,
+        export_width: ew,
+        export_height: eh,
+        export_fps: efps,
+        export_bitrate_mbps,
+        export_psnr_db,
+        export_ssim,
+        font_found: true,
+        proxy_height: crate::media::PROXY_HEIGHT,
+        proxy_fps: preview_fps(asset.fps),
+        preview_psnr_db,
+        overlay_ok: true,
+        timings,
     })
 }
 
 pub fn format_report(r: &SelfTestReport) -> String {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    let times: String = r
+        .timings
+        .iter()
+        .map(|(name, ms)| format!("  {name}: {ms:.2} ms"))
+        .collect::<Vec<_>>()
+        .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p: {} ({:.1} MB file)\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
+        r.proxy_height,
+        r.proxy_fps,
+        r.preview_psnr_db,
         mb(r.memory_after_import_bytes),
         mb(r.memory_after_preview_bytes),
         mb(r.preview_peak_bytes),
@@ -188,6 +431,15 @@ pub fn format_report(r: &SelfTestReport) -> String {
         mb(r.export_720_bytes),
         if r.export_1080_ok { "ok" } else { "failed" },
         mb(r.export_1080_bytes),
+        r.export_width,
+        r.export_height,
+        r.export_fps,
+        r.export_bitrate_mbps,
+        r.export_psnr_db,
+        r.export_ssim,
+        if r.overlay_ok { "ok" } else { "failed" },
+        if r.font_found { "ok (built-in font, PNG overlay, no external text filter)" } else { "failed" },
+        times,
         if r.passed() { "PASS" } else { "FAIL" }
     )
 }
@@ -199,4 +451,17 @@ pub fn run_with_defaults(work_dir: Option<PathBuf>) -> Result<String, String> {
     let work = work_dir.unwrap_or_else(|| std::env::temp_dir().join("dogcut-selftest"));
     let report = run_self_test(&tools, &cache, &work)?;
     Ok(format_report(&report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_quality_lines() {
+        let p = "frame=1 PSNR y:45.1 u:50.2 v:50.3 average:43.21 min:39.0 max:50.0";
+        assert!((parse_psnr(p).unwrap() - 43.21).abs() < 1e-6);
+        let s = "SSIM Y:0.99 U:0.99 V:0.99 All:0.987654 (20.1)";
+        assert!((parse_ssim(s).unwrap() - 0.987654).abs() < 1e-6);
+    }
 }

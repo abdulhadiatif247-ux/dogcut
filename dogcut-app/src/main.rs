@@ -2,7 +2,13 @@
 
 mod app;
 mod audio;
+mod dialogs;
+mod editor;
+mod home;
+mod panels;
+mod preview_ui;
 mod theme;
+mod timeline;
 
 // The shipped app is for Windows. On other systems the file picker is a no-op
 // so the engine and UI can still be compiled and tested without a desktop portal.
@@ -32,30 +38,70 @@ mod rfd {
     }
 }
 
+/// Window and taskbar icon from the DogCut dog logo (assets/logo.png).
+fn load_icon() -> eframe::egui::IconData {
+    let bytes = include_bytes!("../../assets/logo.png");
+    if let Ok(img) = image::load_from_memory(bytes) {
+        let mut rgba = img.to_rgba8();
+        if rgba.width() != 256 || rgba.height() != 256 {
+            rgba = image::imageops::resize(&rgba, 256, 256, image::imageops::FilterType::Lanczos3);
+        }
+        return eframe::egui::IconData {
+            rgba: rgba.into_raw(),
+            width: 256,
+            height: 256,
+        };
+    }
+    eframe::egui::IconData::default()
+}
+
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--self-test") {
         let work = std::env::var_os("DOGCUT_SELFTEST_WORK")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("dogcut-selftest"));
-        let report = match dogcut_core::selftest::run_with_defaults(Some(work.clone())) {
+        let mut report = match dogcut_core::selftest::run_with_defaults(Some(work.clone())) {
             Ok(text) => text,
             Err(e) => format!("DogCut self-test\nRESULT: FAIL\n{e}"),
         };
+        let mut passed = report.contains("RESULT: PASS");
+        if passed {
+            let ctx = eframe::egui::Context::default();
+            theme::setup(&ctx);
+            let times = app::run_ui_bench(&ctx);
+            if !times.is_empty() {
+                let mut block = String::from("UI click response (state + one repaint frame, headless, ms):\n");
+                for (name, ms) in &times {
+                    block.push_str(&format!("  {name}: {ms:.2} ms\n"));
+                    if *ms >= 500.0 {
+                        passed = false;
+                    }
+                }
+                if let Some(pos) = report.find("RESULT:") {
+                    report.insert_str(pos, &block);
+                } else {
+                    report.push_str(&block);
+                }
+                if !passed {
+                    report = report.replace("RESULT: PASS", "RESULT: FAIL");
+                }
+            }
+        }
         let _ = std::fs::create_dir_all(&work);
         let _ = std::fs::write(work.join("report.txt"), &report);
         if std::env::var_os("DOGCUT_SELFTEST_CONSOLE").is_some() {
             println!("{report}");
         }
-        let passed = report.contains("RESULT: PASS");
         std::process::exit(if passed { 0 } else { 1 });
     }
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([1024.0, 700.0])
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([1100.0, 720.0])
             .with_title("DogCut")
-            .with_app_id("DogCut"),
+            .with_app_id("DogCut")
+            .with_icon(std::sync::Arc::new(load_icon())),
         ..Default::default()
     };
 

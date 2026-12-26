@@ -86,6 +86,7 @@ pub struct MixClip {
     pub in_point: f64,
     pub duration: f64,
     pub volume: f32,
+    pub speed: f32,
 }
 
 /// Streaming timeline mixer. It produces 48 kHz stereo samples on demand.
@@ -113,6 +114,7 @@ impl TimelineAudio {
                         in_point: clip.in_point,
                         duration: clip.duration,
                         volume: clip.volume.clamp(0.0, 2.0),
+                        speed: clip.speed.clamp(0.1, 8.0),
                     });
                 }
             }
@@ -145,7 +147,7 @@ impl TimelineAudio {
             if t < c.start || t >= c.start + c.duration {
                 continue;
             }
-            let local = c.in_point + (t - c.start);
+            let local = c.in_point + (t - c.start) * c.speed as f64;
             let src_frame = (local * c.wav.sample_rate as f64) as i64;
             left += c.wav.sample(src_frame, 0) * c.volume;
             right += c.wav.sample(src_frame, 1) * c.volume;
@@ -210,6 +212,7 @@ mod tests {
                 in_point: 0.0,
                 duration: 0.1,
                 volume: 0.5,
+                speed: 1.0,
             }],
             total_frames: 4800,
             sample_pos: 0,

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 1;
+pub const PROJECT_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +33,14 @@ pub struct Asset {
     pub cache_key: String,
 }
 
+fn one() -> f32 {
+    1.0
+}
+
+fn default_speed() -> f32 {
+    1.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -45,9 +53,99 @@ pub struct Clip {
     pub duration: f64,
     /// Linear gain. 1.0 is original volume, 2.0 is +6 dB.
     pub volume: f32,
+    /// Size of the clip inside the frame. 1.0 fills the frame.
+    #[serde(default = "one")]
+    pub scale: f32,
+    /// Horizontal offset as a share of the frame width (-0.5..0.5).
+    #[serde(default)]
+    pub pos_x: f32,
+    /// Vertical offset as a share of the frame height (-0.5..0.5).
+    #[serde(default)]
+    pub pos_y: f32,
+    /// Playback speed. 1.0 is normal speed.
+    #[serde(default = "default_speed")]
+    pub speed: f32,
+    /// Fade in from black, in seconds.
+    #[serde(default)]
+    pub fade_in: f32,
+    /// Fade out to black, in seconds.
+    #[serde(default)]
+    pub fade_out: f32,
+    /// Brightness change (-0.5..0.5).
+    #[serde(default)]
+    pub brightness: f32,
+    /// Contrast (1.0 is neutral).
+    #[serde(default = "one")]
+    pub contrast: f32,
+    /// Saturation (1.0 is neutral, 0.0 is black and white).
+    #[serde(default = "one")]
+    pub saturation: f32,
+    /// Blur strength. 0.0 is sharp.
+    #[serde(default)]
+    pub blur: f32,
 }
 
 impl Clip {
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+
+    /// Length of source media that this clip uses, in source seconds.
+    pub fn source_span(&self) -> f64 {
+        self.duration * self.speed.max(0.01) as f64
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayKind {
+    Text,
+    Sticker,
+    Caption,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StickerShape {
+    Square,
+    Circle,
+    Triangle,
+    Star,
+}
+
+impl Default for StickerShape {
+    fn default() -> Self {
+        StickerShape::Circle
+    }
+}
+
+/// A title, caption or sticker placed on top of the video.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Overlay {
+    pub id: u64,
+    pub kind: OverlayKind,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub shape: StickerShape,
+    pub start: f64,
+    pub duration: f64,
+    /// Center X as a share of the frame width (0..1).
+    pub x: f32,
+    /// Center Y as a share of the frame height (0..1).
+    pub y: f32,
+    /// Size as a share of the frame height (0..1).
+    pub size: f32,
+    /// Gray level 0..255.
+    #[serde(default = "default_gray")]
+    pub gray: u8,
+}
+
+fn default_gray() -> u8 {
+    240
+}
+
+impl Overlay {
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -70,6 +168,8 @@ pub struct Project {
     pub fps: u32,
     pub tracks: Vec<Track>,
     pub assets: Vec<Asset>,
+    #[serde(default)]
+    pub overlays: Vec<Overlay>,
     pub next_id: u64,
 }
 
@@ -89,6 +189,7 @@ impl Project {
             fps: 30,
             tracks: Vec::new(),
             assets: Vec::new(),
+            overlays: Vec::new(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -117,11 +218,18 @@ impl Project {
     }
 
     pub fn total_duration(&self) -> f64 {
-        self.tracks
+        let clips = self
+            .tracks
             .iter()
             .flat_map(|t| t.clips.iter())
             .map(Clip::end)
-            .fold(0.0, f64::max)
+            .fold(0.0, f64::max);
+        let overlays = self
+            .overlays
+            .iter()
+            .map(Overlay::end)
+            .fold(0.0, f64::max);
+        clips.max(overlays)
     }
 
     pub fn asset(&self, id: u64) -> Option<&Asset> {
@@ -178,6 +286,16 @@ impl Project {
             in_point,
             duration,
             volume: volume.clamp(0.0, 2.0),
+            scale: 1.0,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            speed: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            blur: 0.0,
         });
         Some(id)
     }
@@ -261,15 +379,15 @@ impl Project {
         {
             let left = &mut self.tracks[ti].clips[ci];
             left.duration = offset;
+            left.fade_out = left.fade_out.min((offset * 0.45) as f32);
         }
-        self.tracks[ti].clips.push(Clip {
-            id: new_id,
-            asset_id: clip.asset_id,
-            start: timeline_time,
-            in_point: clip.in_point + offset,
-            duration: right_duration,
-            volume: clip.volume,
-        });
+        let mut right = clip.clone();
+        right.id = new_id;
+        right.start = timeline_time;
+        right.in_point = clip.in_point + offset * clip.speed.max(0.01) as f64;
+        right.duration = right_duration;
+        right.fade_in = right.fade_in.min((right_duration * 0.45) as f32);
+        self.tracks[ti].clips.push(right);
         self.tracks[ti].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
         Some((clip_id, new_id))
     }
@@ -324,6 +442,54 @@ impl Project {
         })
     }
 
+    // ------------------------------------------------------------------
+    // Overlays: text, captions and stickers
+    // ------------------------------------------------------------------
+
+    pub fn add_overlay(
+        &mut self,
+        kind: OverlayKind,
+        text: impl Into<String>,
+        shape: StickerShape,
+        start: f64,
+        duration: f64,
+        x: f32,
+        y: f32,
+        size: f32,
+    ) -> u64 {
+        let id = self.new_id();
+        let gray = match kind {
+            OverlayKind::Caption => 248,
+            _ => 240,
+        };
+        self.overlays.push(Overlay {
+            id,
+            kind,
+            text: text.into(),
+            shape,
+            start: start.max(0.0),
+            duration: duration.max(0.2),
+            x,
+            y,
+            size,
+            gray,
+        });
+        id
+    }
+
+    pub fn overlay(&self, id: u64) -> Option<&Overlay> {
+        self.overlays.iter().find(|o| o.id == id)
+    }
+
+    pub fn overlay_mut(&mut self, id: u64) -> Option<&mut Overlay> {
+        self.overlays.iter_mut().find(|o| o.id == id)
+    }
+
+    pub fn remove_overlay(&mut self, id: u64) -> Option<Overlay> {
+        let idx = self.overlays.iter().position(|o| o.id == id)?;
+        Some(self.overlays.remove(idx))
+    }
+
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
         let data = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(path, data).map_err(|e| format!("Could not save project: {e}"))
@@ -339,6 +505,9 @@ impl Project {
         let mut next = p.next_id.max(1);
         for a in &p.assets {
             next = next.max(a.id + 1);
+        }
+        for o in &p.overlays {
+            next = next.max(o.id + 1);
         }
         for t in &p.tracks {
             next = next.max(t.id + 1);
@@ -388,6 +557,18 @@ mod tests {
     }
 
     #[test]
+    fn split_at_speed_keeps_source_time() {
+        let mut p = Project::new();
+        let aid = p.add_asset(asset(1, TrackKind::Video, 10.0));
+        let cid = p.add_clip(0, aid, 0.0, 0.0, 4.0, 1.0).unwrap();
+        p.clip_mut(cid).unwrap().speed = 2.0;
+        let (_, right) = p.split_clip(cid, 1.0).unwrap();
+        let r = p.clip(right).unwrap();
+        assert!((r.in_point - 2.0).abs() < 1e-9);
+        assert!((r.duration - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn overlap_is_rejected() {
         let mut p = Project::new();
         let aid = p.add_asset(asset(1, TrackKind::Video, 10.0));
@@ -413,11 +594,30 @@ mod tests {
         let mut p = Project::new();
         let aid = p.add_asset(asset(1, TrackKind::Audio, 9.0));
         p.append_asset(aid).unwrap();
+        p.add_overlay(OverlayKind::Text, "Hello", StickerShape::Circle, 0.0, 2.0, 0.5, 0.2, 0.08);
         let path = std::env::temp_dir().join(format!("dogcut-test-{}.dogcut", std::process::id()));
         p.save(&path).unwrap();
         let q = Project::load(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(q.tracks.len(), p.tracks.len());
         assert!((q.total_duration() - 9.0).abs() < 1e-9);
+        assert_eq!(q.overlays.len(), 1);
+        assert_eq!(q.overlays[0].text, "Hello");
+    }
+
+    #[test]
+    fn old_project_files_still_load_with_new_clip_fields() {
+        let old = r#"{
+          "version": 1, "name": "Old", "width": 1920, "height": 1080, "fps": 30,
+          "tracks": [{"id":2,"kind":"video","name":"V1","clips":[{"id":1,"asset_id":5,"start":0.0,"in_point":0.0,"duration":2.0,"volume":1.0}]}],
+          "assets": [{"id":5,"name":"a.mp4","path":"a.mp4","kind":"video","duration":2.0,"width":1920,"height":1080,"fps":30.0,"has_audio":true,"cache_key":"k"}],
+          "next_id": 6
+        }"#;
+        let p: Project = serde_json::from_str(old).unwrap();
+        let c = &p.tracks[0].clips[0];
+        assert_eq!(c.scale, 1.0);
+        assert_eq!(c.speed, 1.0);
+        assert_eq!(c.saturation, 1.0);
+        assert!(p.overlays.is_empty());
     }
 }
