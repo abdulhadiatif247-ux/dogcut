@@ -8,13 +8,25 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.2.0-windows-x64.zip`.
+1. Download `DogCut-0.2.1-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
 
-## What is in 0.2.0
+## What is in 0.2.1
+
+### Removal tools (new in 0.2.1)
+
+All removal tools are plain local math in Rust and the linked FFmpeg. No AI, no models, no downloads. Every tool shows its result in the preview and is applied to the exported MP4.
+
+- **Green:** green screen remover with a pure Rust chroma keyer. Pick the key colour from a click on the preview (or use the green preset). Adjust tolerance, edge feather and spill suppression to remove green edges on hair and clothes.
+- **Colour:** remove any solid colour from a video clip or photo with the same keyer. Pick the colour from the preview or set R, G and B by hand. Photos (JPG, PNG, BMP, WebP) can be imported and become 5 second clips.
+- **BG:** background remover using an edge-colour cutout. It samples the colours of the frame edge pixels, builds a colour range, cuts pixels near that range and adds feather. It works well on plain or simple backgrounds and can fail on busy backgrounds or when the subject touches the frame edge; the panel says this clearly. It is not an AI model.
+- **Watermark:** remove a watermark from a fixed area. Draw the box once on the preview, or place it in a corner, and DogCut reuses that box on every frame. Three fill modes: FFmpeg **delogo** (fills from the box border), **blur fill** (blurs nearby pixels over the box) and **clone fill** (copies the neighbouring patch over the box). The box is removed before your text and sticker overlays are added.
+- **Silence:** remove silent parts from the selected audio or video clip below a loudness threshold (default -40 dB). Uses 50 ms RMS loudness windows and closes the gap by moving later clips on the same track left. Undo restores the clip.
+
+### Editor and playback
 
 ### Home and new video
 
@@ -28,7 +40,7 @@ Windows may show a SmartScreen warning because this build is not code-signed. Ch
 The editor follows the CapCut layout structure, in black, white and gray tones:
 
 - **Top bar**: Menu, DogCut logo, project name, Export button. The window icon is the DogCut dog logo.
-- **Left tool column**: Media, Audio, Text, Stickers, Effects, Transitions, Captions, Filters. Every tab is a working local tool.
+- **Left tool column**: Media, Audio, Text, Stickers, Effects, Green, Colour, BG, Watermark, Silence, Transitions, Captions, Filters. Every tab is a working local tool.
 - **Media panel**: import box and media list with thumbnails. Click a file to add it to the timeline.
 - **Preview player**: player title, timecode, play/pause, frame step and zoom controls. Click the canvas to play or pause.
 - **Right inspector**: Details when no clip is selected; Video, Audio, Speed, Animation and Adjust tabs for the selected clip.
@@ -119,13 +131,13 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 ## Roadmap
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
-- Phase 2 (in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3: keyframes, green screen, faster hardware export.
+- Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
+- Phase 3 (partly done in 0.2.1): green screen, solid colour remover, background remover, watermark remover and remove silent parts. Still open: keyframes and faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout
 
-- `dogcut-core`: project model, media preparation, preview compositor, audio mixer, export command builder and self-test.
+- `dogcut-core`: project model, media preparation, preview compositor, keyer and watermark tools (`keyer.rs`), silence analysis, audio mixer, export command builder and self-test.
 - `dogcut-app`: native desktop window, home and new-video screens, editor panels, timeline, playback, file dialogs and settings.
 - `assets/logo.png`: DogCut dog logo (used in the app and as the window icon).
 - `assets/Ubuntu-Light.ttf`: font used for text, captions and titles in exports. Ubuntu Font Licence 1.0. It is embedded in the app and used to render text to PNG during export.

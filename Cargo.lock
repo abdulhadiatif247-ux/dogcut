@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "dogcut-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dogcut-core",
  "eframe",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "dogcut-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fontdue",
  "image",

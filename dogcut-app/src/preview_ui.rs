@@ -1,6 +1,7 @@
 use crate::app::{truncate_name, DogCutApp};
 use crate::theme::*;
-use dogcut_core::model::{Overlay, OverlayKind, StickerShape};
+use dogcut_core::keyer::apply_watermark_preview;
+use dogcut_core::model::{Overlay, OverlayKind, StickerShape, WatermarkMode};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Pos2, Rect, Rounding, Sense,
     Stroke, TextureOptions, Vec2,
@@ -88,7 +89,13 @@ impl DogCutApp {
                 // Render the preview frame only when the frame or project changed.
                 let frame_key = ((self.playhead * 30.0).floor().max(0.0) as u64, self.preview_rev);
                 if frame_key != self.preview_key || self.preview_tex.is_none() {
-                    let img = self.preview.render(&self.project, self.playhead, 1280, 720);
+                    let mut img = self.preview.render(&self.project, self.playhead, 1280, 720);
+                    if self.project.watermark_enabled && self.project.watermark_mode != WatermarkMode::Off {
+                        apply_watermark_preview(&mut img, self.project.watermark_mode, self.project.watermark_box);
+                    }
+                    if self.pick_color_mode {
+                        self.preview_frame = Some(img.clone());
+                    }
                     let color = ColorImage::from_rgba_unmultiplied([1280, 720], img.as_raw());
                     if let Some(tex) = &mut self.preview_tex {
                         tex.set(color, TextureOptions::LINEAR);
@@ -151,13 +158,91 @@ impl DogCutApp {
                     );
                 }
 
-                // Click on the canvas toggles play / pause.
-                let canvas_resp = ui.interact(clip_rect, ui.id().with("preview_canvas"), Sense::click());
-                if canvas_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                // Watermark box outline on the preview.
+                if self.project.watermark_enabled && self.project.watermark_mode != WatermarkMode::Off {
+                    let bx = self.project.watermark_box;
+                    let wr = Rect::from_min_size(
+                        Pos2::new(canvas.left() + bx[0] * canvas.width(), canvas.top() + bx[1] * canvas.height()),
+                        Vec2::new((bx[2] * canvas.width()).max(4.0), (bx[3] * canvas.height()).max(4.0)),
+                    );
+                    let op = ui.painter().with_clip_rect(clip_rect);
+                    op.rect_stroke(wr, Rounding::ZERO, Stroke::new(1.5, Color32::WHITE));
+                    for corner in [wr.left_top(), wr.right_top(), wr.left_bottom(), wr.right_bottom()] {
+                        op.rect_filled(Rect::from_center_size(corner, Vec2::splat(5.0)), Rounding::same(1.0), Color32::WHITE);
+                    }
+                    if wr.top() > canvas.top() + 14.0 {
+                        op.text(
+                            wr.left_top() + Vec2::new(0.0, -10.0),
+                            Align2::LEFT_CENTER,
+                            "Watermark box",
+                            FontId::new(10.5, egui::FontFamily::Proportional),
+                            Color32::WHITE,
+                        );
+                    }
                 }
-                if canvas_resp.clicked() {
-                    self.timed("Play", |s| s.toggle_play(ctx));
+                if self.box_draw_mode {
+                    let op = ui.painter().with_clip_rect(clip_rect);
+                    op.text(
+                        canvas.center() + Vec2::new(0.0, -canvas.height() * 0.32),
+                        Align2::CENTER_CENTER,
+                        "Drag to draw the watermark box",
+                        FontId::new(13.0, egui::FontFamily::Proportional),
+                        Color32::from_rgb(245, 230, 180),
+                    );
+                }
+
+                // Canvas mouse actions: draw box, pick colour or play / pause.
+                let canvas_resp = ui.interact(clip_rect, ui.id().with("preview_canvas"), Sense::click_and_drag());
+                let to_norm = |pos: Pos2| -> (f32, f32) {
+                    (
+                        ((pos.x - canvas.left()) / canvas.width().max(1.0)).clamp(0.0, 1.0),
+                        ((pos.y - canvas.top()) / canvas.height().max(1.0)).clamp(0.0, 1.0),
+                    )
+                };
+                if self.box_draw_mode {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                    if canvas_resp.drag_started() {
+                        if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                            if clip_rect.contains(pos) {
+                                self.begin_box_drag(to_norm(pos));
+                            }
+                        }
+                    }
+                    if self.box_drag_start.is_some() {
+                        if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                            self.apply_box_drag(to_norm(pos));
+                        }
+                        let down = ui.ctx().input(|i| i.pointer.primary_down());
+                        if canvas_resp.drag_stopped() || !down {
+                            self.finish_box_drag();
+                        }
+                    }
+                } else if self.pick_color_mode {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                    if canvas_resp.clicked() {
+                        let mut picked: Option<[u8; 3]> = None;
+                        if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                            if clip_rect.contains(pos) {
+                                let (nx, ny) = to_norm(pos);
+                                if let Some(img) = self.preview_frame.as_ref() {
+                                    let px = ((nx * img.width() as f32) as u32).min(img.width().saturating_sub(1));
+                                    let py = ((ny * img.height() as f32) as u32).min(img.height().saturating_sub(1));
+                                    let p = img.get_pixel(px, py);
+                                    picked = Some([p[0], p[1], p[2]]);
+                                }
+                            }
+                        }
+                        if let Some(rgb) = picked {
+                            self.timed("Pick key colour", |s| s.finish_pick_color(rgb));
+                        }
+                    }
+                } else {
+                    if canvas_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if canvas_resp.clicked() {
+                        self.timed("Play", |s| s.toggle_play(ctx));
+                    }
                 }
 
                 // Bottom transport bar.

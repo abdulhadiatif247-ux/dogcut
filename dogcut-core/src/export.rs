@@ -1,7 +1,8 @@
+use crate::keyer::{apply_keyer_rgba, apply_look_rgba, clone_source_rect, watermark_rect};
 use crate::media::MediaTools;
-use crate::model::{OverlayKind, Project, StickerShape, TrackKind};
+use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -30,7 +31,8 @@ impl ExportOptions {
 struct InputClip<'a> {
     clip: &'a crate::model::Clip,
     asset: &'a crate::model::Asset,
-    input: usize,
+    video_input: usize,
+    audio_input: Option<usize>,
     is_video: bool,
 }
 
@@ -243,6 +245,159 @@ fn write_sticker_png(path: &Path, shape: StickerShape, gray: u8) -> Result<(), S
     .map_err(|e| format!("Could not write sticker image: {e}"))
 }
 
+fn fade_at(clip: &crate::model::Clip, timeline_time: f64) -> f32 {
+    let local = timeline_time - clip.start;
+    let remaining = clip.end() - timeline_time;
+    let mut f = 1.0f32;
+    if clip.fade_in > 0.001 && local < clip.fade_in as f64 {
+        f = f.min((local / clip.fade_in as f64).clamp(0.0, 1.0) as f32);
+    }
+    if clip.fade_out > 0.001 && remaining < clip.fade_out as f64 {
+        f = f.min((remaining / clip.fade_out as f64).clamp(0.0, 1.0) as f32);
+    }
+    f
+}
+
+/// Apply the pure-Rust keyer to every frame of one clip and write a temporary
+/// QuickTime Animation (qtrle) file with alpha. Streaming keeps memory low:
+/// only one frame is held in RAM at a time.
+fn render_keyed_clip(
+    tools: &MediaTools,
+    clip: &crate::model::Clip,
+    asset: &crate::model::Asset,
+    fps: u32,
+    tmp_dir: &Path,
+    index: usize,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+    let out_path = tmp_dir.join(format!("keyed-{index}.mov"));
+    let src_len = clip.source_span().max(0.02);
+    let src_w = asset.width.max(2);
+    let src_h = asset.height.max(2);
+    let dw = (src_w & !1).max(2);
+    let dh = (src_h & !1).max(2);
+    let mut vf = format!("fps={fps}");
+    if dw != src_w || dh != src_h {
+        vf.push_str(&format!(",scale={dw}:{dh}:flags=bicubic"));
+    }
+    let mut dcmd = Command::new(&tools.ffmpeg);
+    dcmd.args(["-y", "-v", "error"]);
+    if asset.is_image {
+        dcmd.args(["-loop", "1", "-framerate", &fps.to_string(), "-t", &fmt(src_len)]);
+    } else {
+        dcmd.args(["-ss", &fmt(clip.in_point), "-t", &fmt(src_len)]);
+    }
+    dcmd.arg("-i")
+        .arg(&asset.path)
+        .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    dcmd.creation_flags_no_window();
+    let mut decoder = dcmd
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg for the removal tool: {e}"))?;
+
+    let mut ecmd = Command::new(&tools.ffmpeg);
+    ecmd.args([
+        "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s",
+        &format!("{dw}x{dh}"), "-r", &fps.to_string(), "-i", "pipe:0", "-an", "-c:v", "qtrle",
+        "-pix_fmt", "argb",
+    ])
+    .arg(&out_path)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    ecmd.creation_flags_no_window();
+    let mut encoder = match ecmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = decoder.kill();
+            let _ = decoder.wait();
+            return Err(format!("Could not start the export writer: {e}"));
+        }
+    };
+    let mut d_out = decoder.stdout.take().ok_or("No decoder output.")?;
+    let mut e_in = encoder.stdin.take().ok_or("No encoder input.")?;
+    let frame_bytes = (dw as usize) * (dh as usize) * 4;
+    let mut buf = vec![0u8; frame_bytes];
+    let speed = clip.speed.clamp(0.1, 8.0) as f64;
+    let mut frame_idx = 0u64;
+    let mut io_error: Option<String> = None;
+    loop {
+        let mut filled = 0usize;
+        while filled < frame_bytes {
+            match d_out.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => {
+                    io_error = Some(format!("Could not read frame for the removal tool: {e}"));
+                    break;
+                }
+            }
+        }
+        if io_error.is_some() || filled < frame_bytes {
+            break;
+        }
+        apply_keyer_rgba(
+            &mut buf,
+            dw,
+            dh,
+            clip.key_mode,
+            clip.key_color,
+            clip.key_tolerance,
+            clip.key_feather,
+            clip.key_spill,
+        );
+        apply_look_rgba(
+            &mut buf,
+            dw,
+            dh,
+            clip.brightness,
+            clip.contrast,
+            clip.saturation,
+            clip.blur,
+        );
+        let t_line = clip.start + (frame_idx as f64 / fps as f64) / speed;
+        let ff = fade_at(clip, t_line);
+        if ff < 0.999 {
+            for px in buf.chunks_exact_mut(4) {
+                px[3] = (px[3] as f32 * ff).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        if let Err(e) = e_in.write_all(&buf) {
+            io_error = Some(format!("Could not write frame for the removal tool: {e}"));
+            break;
+        }
+        frame_idx += 1;
+    }
+    drop(e_in);
+    drop(d_out);
+    let d_out_res = decoder.wait_with_output();
+    let e_res = encoder.wait_with_output();
+    if let Some(e) = io_error {
+        return Err(e);
+    }
+    match d_out_res {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let tail: String = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+            return Err(format!("Removal tool could not read the clip: {tail}"));
+        }
+        Err(e) => return Err(format!("Removal tool decoder failed: {e}")),
+    }
+    match e_res {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let tail: String = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+            return Err(format!("Removal tool could not write the clip: {tail}"));
+        }
+        Err(e) => return Err(format!("Removal tool writer failed: {e}")),
+    }
+    Ok(out_path)
+}
+
 /// Build the ffmpeg command for the current timeline. Video tracks are layered
 /// from bottom to top; all audio tracks are mixed together. The original files
 /// are read at full quality and the output keeps the source resolution and
@@ -271,6 +426,7 @@ pub fn build_export_command(
     let tmp_dir = export_temp_dir(&output_abs);
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let mut need_temp_cwd = false;
+    let mut keyed_index = 0usize;
 
     let mut args: Vec<String> = Vec::new();
     args.push("-y".into());
@@ -298,14 +454,55 @@ pub fn build_export_command(
                 continue;
             }
             let src_len = clip.source_span().max(0.02);
-            args.push("-ss".into());
-            args.push(fmt(clip.in_point));
-            args.push("-t".into());
-            args.push(fmt(src_len));
-            args.push("-i".into());
-            args.push(asset.path.to_string_lossy().to_string());
-            clips.push(InputClip { clip, asset, input: next_input, is_video: true });
-            next_input += 1;
+            if clip.key_mode != KeyMode::None {
+                // Pure-Rust keyer: make a temporary clip with alpha, then let
+                // FFmpeg composite it. Audio stays in the original file.
+                let mov = render_keyed_clip(tools, clip, asset, fps, &tmp_dir, keyed_index)?;
+                keyed_index += 1;
+                args.push("-i".into());
+                args.push(mov.to_string_lossy().to_string());
+                let vi = next_input;
+                next_input += 1;
+                let mut ai = None;
+                if asset.has_audio {
+                    args.push("-ss".into());
+                    args.push(fmt(clip.in_point));
+                    args.push("-t".into());
+                    args.push(fmt(src_len));
+                    args.push("-i".into());
+                    args.push(asset.path.to_string_lossy().to_string());
+                    ai = Some(next_input);
+                    next_input += 1;
+                }
+                clips.push(InputClip { clip, asset, video_input: vi, audio_input: ai, is_video: true });
+            } else {
+                if asset.is_image {
+                    args.push("-loop".into());
+                    args.push("1".into());
+                    args.push("-framerate".into());
+                    args.push(fps.to_string());
+                    args.push("-t".into());
+                    args.push(fmt(src_len));
+                    args.push("-i".into());
+                    args.push(asset.path.to_string_lossy().to_string());
+                } else {
+                    args.push("-ss".into());
+                    args.push(fmt(clip.in_point));
+                    args.push("-t".into());
+                    args.push(fmt(src_len));
+                    args.push("-i".into());
+                    args.push(asset.path.to_string_lossy().to_string());
+                }
+                let vi = next_input;
+                next_input += 1;
+                clips.push(InputClip {
+                    clip,
+                    asset,
+                    video_input: vi,
+                    audio_input: if asset.has_audio { Some(vi) } else { None },
+                    is_video: true,
+                });
+            }
         }
     }
     // Audio-only clips.
@@ -324,7 +521,13 @@ pub fn build_export_command(
             args.push(fmt(src_len));
             args.push("-i".into());
             args.push(asset.path.to_string_lossy().to_string());
-            clips.push(InputClip { clip, asset, input: next_input, is_video: false });
+            clips.push(InputClip {
+                clip,
+                asset,
+                video_input: next_input,
+                audio_input: Some(next_input),
+                is_video: false,
+            });
             next_input += 1;
         }
     }
@@ -403,28 +606,33 @@ pub fn build_export_command(
         if (scale - 1.0).abs() > 0.001 {
             chain.push(format!("scale=iw*{scale:.6}:ih*{scale:.6}:flags=lanczos"));
         }
-        let b = clip.brightness.clamp(-0.5, 0.5);
-        let ct = clip.contrast.clamp(0.1, 3.0);
-        let sat = clip.saturation.clamp(0.0, 3.0);
-        if b.abs() > 0.001 || (ct - 1.0).abs() > 0.001 || (sat - 1.0).abs() > 0.001 {
-            chain.push(format!("eq=brightness={b:.4}:contrast={ct:.4}:saturation={sat:.4}"));
-        }
-        if clip.blur > 0.05 {
-            let r = clip.blur.clamp(0.1, 40.0);
-            chain.push(format!("boxblur={r:.3}:1"));
+        let keyed = clip.key_mode != KeyMode::None;
+        if !keyed {
+            let b = clip.brightness.clamp(-0.5, 0.5);
+            let ct = clip.contrast.clamp(0.1, 3.0);
+            let sat = clip.saturation.clamp(0.0, 3.0);
+            if b.abs() > 0.001 || (ct - 1.0).abs() > 0.001 || (sat - 1.0).abs() > 0.001 {
+                chain.push(format!("eq=brightness={b:.4}:contrast={ct:.4}:saturation={sat:.4}"));
+            }
+            if clip.blur > 0.05 {
+                let r = clip.blur.clamp(0.1, 40.0);
+                chain.push(format!("boxblur={r:.3}:1"));
+            }
         }
         chain.push("format=yuva444p".into());
-        if clip.fade_in > 0.001 {
-            let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
-            chain.push(format!("fade=t=in:st=0:d={d:.4}:alpha=1"));
-        }
-        if clip.fade_out > 0.001 {
-            let d = clip.fade_out.min(clip.duration as f32 * 0.45).max(0.01);
-            let st = (clip.duration - d as f64).max(0.0);
-            chain.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+        if !keyed {
+            if clip.fade_in > 0.001 {
+                let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
+                chain.push(format!("fade=t=in:st=0:d={d:.4}:alpha=1"));
+            }
+            if clip.fade_out > 0.001 {
+                let d = clip.fade_out.min(clip.duration as f32 * 0.45).max(0.01);
+                let st = (clip.duration - d as f64).max(0.0);
+                chain.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+            }
         }
         chain.push(format!("setpts=PTS+{}/TB", fmt(clip.start)));
-        filters.push(format!("[{}:v]{}[v{vn}]", c.input, chain.join(",")));
+        filters.push(format!("[{}:v]{}[v{vn}]", c.video_input, chain.join(",")));
         let next_bg = format!("bg{}", vn + 1);
         filters.push(format!(
             "[{bg}][v{vn}]overlay=x='(main_w-overlay_w)/2+{:.6}*main_w':y='(main_h-overlay_h)/2+{:.6}*main_h':eof_action=pass:shortest=0:format=yuv444[{next_bg}]",
@@ -439,6 +647,54 @@ pub fn build_export_command(
     if vn == 0 {
         filters.push("[bg0]format=yuv444[bgbase]".into());
         base_label = "bgbase".into();
+    }
+
+    // Watermark remover on the fixed box, after the video layers and before
+    // text and sticker overlays so our own overlays stay visible.
+    let wm_mode = if project.watermark_enabled { project.watermark_mode } else { WatermarkMode::Off };
+    if wm_mode != WatermarkMode::Off {
+        let (mx, my, mw, mh) = watermark_rect(project.watermark_box, w, h);
+        let old = base_label.clone();
+        match wm_mode {
+            WatermarkMode::Off => {}
+            WatermarkMode::Delogo => {
+                let dx = mx.clamp(1, w.saturating_sub(4).max(1));
+                let dy = my.clamp(1, h.saturating_sub(4).max(1));
+                let dw = mw.min(w.saturating_sub(dx + 1)).max(2);
+                let dh = mh.min(h.saturating_sub(dy + 1)).max(2);
+                filters.push(format!(
+                    "[{old}]format=yuv420p,delogo=x={dx}:y={dy}:w={dw}:h={dh}:show=0[bgwm]"
+                ));
+                base_label = "bgwm".into();
+            }
+            WatermarkMode::Blur | WatermarkMode::Clone => {
+                let clone_rect = if wm_mode == WatermarkMode::Clone {
+                    clone_source_rect(mx, my, mw, mh, w, h)
+                } else {
+                    None
+                };
+                filters.push(format!("[{old}]format=yuv420p,split[wma][wmb]"));
+                match clone_rect {
+                    Some((sx, sy)) => {
+                        filters.push(format!("[wmb]crop={mw}:{mh}:{sx}:{sy}[wmp]"));
+                    }
+                    None => {
+                        // Blur the whole frame, then take the box from the
+                        // blurred copy. Nearby colours outside the box mix into
+                        // the fill, so a solid watermark does not stay white.
+                        // Keep the radius valid for half-size yuv420p chroma.
+                        let r = (mw.max(mh) as u32)
+                            .clamp(8, 48)
+                            .min((w.min(h) / 4).max(1));
+                        filters.push(format!(
+                            "[wmb]boxblur={r}:2,crop={mw}:{mh}:{mx}:{my}[wmp]"
+                        ));
+                    }
+                }
+                filters.push(format!("[wma][wmp]overlay={mx}:{my}[bgwm]"));
+                base_label = "bgwm".into();
+            }
+        }
     }
 
     // Sticker, text and caption overlays.
@@ -494,7 +750,7 @@ pub fn build_export_command(
         chain.push("aresample=48000".into());
         chain.push("aformat=sample_fmts=fltp:channel_layouts=stereo".into());
         chain.push(format!("adelay={ms}:all=1"));
-        filters.push(format!("[{}:a]{}[a{an}]", c.input, chain.join(",")));
+        filters.push(format!("[{}:a]{}[a{an}]", c.audio_input.unwrap_or(c.video_input), chain.join(",")));
         an += 1;
     }
     let has_audio_clips = an > 0;
@@ -675,6 +931,7 @@ mod tests {
             fps: 30.0,
             has_audio: true,
             cache_key: "k".into(),
+            is_image: false,
         });
         let music = p.add_asset(Asset {
             id: 0,
@@ -687,6 +944,7 @@ mod tests {
             fps: 0.0,
             has_audio: true,
             cache_key: "m".into(),
+            is_image: false,
         });
         p.add_clip(0, aid, 0.0, 1.0, 2.0, 0.5).unwrap();
         p.add_clip(1, aid, 1.0, 0.0, 2.0, 1.0).unwrap();
@@ -726,6 +984,7 @@ mod tests {
             fps: 29.97,
             has_audio: true,
             cache_key: "k".into(),
+            is_image: false,
         });
         p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
         let opts = ExportOptions::source(1920, 1080, 30);
@@ -754,6 +1013,7 @@ mod tests {
             fps: 30.0,
             has_audio: true,
             cache_key: "k".into(),
+            is_image: false,
         });
         let cid = p.add_clip(0, aid, 0.0, 0.0, 4.0, 1.0).unwrap();
         {

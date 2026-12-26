@@ -2,7 +2,7 @@ use crate::app::{
     sanitize_name, truncate_name, DogCutApp, InspectorTab, ToolTab,
 };
 use crate::theme::*;
-use dogcut_core::model::{Asset, Clip, OverlayKind, StickerShape, TrackKind};
+use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, StickerShape, TrackKind, WatermarkMode};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
     ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -20,20 +20,30 @@ impl DogCutApp {
                     .inner_margin(Margin::symmetric(12.0, 10.0)),
             )
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(self.active_tab.label()).size(15.0).strong().color(TEXT));
+                ui.label(egui::RichText::new(self.active_tab.title()).size(15.0).strong().color(TEXT));
                 ui.add_space(2.0);
                 divider(ui);
                 ui.add_space(4.0);
-                match self.active_tab {
-                    ToolTab::Media => self.media_tab(ui),
-                    ToolTab::Audio => self.audio_tab(ui),
-                    ToolTab::Text => self.overlay_text_tab(ui, OverlayKind::Text),
-                    ToolTab::Stickers => self.stickers_tab(ui),
-                    ToolTab::Effects => self.effects_tab(ui),
-                    ToolTab::Transitions => self.transitions_tab(ui),
-                    ToolTab::Captions => self.overlay_text_tab(ui, OverlayKind::Caption),
-                    ToolTab::Filters => self.filters_tab(ui),
-                }
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        match self.active_tab {
+                            ToolTab::Media => self.media_tab(ui),
+                            ToolTab::Audio => self.audio_tab(ui),
+                            ToolTab::Text => self.overlay_text_tab(ui, OverlayKind::Text),
+                            ToolTab::Stickers => self.stickers_tab(ui),
+                            ToolTab::Effects => self.effects_tab(ui),
+                            ToolTab::GreenScreen => self.green_screen_tab(ui),
+                            ToolTab::ColorKey => self.color_key_tab(ui),
+                            ToolTab::BgRemove => self.bg_remove_tab(ui),
+                            ToolTab::Watermark => self.watermark_tab(ui),
+                            ToolTab::Silence => self.silence_tab(ui),
+                            ToolTab::Transitions => self.transitions_tab(ui),
+                            ToolTab::Captions => self.overlay_text_tab(ui, OverlayKind::Caption),
+                            ToolTab::Filters => self.filters_tab(ui),
+                        }
+                    });
             });
     }
 
@@ -376,6 +386,408 @@ impl DogCutApp {
         }
         ui.add_space(6.0);
         ui.label(egui::RichText::new("Effects are applied in the preview and in the exported MP4.").size(10.5).color(TEXT_3));
+    }
+
+    fn green_screen_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Remove a green screen from the selected clip. Pick the key colour on the preview, then adjust tolerance, edge softness and spill suppression to clean green edges on hair and clothes.",
+            )
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(8.0);
+        let Some(cid) = self.selected_clip else {
+            ui.label(egui::RichText::new("Select a clip on the timeline first.").size(11.5).color(TEXT_3));
+            return;
+        };
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let active = clip.key_mode == KeyMode::Chroma;
+        section_label(ui, "Chroma key");
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Green screen on", active).clicked() {
+                if active {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+                } else {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::Chroma);
+                }
+            }
+            if ghost_button(ui, "Green preset", false).clicked() {
+                self.edit_clip(cid, |c| {
+                    c.key_mode = KeyMode::Chroma;
+                    c.key_color = [0, 177, 64];
+                    c.key_tolerance = 0.35;
+                    c.key_feather = 0.15;
+                    c.key_spill = 0.6;
+                });
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            Self::key_swatch_static(ui, clip.key_color);
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Key colour").size(10.5).color(TEXT_3));
+                ui.label(egui::RichText::new(format!("R {}  G {}  B {}", clip.key_color[0], clip.key_color[1], clip.key_color[2])).size(11.5).color(TEXT_2));
+            });
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ghost_button(ui, "Pick colour from preview", self.pick_color_mode).clicked() {
+                if self.pick_color_mode {
+                    self.pick_color_mode = false;
+                } else {
+                    self.begin_pick_color();
+                }
+            }
+        });
+        if self.pick_color_mode {
+            ui.label(egui::RichText::new("Click a pixel in the preview (the green background or a shade of it).").size(10.5).color(TEXT_2));
+        }
+        ui.add_space(8.0);
+        section_label(ui, "Adjust");
+        if let Some(v) = self.slider_row(ui, "Tolerance", clip.key_tolerance, 0.02..=0.95, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_tolerance = v;
+                c.key_mode = KeyMode::Chroma;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Edge feather", clip.key_feather, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_feather = v;
+                c.key_mode = KeyMode::Chroma;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Spill suppression", clip.key_spill, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_spill = v;
+                c.key_mode = KeyMode::Chroma;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(6.0);
+        if ghost_button(ui, "Turn off key", false).clicked() {
+            self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Plain Rust colour math on the preview and in the exported MP4. No AI model.").size(10.5).color(TEXT_3));
+    }
+
+    fn key_swatch_static(ui: &mut Ui, color: [u8; 3]) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, Rounding::same(4.0), Color32::from_rgb(color[0], color[1], color[2]));
+        p.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, Color32::from_rgb(90, 90, 92)));
+    }
+
+    fn color_key_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Remove any solid colour from the selected video clip or photo. Use Pick colour to click the colour on the preview, or set R, G and B by hand.",
+            )
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(8.0);
+        let Some(cid) = self.selected_clip else {
+            ui.label(egui::RichText::new("Select a clip on the timeline first.").size(11.5).color(TEXT_3));
+            return;
+        };
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let active = clip.key_mode == KeyMode::Color;
+        let is_photo = self.project.asset(clip.asset_id).map(|a| a.is_image).unwrap_or(false);
+        section_label(ui, if is_photo { "Colour key (photo)" } else { "Colour key" });
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Remove this colour", active).clicked() {
+                if active {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+                } else {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::Color);
+                }
+            }
+            if ghost_button(ui, "Pick colour from preview", self.pick_color_mode).clicked() {
+                if self.pick_color_mode {
+                    self.pick_color_mode = false;
+                } else {
+                    self.begin_pick_color();
+                }
+            }
+        });
+        if self.pick_color_mode {
+            ui.label(egui::RichText::new("Click the colour to remove. Any solid colour works.").size(10.5).color(TEXT_2));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            Self::key_swatch_static(ui, clip.key_color);
+            ui.label(egui::RichText::new(format!("R {}  G {}  B {}", clip.key_color[0], clip.key_color[1], clip.key_color[2])).size(11.5).color(TEXT_2));
+        });
+        ui.add_space(4.0);
+        section_label(ui, "Key colour by hand");
+        let channels = ["Red", "Green", "Blue"];
+        for (ch, name) in channels.iter().enumerate() {
+            let val = clip.key_color[ch] as f32;
+            if let Some(v) = self.slider_row(ui, name, val, 0.0..=255.0, |v| format!("{v:.0}")) {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.key_color[ch] = v.round().clamp(0.0, 255.0) as u8;
+                    c.key_mode = KeyMode::Color;
+                }
+                self.after_clip_live_edit();
+            }
+        }
+        ui.add_space(6.0);
+        section_label(ui, "Adjust");
+        if let Some(v) = self.slider_row(ui, "Tolerance", clip.key_tolerance, 0.02..=0.95, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_tolerance = v;
+                c.key_mode = KeyMode::Color;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Edge feather", clip.key_feather, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_feather = v;
+                c.key_mode = KeyMode::Color;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Spill suppression", clip.key_spill, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_spill = v;
+                c.key_mode = KeyMode::Color;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(6.0);
+        if ghost_button(ui, "Turn off key", false).clicked() {
+            self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Spill acts on screens with one dominant colour (green, blue or red). The keyer is the same plain Rust code for video and photos. Exported MP4 gets the effect. No AI model.").size(10.5).color(TEXT_3));
+    }
+
+    fn bg_remove_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Remove a plain background with an edge-colour cutout. DogCut samples the colours of the frame edge pixels, builds a colour range and cuts pixels near it, with a soft feather.",
+            )
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(6.0);
+        let note = Frame::none()
+            .fill(Color32::from_rgb(34, 31, 22))
+            .rounding(Rounding::same(6.0))
+            .inner_margin(Margin::symmetric(8.0, 7.0));
+        note.show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Works well on plain or simple backgrounds: a wall, a studio backdrop, the sky. It can fail on busy backgrounds, on strong shadows, or when the subject touches the frame edge. This is plain colour math, not an AI model.",
+                )
+                .size(10.5)
+                .color(Color32::from_rgb(214, 190, 140)),
+            );
+        });
+        ui.add_space(8.0);
+        let Some(cid) = self.selected_clip else {
+            ui.label(egui::RichText::new("Select a clip on the timeline first.").size(11.5).color(TEXT_3));
+            return;
+        };
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let active = clip.key_mode == KeyMode::Background;
+        section_label(ui, "Edge-colour cutout");
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Background remover on", active).clicked() {
+                if active {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+                } else {
+                    self.edit_clip(cid, |c| c.key_mode = KeyMode::Background);
+                }
+            }
+            if ghost_button(ui, "Turn off", false).clicked() {
+                self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+            }
+        });
+        ui.add_space(8.0);
+        if let Some(v) = self.slider_row(ui, "Colour range (tolerance)", clip.key_tolerance, 0.0..=0.8, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_tolerance = v;
+                c.key_mode = KeyMode::Background;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Feather", clip.key_feather, 0.0..=1.0, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.key_feather = v;
+                c.key_mode = KeyMode::Background;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("The edge range is rebuilt from each frame, so a clean plain background gives the best result. Raise tolerance to cut more shades, lower it to keep more of the subject.").size(10.5).color(TEXT_3));
+    }
+
+    fn watermark_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Remove a watermark from a fixed area. Draw a box on the preview once, or pick a corner. DogCut places that box once and reuses the same area on every frame.",
+            )
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(8.0);
+        section_label(ui, "Fill mode");
+        let enabled = self.project.watermark_enabled;
+        let mode = self.project.watermark_mode;
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Off", !enabled || mode == WatermarkMode::Off).clicked() {
+                self.edit_watermark(|p| {
+                    p.watermark_enabled = false;
+                    p.watermark_mode = WatermarkMode::Off;
+                });
+                self.status = "Watermark remover off".into();
+            }
+            if chip_button(ui, "Delogo", enabled && mode == WatermarkMode::Delogo).clicked() {
+                self.edit_watermark(|p| {
+                    p.watermark_enabled = true;
+                    p.watermark_mode = WatermarkMode::Delogo;
+                });
+                self.status = "Watermark mode: FFmpeg delogo".into();
+            }
+            if chip_button(ui, "Blur fill", enabled && mode == WatermarkMode::Blur).clicked() {
+                self.edit_watermark(|p| {
+                    p.watermark_enabled = true;
+                    p.watermark_mode = WatermarkMode::Blur;
+                });
+                self.status = "Watermark mode: blur fill".into();
+            }
+            if chip_button(ui, "Clone fill", enabled && mode == WatermarkMode::Clone).clicked() {
+                self.edit_watermark(|p| {
+                    p.watermark_enabled = true;
+                    p.watermark_mode = WatermarkMode::Clone;
+                });
+                self.status = "Watermark mode: clone fill".into();
+            }
+        });
+        ui.add_space(8.0);
+        section_label(ui, "Box on the preview");
+        ui.horizontal_wrapped(|ui| {
+            if ghost_button(ui, "Draw box on preview", self.box_draw_mode).clicked() {
+                if self.box_draw_mode {
+                    self.box_draw_mode = false;
+                    self.box_drag_start = None;
+                    self.box_before = None;
+                    self.status = "Box drawing cancelled".into();
+                } else {
+                    self.begin_draw_box();
+                }
+            }
+            if ghost_button(ui, "Clear box", false).clicked() {
+                self.box_draw_mode = false;
+                self.box_drag_start = None;
+                self.box_before = None;
+                self.edit_watermark(|p| {
+                    p.watermark_enabled = false;
+                    p.watermark_mode = WatermarkMode::Off;
+                });
+                self.status = "Watermark box cleared".into();
+            }
+        });
+        if self.box_draw_mode {
+            ui.label(egui::RichText::new("Drag a rectangle over the watermark in the preview. Release to set it.").size(10.5).color(TEXT_2));
+        }
+        ui.add_space(4.0);
+        let presets: [(&str, [f32; 4]); 4] = [
+            ("Top right", [0.78, 0.04, 0.18, 0.12]),
+            ("Top left", [0.04, 0.04, 0.18, 0.12]),
+            ("Bottom right", [0.78, 0.84, 0.18, 0.12]),
+            ("Bottom left", [0.04, 0.84, 0.18, 0.12]),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (label, bx) in presets {
+                if chip_button(ui, label, false).clicked() {
+                    self.edit_watermark(|p| {
+                        p.watermark_enabled = true;
+                        if p.watermark_mode == WatermarkMode::Off {
+                            p.watermark_mode = WatermarkMode::Delogo;
+                        }
+                        p.watermark_box = bx;
+                    });
+                    self.box_draw_mode = false;
+                    self.status = format!("Watermark box placed: {label}");
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let bx = self.project.watermark_box;
+        ui.label(
+            egui::RichText::new(format!(
+                "Box: {}% from left, {}% from top, {}% wide, {}% high. Same box on every frame.",
+                (bx[0] * 100.0).round(),
+                (bx[1] * 100.0).round(),
+                (bx[2] * 100.0).round(),
+                (bx[3] * 100.0).round()
+            ))
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Delogo uses the FFmpeg delogo filter: it fills the box from its border. Blur fill blurs nearby pixels over the box. Clone fill copies the neighbouring patch over the box. The box is applied to the video in the exported MP4, before your text and stickers.").size(10.5).color(TEXT_3));
+    }
+
+    fn silence_tab(&mut self, ui: &mut Ui) {
+        ui.label(
+            egui::RichText::new(
+                "Remove dead air. Quiet parts below the loudness threshold are cut from the selected clip, and later clips on the same track move left to close the gap.",
+            )
+            .size(10.5)
+            .color(TEXT_3),
+        );
+        ui.add_space(8.0);
+        section_label(ui, "Loudness threshold");
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Keep sound above").size(11.5).color(TEXT_2));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("{:.0} dB", self.silence_threshold_db)).size(11.0).color(TEXT_3));
+            });
+        });
+        let mut db = self.silence_threshold_db;
+        let resp = ui.add(egui::Slider::new(&mut db, -60.0..=-10.0).show_value(false).trailing_fill(true));
+        if resp.changed() {
+            self.silence_threshold_db = db;
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("(-40 dB is a normal quiet room. Use -30 dB for noisy clips, -50 dB for clean recordings.)").size(10.0).color(TEXT_3));
+        ui.add_space(10.0);
+        section_label(ui, "Selected clip");
+        match self.selected_clip.and_then(|cid| self.project.clip(cid).cloned()) {
+            Some(clip) => {
+                let asset = self.project.asset(clip.asset_id).cloned();
+                let name = asset.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+                let has_audio = asset.as_ref().map(|a| a.has_audio).unwrap_or(false);
+                ui.label(egui::RichText::new(truncate_name(&name, 32)).size(12.0).color(TEXT));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Length {:.2}s  ·  {}",
+                        clip.duration,
+                        if has_audio { "has audio" } else { "no audio" }
+                    ))
+                    .size(10.5)
+                    .color(TEXT_3),
+                );
+                ui.add_space(8.0);
+                if !has_audio {
+                    ui.label(egui::RichText::new("This clip has no audio. Select an audio clip or a video clip with sound.").size(11.0).color(TEXT_3));
+                } else if primary_button(ui, "Remove silent parts").clicked() {
+                    self.timed("Remove silent parts", |s| s.remove_silent_parts());
+                }
+            }
+            None => {
+                ui.label(egui::RichText::new("Select an audio or video clip on the timeline.").size(11.5).color(TEXT_3));
+            }
+        }
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Uses 50 ms RMS loudness windows and plain math. No AI model. Undo (Ctrl+Z) brings the clip back.").size(10.5).color(TEXT_3));
     }
 
     fn transitions_tab(&mut self, ui: &mut Ui) {

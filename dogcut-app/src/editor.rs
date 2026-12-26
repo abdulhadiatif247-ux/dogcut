@@ -2,7 +2,7 @@ use crate::app::{truncate_name, DogCutApp, ToolTab, TOOL_TABS};
 use crate::theme::*;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
-    Sense, Stroke, Ui, Vec2,
+    ScrollArea, Sense, Stroke, Ui, Vec2,
 };
 #[cfg(not(windows))]
 use crate::rfd;
@@ -139,7 +139,7 @@ impl DogCutApp {
                                         self.show_export = true;
                                     }
                                     "About DogCut" => {
-                                        self.status = "DogCut 0.2.0. Free, GPLv3, local only. No account, no ads, no watermark, no telemetry.".into();
+                                        self.status = "DogCut 0.2.1. Free, GPLv3, local only. No AI, no models, no account, no ads, no telemetry.".into();
                                     }
                                     _ => {}
                                 }
@@ -163,38 +163,44 @@ impl DogCutApp {
         egui::SidePanel::left("tool_column")
             .exact_width(66.0)
             .resizable(false)
-            .frame(Frame::none().fill(Color32::from_rgb(21, 21, 22)).inner_margin(Margin::symmetric(4.0, 8.0)))
+            .frame(Frame::none().fill(Color32::from_rgb(21, 21, 22)).inner_margin(Margin::symmetric(4.0, 4.0)))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                for tab in TOOL_TABS {
-                    let selected = self.active_tab == tab;
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
-                    let hovered = resp.hovered();
-                    let p = ui.painter_at(rect);
-                    if selected {
-                        p.rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(40, 40, 42));
-                        let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 14.0), Vec2::new(2.5, rect.height() - 28.0));
-                        p.rect_filled(bar, Rounding::same(1.0), TEXT);
-                    } else if hovered {
-                        p.rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(31, 31, 33));
-                    }
-                    let color = if selected { TEXT } else if hovered { Color32::from_rgb(205, 205, 205) } else { TEXT_2 };
-                    let icon_center = Pos2::new(rect.center().x, rect.top() + 22.0);
-                    draw_tool_icon(&p, icon_center, tab, color);
-                    p.text(
-                        Pos2::new(rect.center().x, rect.bottom() - 13.0),
-                        Align2::CENTER_CENTER,
-                        tab.label(),
-                        FontId::new(10.5, egui::FontFamily::Proportional),
-                        color,
-                    );
-                    if hovered {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        self.timed("Tab switch", |s| s.set_tool_tab(tab));
-                    }
-                }
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        for tab in TOOL_TABS {
+                            let selected = self.active_tab == tab;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::click());
+                            let hovered = resp.hovered();
+                            let p = ui.painter_at(rect);
+                            if selected {
+                                p.rect_filled(rect, Rounding::same(5.0), Color32::from_rgb(40, 40, 42));
+                                let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 9.0), Vec2::new(2.5, rect.height() - 18.0));
+                                p.rect_filled(bar, Rounding::same(1.0), TEXT);
+                            } else if hovered {
+                                p.rect_filled(rect, Rounding::same(5.0), Color32::from_rgb(31, 31, 33));
+                            }
+                            let color = if selected { TEXT } else if hovered { Color32::from_rgb(205, 205, 205) } else { TEXT_2 };
+                            let icon_center = Pos2::new(rect.center().x, rect.top() + 13.5);
+                            draw_tool_icon(&p, icon_center, tab, color);
+                            p.text(
+                                Pos2::new(rect.center().x, rect.bottom() - 8.0),
+                                Align2::CENTER_CENTER,
+                                tab.label(),
+                                FontId::new(8.5, egui::FontFamily::Proportional),
+                                color,
+                            );
+                            if hovered {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            let resp = resp.on_hover_text(tab.title());
+                            if resp.clicked() {
+                                self.timed("Tab switch", |s| s.set_tool_tab(tab));
+                            }
+                        }
+                    });
             });
     }
 }
@@ -286,6 +292,38 @@ pub(crate) fn draw_tool_icon(p: &egui::Painter, c: Pos2, tab: ToolTab, color: Co
             p.circle_stroke(c + Vec2::new(-3.5, 0.0), 5.5, stroke);
             p.circle_stroke(c + Vec2::new(3.5, 0.0), 5.5, stroke);
             p.circle_stroke(c + Vec2::new(0.0, 4.0), 5.0, stroke);
+        }
+        ToolTab::GreenScreen => {
+            let r = Rect::from_center_size(c, Vec2::new(18.0, 14.0));
+            p.rect_stroke(r, Rounding::same(2.0), stroke);
+            p.line_segment([c + Vec2::new(-5.5, 4.5), c + Vec2::new(5.5, -4.5)], Stroke::new(1.6, color));
+            p.circle_filled(c + Vec2::new(-4.5, 3.5), 1.4, color);
+        }
+        ToolTab::ColorKey => {
+            p.circle_stroke(c, 6.5, stroke);
+            p.circle_filled(c + Vec2::new(-2.2, -1.5), 1.6, color);
+            p.circle_filled(c + Vec2::new(2.2, 1.0), 1.6, color);
+            p.line_segment([c + Vec2::new(1.0, -5.5), c + Vec2::new(5.0, -7.0)], stroke);
+        }
+        ToolTab::BgRemove => {
+            p.circle_stroke(c + Vec2::new(0.0, -3.5), 3.0, stroke);
+            p.line_segment([c + Vec2::new(-6.0, 6.0), c + Vec2::new(-3.0, 1.0)], stroke);
+            p.line_segment([c + Vec2::new(6.0, 6.0), c + Vec2::new(3.0, 1.0)], stroke);
+            p.line_segment([c + Vec2::new(-7.0, -6.0), c + Vec2::new(7.0, 6.0)], Stroke::new(1.3, color));
+        }
+        ToolTab::Watermark => {
+            let r = Rect::from_center_size(c + Vec2::new(0.0, 0.5), Vec2::new(19.0, 13.0));
+            p.rect_stroke(r, Rounding::same(2.0), stroke);
+            p.text(c + Vec2::new(0.0, 0.5), Align2::CENTER_CENTER, "W", FontId::new(8.5, egui::FontFamily::Proportional), color);
+            p.line_segment([c + Vec2::new(5.5, -7.0), c + Vec2::new(9.5, -3.0)], Stroke::new(1.4, color));
+            p.line_segment([c + Vec2::new(9.5, -7.0), c + Vec2::new(5.5, -3.0)], Stroke::new(1.4, color));
+        }
+        ToolTab::Silence => {
+            for (i, hh) in [4.0f32, 9.0, 5.0, 11.0, 4.0].iter().enumerate() {
+                let x = c.x - 7.0 + i as f32 * 3.5;
+                p.line_segment([Pos2::new(x, c.y - hh / 2.0), Pos2::new(x, c.y + hh / 2.0)], Stroke::new(1.6, color));
+            }
+            p.line_segment([c + Vec2::new(8.0, -5.0), c + Vec2::new(12.0, 5.0)], Stroke::new(1.4, color));
         }
     }
 }

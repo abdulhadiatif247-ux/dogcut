@@ -1,11 +1,11 @@
 use crate::audio::AudioEngine;
 use crate::theme::{self, *};
-use dogcut_core::audio::{AudioBank, PcmWav, TimelineAudio};
+use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_video, ExportOptions};
 use dogcut_core::media::{
-    default_cache_dir, default_projects_dir, prepare_asset, proxy_audio_path, MediaTools,
+    default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, MediaTools,
 };
-use dogcut_core::model::{Asset, OverlayKind, Project, StickerShape, TrackKind};
+use dogcut_core::model::{Asset, KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use dogcut_core::preview::{synthetic_frame, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
@@ -39,17 +39,27 @@ pub(crate) enum ToolTab {
     Text,
     Stickers,
     Effects,
+    GreenScreen,
+    ColorKey,
+    BgRemove,
+    Watermark,
+    Silence,
     Transitions,
     Captions,
     Filters,
 }
 
-pub(crate) const TOOL_TABS: [ToolTab; 8] = [
+pub(crate) const TOOL_TABS: [ToolTab; 13] = [
     ToolTab::Media,
     ToolTab::Audio,
     ToolTab::Text,
     ToolTab::Stickers,
     ToolTab::Effects,
+    ToolTab::GreenScreen,
+    ToolTab::ColorKey,
+    ToolTab::BgRemove,
+    ToolTab::Watermark,
+    ToolTab::Silence,
     ToolTab::Transitions,
     ToolTab::Captions,
     ToolTab::Filters,
@@ -63,9 +73,25 @@ impl ToolTab {
             ToolTab::Text => "Text",
             ToolTab::Stickers => "Stickers",
             ToolTab::Effects => "Effects",
+            ToolTab::GreenScreen => "Green",
+            ToolTab::ColorKey => "Colour",
+            ToolTab::BgRemove => "BG",
+            ToolTab::Watermark => "Watermark",
+            ToolTab::Silence => "Silence",
             ToolTab::Transitions => "Transitions",
             ToolTab::Captions => "Captions",
             ToolTab::Filters => "Filters",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            ToolTab::GreenScreen => "Green Screen Remover",
+            ToolTab::ColorKey => "Colour Remover",
+            ToolTab::BgRemove => "Background Remover",
+            ToolTab::Watermark => "Watermark Remover",
+            ToolTab::Silence => "Remove Silent Parts",
+            _ => self.label(),
         }
     }
 }
@@ -209,6 +235,12 @@ pub struct DogCutApp {
     pub(crate) menu_open: bool,
     pub(crate) fit_pending: bool,
     pub(crate) recent_imported: HashSet<PathBuf>,
+    pub(crate) pick_color_mode: bool,
+    pub(crate) box_draw_mode: bool,
+    pub(crate) box_drag_start: Option<(f32, f32)>,
+    pub(crate) box_before: Option<Project>,
+    pub(crate) preview_frame: Option<image::RgbaImage>,
+    pub(crate) silence_threshold_db: f32,
 }
 
 impl DogCutApp {
@@ -297,6 +329,12 @@ impl DogCutApp {
             menu_open: false,
             fit_pending: false,
             recent_imported: HashSet::new(),
+            pick_color_mode: false,
+            box_draw_mode: false,
+            box_drag_start: None,
+            box_before: None,
+            preview_frame: None,
+            silence_threshold_db: -40.0,
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -595,6 +633,11 @@ impl DogCutApp {
         self.thumbs.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
+        self.pick_color_mode = false;
+        self.box_draw_mode = false;
+        self.box_drag_start = None;
+        self.box_before = None;
+        self.preview_frame = None;
         self.status.clear();
         self.refresh_projects();
     }
@@ -618,6 +661,11 @@ impl DogCutApp {
         self.thumbs.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
+        self.pick_color_mode = false;
+        self.box_draw_mode = false;
+        self.box_drag_start = None;
+        self.box_before = None;
+        self.preview_frame = None;
         self.preview_rev = self.preview_rev.wrapping_add(1);
         self.fit_pending = true;
         self.renaming = false;
@@ -781,10 +829,12 @@ impl DogCutApp {
         let dialog = if audio_only {
             dialog.add_filter("Audio", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "wma"])
         } else {
-            dialog.add_filter(
-                "Video and audio",
-                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
-            )
+            dialog
+                .add_filter(
+                    "Video, photo and audio",
+                    &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "jpg", "jpeg", "png", "bmp", "webp", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
+                )
+                .add_filter("Photos", &["jpg", "jpeg", "png", "bmp", "webp"])
         };
         if let Some(paths) = dialog.pick_files() {
             self.queue_import(paths);
@@ -891,6 +941,154 @@ impl DogCutApp {
     pub(crate) fn set_tool_tab(&mut self, tab: ToolTab) {
         if self.active_tab != tab {
             self.active_tab = tab;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Removal tools
+    // ------------------------------------------------------------------
+
+    /// Start picking a key colour from the preview. The next click on the
+    /// preview stores that pixel as the clip colour.
+    pub(crate) fn begin_pick_color(&mut self) {
+        if self.selected_clip.is_none() {
+            self.status = "Select a clip on the timeline first.".into();
+            return;
+        }
+        self.pause();
+        self.pick_color_mode = true;
+        self.box_draw_mode = false;
+        self.box_drag_start = None;
+        self.preview_frame = None;
+        self.preview_key = (u64::MAX, u64::MAX);
+        self.status = "Click a pixel in the preview to pick the key colour.".into();
+    }
+
+    pub(crate) fn finish_pick_color(&mut self, rgb: [u8; 3]) {
+        let mode = if self.active_tab == ToolTab::GreenScreen {
+            KeyMode::Chroma
+        } else {
+            KeyMode::Color
+        };
+        self.pick_color_mode = false;
+        self.preview_frame = None;
+        if let Some(cid) = self.selected_clip {
+            self.edit_clip(cid, |c| {
+                c.key_mode = mode;
+                c.key_color = rgb;
+            });
+            self.status = format!("Key colour picked: R {} G {} B {}", rgb[0], rgb[1], rgb[2]);
+        }
+    }
+
+    pub(crate) fn begin_draw_box(&mut self) {
+        self.pause();
+        self.box_draw_mode = true;
+        self.pick_color_mode = false;
+        self.box_drag_start = None;
+        self.box_before = None;
+        self.status = "Drag on the preview to draw the watermark box.".into();
+    }
+
+    pub(crate) fn begin_box_drag(&mut self, p: (f32, f32)) {
+        self.pause();
+        self.box_before = Some(self.project.clone());
+        self.box_drag_start = Some((p.0.clamp(0.0, 1.0), p.1.clamp(0.0, 1.0)));
+        self.apply_box_drag(self.box_drag_start.unwrap());
+    }
+
+    pub(crate) fn apply_box_drag(&mut self, cur: (f32, f32)) {
+        let Some((sx, sy)) = self.box_drag_start else { return };
+        let cx = cur.0.clamp(0.0, 1.0);
+        let cy = cur.1.clamp(0.0, 1.0);
+        let x = sx.min(cx);
+        let y = sy.min(cy);
+        let bw = (sx.max(cx) - x).max(0.03).min(1.0 - x);
+        let bh = (sy.max(cy) - y).max(0.03).min(1.0 - y);
+        self.project.watermark_box = [x, y, bw, bh];
+        self.project.watermark_enabled = true;
+        if self.project.watermark_mode == WatermarkMode::Off {
+            self.project.watermark_mode = WatermarkMode::Delogo;
+        }
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+    }
+
+    pub(crate) fn finish_box_drag(&mut self) {
+        if self.box_drag_start.take().is_some() {
+            if let Some(before) = self.box_before.take() {
+                if self.undo.len() >= 50 {
+                    self.undo.remove(0);
+                }
+                self.undo.push(before);
+                self.redo.clear();
+            }
+            self.box_draw_mode = false;
+            self.auto_save();
+            self.status = "Watermark box set. The same box is reused on every frame.".into();
+        }
+    }
+
+    pub(crate) fn edit_watermark(&mut self, f: impl FnOnce(&mut Project)) {
+        self.push_undo();
+        f(&mut self.project);
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
+    /// Trim quiet parts from the selected audio or video clip below the
+    /// threshold. Plain RMS loudness math on the cached PCM audio.
+    pub(crate) fn remove_silent_parts(&mut self) {
+        self.pause();
+        let Some(cid) = self.selected_clip else {
+            self.status = "Select an audio or video clip on the timeline first.".into();
+            return;
+        };
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else { return };
+        if !asset.has_audio {
+            self.status = "This clip has no audio to check.".into();
+            return;
+        }
+        if !self.bank.contains_key(&asset.id) {
+            self.load_audio_for(asset.id);
+        }
+        let Some(wav) = self.bank.get(&asset.id).cloned() else {
+            self.status = "Audio cache is not ready for this clip.".into();
+            return;
+        };
+        let threshold = self.silence_threshold_db;
+        let src_start = clip.in_point;
+        let src_end = (clip.in_point + clip.source_span()).min(wav.frames as f64 / wav.sample_rate.max(1) as f64);
+        if src_end <= src_start + 0.05 {
+            self.status = "Clip is too short to check.".into();
+            return;
+        }
+        let segs = find_sound_segments(&wav, src_start, src_end, threshold);
+        let total_kept: f64 = segs.iter().map(|(s, e)| e - s).sum();
+        let span = src_end - src_start;
+        if segs.is_empty() || span - total_kept < 0.08 {
+            self.status = format!("No silent parts found below {threshold:.0} dB in this clip.");
+            return;
+        }
+        self.push_undo();
+        match self.project.replace_with_sound_segments(cid, &segs) {
+            Some((_removed_src, removed_tl, first)) => {
+                self.selected_clip = Some(first);
+                self.dirty = true;
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                let total = self.total_duration();
+                if self.playhead > total {
+                    self.playhead = total;
+                }
+                self.sync_audio_if_playing();
+                self.auto_save();
+                self.status = format!("Removed {:.2} s of silent parts below {:.0} dB.", removed_tl, threshold);
+            }
+            None => {
+                self.undo.pop();
+                self.status = "Could not trim this clip.".into();
+            }
         }
     }
 
@@ -1117,9 +1315,9 @@ impl DogCutApp {
         match self.screen {
             Screen::Editor => self.queue_import(dropped),
             Screen::Home | Screen::NewVideo => {
-                if let Some(first) = dropped.iter().find(|p| is_video_path(p)).cloned() {
+                if let Some(first) = dropped.iter().find(|p| is_video_path(p) || is_image_path(p)).cloned() {
                     self.create_new_video(Some(first));
-                    let rest: Vec<PathBuf> = dropped.into_iter().filter(|p| is_video_path(p) || is_audio_path(p)).collect();
+                    let rest: Vec<PathBuf> = dropped.into_iter().filter(|p| is_video_path(p) || is_image_path(p) || is_audio_path(p)).collect();
                     if rest.len() > 1 {
                         self.queue_import(rest);
                     }
@@ -1348,7 +1546,7 @@ fn scan_user_videos(projects_dir: &Path) -> Vec<VideoFile> {
             if entry.path().extension().and_then(|e| e.to_str()) == Some("dogcut") {
                 if let Ok(p) = Project::load(&entry.path()) {
                     for a in p.assets {
-                        if is_video_path(&a.path) {
+                        if is_video_path(&a.path) || is_image_path(&a.path) {
                             if let Some(dir) = a.path.parent() {
                                 let dir = dir.to_path_buf();
                                 if !roots.contains(&dir) {
@@ -1367,7 +1565,7 @@ fn scan_user_videos(projects_dir: &Path) -> Vec<VideoFile> {
         let Ok(rd) = std::fs::read_dir(&root) else { continue };
         for entry in rd.flatten() {
             let path = entry.path();
-            if !path.is_file() || !is_video_path(&path) {
+            if !path.is_file() || !(is_video_path(&path) || is_image_path(&path)) {
                 continue;
             }
             if !seen.insert(path.clone()) {
@@ -1491,6 +1689,30 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
     app.set_tool_tab(ToolTab::Filters);
     run_frame(ctx, &mut app);
     out.push(("tab switch".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    // Removal tool clicks: auto-pick key colour from a clicked pixel, draw a
+    // watermark box once, and run the silent-parts tool.
+    app.set_tool_tab(ToolTab::GreenScreen);
+    let t = Instant::now();
+    app.begin_pick_color();
+    app.finish_pick_color([20, 190, 70]);
+    run_frame(ctx, &mut app);
+    out.push(("pick key colour".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    app.set_tool_tab(ToolTab::Watermark);
+    let t = Instant::now();
+    app.begin_draw_box();
+    app.begin_box_drag((0.60, 0.10));
+    app.apply_box_drag((0.90, 0.30));
+    app.finish_box_drag();
+    run_frame(ctx, &mut app);
+    out.push(("draw watermark box".into(), t.elapsed().as_secs_f64() * 1000.0));
+
+    app.set_tool_tab(ToolTab::Silence);
+    let t = Instant::now();
+    app.remove_silent_parts();
+    run_frame(ctx, &mut app);
+    out.push(("remove silent parts".into(), t.elapsed().as_secs_f64() * 1000.0));
 
     // Visit every screen, tab and panel once to catch runtime problems.
     app.add_text_overlay(OverlayKind::Text);

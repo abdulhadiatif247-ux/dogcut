@@ -1,7 +1,7 @@
-use crate::audio::{AudioBank, PcmWav, TimelineAudio};
+use crate::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use crate::export::{export_video, ExportOptions};
 use crate::media::{default_cache_dir, prepare_asset, preview_fps, proxy_audio_path, MediaTools};
-use crate::model::{OverlayKind, Project, StickerShape, TrackKind};
+use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use crate::preview::PreviewEngine;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +29,14 @@ pub struct SelfTestReport {
     pub proxy_fps: f64,
     pub preview_psnr_db: f64,
     pub overlay_ok: bool,
+    pub green_key_ok: bool,
+    pub color_key_ok: bool,
+    pub bg_remove_ok: bool,
+    pub photo_ok: bool,
+    pub watermark_ok: bool,
+    pub silence_ok: bool,
+    pub silence_before: f64,
+    pub silence_after: f64,
     pub timings: Vec<(String, f64)>,
 }
 
@@ -52,6 +60,12 @@ impl SelfTestReport {
             && self.preview_psnr_db >= 28.0
             && self.proxy_height >= 720
             && self.overlay_ok
+            && self.green_key_ok
+            && self.color_key_ok
+            && self.bg_remove_ok
+            && self.photo_ok
+            && self.watermark_ok
+            && self.silence_ok
     }
 }
 
@@ -238,6 +252,285 @@ pub fn ensure_sample(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     Ok((asset, audio_asset))
 }
 
+/// Make a short 640x360 clip with a solid background and a solid square
+/// subject. Used to test the removal tools without any outside files.
+fn make_sprite_clip(
+    tools: &MediaTools,
+    work_dir: &Path,
+    name: &str,
+    bg: &str,
+    fg: &str,
+) -> Result<PathBuf, String> {
+    let out = work_dir.join(name);
+    if !out.is_file() {
+        let bg_src = format!("color=c={bg}:s=640x360:r=30:d=0.8");
+        let fg_src = format!("color=c={fg}:s=160x160:r=30:d=0.8");
+        let out_s = out.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i", &bg_src,
+                "-f", "lavfi", "-i", &fg_src, "-filter_complex",
+                "[0:v][1:v]overlay=240:100[v]", "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "14", "-pix_fmt", "yuv420p", "-an", &out_s,
+            ],
+        )?;
+    }
+    Ok(out)
+}
+
+fn make_watermark_clip(tools: &MediaTools, work_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let out = work_dir.join(name);
+    if !out.is_file() {
+        let out_s = out.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i",
+                "color=c=0x606060:s=640x360:r=30:d=0.8", "-f", "lavfi", "-i",
+                "color=c=white:s=80x40:r=30:d=0.8", "-filter_complex",
+                "[0:v][1:v]overlay=530:20[v]", "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast",
+                "-crf", "14", "-pix_fmt", "yuv420p", "-an", &out_s,
+            ],
+        )?;
+    }
+    Ok(out)
+}
+
+fn export_sample_pixel(
+    tools: &MediaTools,
+    video: &Path,
+    work_dir: &Path,
+    tag: &str,
+    x: u32,
+    y: u32,
+) -> Result<[u8; 3], String> {
+    let png = work_dir.join(format!("sample-{tag}.png"));
+    let _ = std::fs::remove_file(&png);
+    run_ffmpeg(
+        tools,
+        &[
+            "-y", "-v", "error", "-ss", "0.2", "-i", &video.to_string_lossy(),
+            "-frames:v", "1", &png.to_string_lossy(),
+        ],
+    )?;
+    let img = image::open(&png).map_err(|e| format!("Could not read sample frame: {e}"))?.to_rgba8();
+    let _ = std::fs::remove_file(&png);
+    let p = img.get_pixel(x.min(img.width() - 1), y.min(img.height() - 1));
+    Ok([p[0], p[1], p[2]])
+}
+
+fn removal_project(asset: &crate::model::Asset, dur: f64) -> (Project, u64) {
+    let mut p = Project::new();
+    p.width = asset.width.max(2);
+    p.height = asset.height.max(2);
+    p.fps = 30;
+    let aid = p.add_asset(asset.clone());
+    let cid = p.add_clip(0, aid, 0.0, 0.0, dur.min(asset.duration), 0.0).expect("place removal clip");
+    (p, cid)
+}
+
+fn test_removal_tools(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, bool, bool, bool), String> {
+    let opts = ExportOptions::source(640, 360, 30);
+    // 1. Green screen (chroma key).
+    let green = make_sprite_clip(tools, work_dir, "sample-green.mp4", "0x00B140", "0xE6C8B0")?;
+    let g_asset = prepare_asset(tools, cache_dir, &green)?;
+    let (mut gp, gcid) = removal_project(&g_asset, 0.8);
+    if let Some(c) = gp.clip_mut(gcid) {
+        c.key_mode = KeyMode::Chroma;
+        c.key_color = [0, 177, 64];
+        c.key_tolerance = 0.35;
+        c.key_feather = 0.15;
+        c.key_spill = 0.6;
+    }
+    let out_green = work_dir.join("selftest-green.mp4");
+    let _ = std::fs::remove_file(&out_green);
+    export_video(tools, &gp, opts, &out_green, |_, _| {})
+        .map_err(|e| format!("Green screen export failed: {e}"))?;
+    let (gw, gh, _) = probe_video(tools, &out_green)?;
+    if gw != 640 || gh != 360 {
+        return Err(format!("Green screen export size is {gw}x{gh}."));
+    }
+    let corner = export_sample_pixel(tools, &out_green, work_dir, "green-corner", 10, 10)?;
+    let center = export_sample_pixel(tools, &out_green, work_dir, "green-center", 320, 180)?;
+    let green_key_ok = corner[0] < 70 && corner[1] < 70 && corner[2] < 70 && center[0] > 150;
+    if !green_key_ok {
+        return Err(format!("Green screen pixels wrong: corner {corner:?}, center {center:?}"));
+    }
+
+    // 2. Solid colour key (works on photos too, same keyer).
+    let solid = make_sprite_clip(tools, work_dir, "sample-solid.mp4", "0x2D4EB4", "0xE0C0A0")?;
+    let s_asset = prepare_asset(tools, cache_dir, &solid)?;
+    let (mut sp, scid) = removal_project(&s_asset, 0.8);
+    if let Some(c) = sp.clip_mut(scid) {
+        c.key_mode = KeyMode::Color;
+        c.key_color = [45, 78, 180];
+        c.key_tolerance = 0.35;
+        c.key_feather = 0.1;
+        c.key_spill = 0.0;
+    }
+    let out_solid = work_dir.join("selftest-solid.mp4");
+    let _ = std::fs::remove_file(&out_solid);
+    export_video(tools, &sp, opts, &out_solid, |_, _| {})
+        .map_err(|e| format!("Solid colour export failed: {e}"))?;
+    let corner = export_sample_pixel(tools, &out_solid, work_dir, "solid-corner", 10, 10)?;
+    let center = export_sample_pixel(tools, &out_solid, work_dir, "solid-center", 320, 180)?;
+    let color_key_ok = corner[0] < 70 && corner[1] < 70 && corner[2] < 70 && center[0] > 140;
+    if !color_key_ok {
+        return Err(format!("Solid colour pixels wrong: corner {corner:?}, center {center:?}"));
+    }
+
+    // 3. Background remover (edge-colour cutout).
+    let plain = make_sprite_clip(tools, work_dir, "sample-plain.mp4", "0x3A3A3A", "0xD8A8A8")?;
+    let p_asset = prepare_asset(tools, cache_dir, &plain)?;
+    let (mut pp, pcid) = removal_project(&p_asset, 0.8);
+    if let Some(c) = pp.clip_mut(pcid) {
+        c.key_mode = KeyMode::Background;
+        c.key_tolerance = 0.1;
+        c.key_feather = 0.2;
+    }
+    let out_bg = work_dir.join("selftest-bgremove.mp4");
+    let _ = std::fs::remove_file(&out_bg);
+    export_video(tools, &pp, opts, &out_bg, |_, _| {})
+        .map_err(|e| format!("Background remover export failed: {e}"))?;
+    let corner = export_sample_pixel(tools, &out_bg, work_dir, "bg-corner", 10, 10)?;
+    let center = export_sample_pixel(tools, &out_bg, work_dir, "bg-center", 320, 180)?;
+    let bg_remove_ok = corner[0] < 70 && corner[1] < 70 && corner[2] < 70 && center[0] > 140;
+    if !bg_remove_ok {
+        return Err(format!("Background remover pixels wrong: corner {corner:?}, center {center:?}"));
+    }
+    // 4. Photo import: a PNG photo becomes a still clip and the same colour
+    // keyer removes its solid background in the exported MP4.
+    let photo = work_dir.join("sample-photo.png");
+    if !photo.is_file() {
+        let out_s = photo.to_string_lossy().to_string();
+        let bg_src = "color=c=0x2D4EB4:s=640x360:d=0.1";
+        let fg_src = "color=c=0xE0C0A0:s=160x160:d=0.1";
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i", bg_src, "-f", "lavfi", "-i", fg_src,
+                "-filter_complex", "[0:v][1:v]overlay=240:100[v]", "-map", "[v]", "-frames:v", "1",
+                &out_s,
+            ],
+        )?;
+    }
+    let ph_asset = prepare_asset(tools, cache_dir, &photo)?;
+    if !ph_asset.is_image || ph_asset.kind != TrackKind::Video {
+        return Err("Photo import did not make a still image clip.".into());
+    }
+    let (mut php, phcid) = removal_project(&ph_asset, 0.8);
+    if let Some(c) = php.clip_mut(phcid) {
+        c.key_mode = KeyMode::Color;
+        c.key_color = [45, 78, 180];
+        c.key_tolerance = 0.35;
+        c.key_feather = 0.1;
+        c.key_spill = 0.0;
+    }
+    let out_photo = work_dir.join("selftest-photo.mp4");
+    let _ = std::fs::remove_file(&out_photo);
+    export_video(tools, &php, opts, &out_photo, |_, _| {})
+        .map_err(|e| format!("Photo colour removal export failed: {e}"))?;
+    let corner = export_sample_pixel(tools, &out_photo, work_dir, "photo-corner", 10, 10)?;
+    let center = export_sample_pixel(tools, &out_photo, work_dir, "photo-center", 320, 180)?;
+    let photo_ok = corner[0] < 70 && corner[1] < 70 && corner[2] < 70 && center[0] > 140;
+    if !photo_ok {
+        return Err(format!("Photo colour removal pixels wrong: corner {corner:?}, center {center:?}"));
+    }
+    Ok((green_key_ok, color_key_ok, bg_remove_ok, photo_ok))
+}
+
+fn test_watermark_exports(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<bool, String> {
+    let wm = make_watermark_clip(tools, work_dir, "sample-watermark.mp4")?;
+    let asset = prepare_asset(tools, cache_dir, &wm)?;
+    let opts = ExportOptions::source(640, 360, 30);
+    // Box around the white 80x40 patch at 530,20.
+    let bx = [0.80, 0.03, 0.18, 0.16];
+    for (label, mode, tag) in [
+        ("delogo", WatermarkMode::Delogo, "wm-delogo"),
+        ("blur fill", WatermarkMode::Blur, "wm-blur"),
+        ("clone fill", WatermarkMode::Clone, "wm-clone"),
+    ] {
+        let (mut p, _) = removal_project(&asset, 0.8);
+        p.watermark_enabled = true;
+        p.watermark_mode = mode;
+        p.watermark_box = bx;
+        let out = work_dir.join(format!("selftest-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, &p, opts, &out, |_, _| {})
+            .map_err(|e| format!("Watermark {label} export failed: {e}"))?;
+        let (w, h, _) = probe_video(tools, &out)?;
+        if w != 640 || h != 360 {
+            return Err(format!("Watermark {label} export size is {w}x{h}."));
+        }
+        let px = export_sample_pixel(tools, &out, work_dir, tag, 570, 40)?;
+        if px[0] > 215 || px[1] > 215 || px[2] > 215 {
+            return Err(format!("Watermark {label} did not cover the white patch: pixel {px:?}"));
+        }
+    }
+    Ok(true)
+}
+
+fn test_silence_tool(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, f64, f64), String> {
+    let clip_path = work_dir.join("sample-silence.mp4");
+    if !clip_path.is_file() {
+        let s = clip_path.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i",
+                "color=c=0x404040:s=640x360:r=30:d=2", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6", "-f", "lavfi", "-i",
+                "anullsrc=r=48000:cl=mono:d=0.8", "-f", "lavfi", "-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.6", "-filter_complex",
+                "[1:a][2:a][3:a]concat=n=3:v=0:a=1[a]", "-map", "0:v", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", &s,
+            ],
+        )?;
+    }
+    let asset = prepare_asset(tools, cache_dir, &clip_path)?;
+    let (mut p, cid) = removal_project(&asset, 2.0);
+    let before = p.total_duration();
+    let wav = PcmWav::open(&proxy_audio_path(cache_dir, &asset))
+        .map_err(|e| format!("Silence test could not read audio: {e}"))?;
+    let clip = p.clip(cid).cloned().ok_or("Silence test clip missing")?;
+    let segs = find_sound_segments(&wav, clip.in_point, clip.in_point + clip.source_span(), -40.0);
+    if segs.len() < 2 {
+        return Err(format!("Silence test found only {} loud part(s)", segs.len()));
+    }
+    let (removed_src, _removed_tl, first) = p
+        .replace_with_sound_segments(cid, &segs)
+        .ok_or("Silence test could not trim the clip")?;
+    let _ = first;
+    let _ = removed_src;
+    let after = p.total_duration();
+    if before - after < 0.4 || after > 1.8 {
+        return Err(format!("Silence removal changed {before:.2}s to {after:.2}s"));
+    }
+    let out = work_dir.join("selftest-silence.mp4");
+    let _ = std::fs::remove_file(&out);
+    export_video(tools, &p, ExportOptions::source(640, 360, 30), &out, |_, _| {})
+        .map_err(|e| format!("Silence-trimmed export failed: {e}"))?;
+    let (w, h, _) = probe_video(tools, &out)?;
+    if w != 640 || h != 360 {
+        return Err(format!("Silence export size is {w}x{h}."));
+    }
+    Ok((true, before, after))
+}
+
 /// End-to-end test with generated 1080p media. It checks import, preview
 /// frames and quality, audio mixing, export sizes, export quality against the
 /// source (PSNR, SSIM, bitrate) and action handling times. Used in CI.
@@ -384,6 +677,12 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         return Err(format!("Overlay export size is {ow}x{oh}, expected 1920x1080."));
     }
 
+    // --- Removal tools: green screen, solid colour, background, watermark
+    // and silence. Each one exports a real MP4 and checks a sample pixel.
+    let (green_key_ok, color_key_ok, bg_remove_ok, photo_ok) = test_removal_tools(tools, cache_dir, work_dir)?;
+    let watermark_ok = test_watermark_exports(tools, cache_dir, work_dir)?;
+    let (silence_ok, silence_before, silence_after) = test_silence_tool(tools, cache_dir, work_dir)?;
+
     Ok(SelfTestReport {
         import_ok: true,
         preview_frames: frames,
@@ -405,6 +704,14 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         proxy_fps: preview_fps(asset.fps),
         preview_psnr_db,
         overlay_ok: true,
+        green_key_ok,
+        color_key_ok,
+        bg_remove_ok,
+        photo_ok,
+        watermark_ok,
+        silence_ok,
+        silence_before,
+        silence_after,
         timings,
     })
 }
@@ -418,7 +725,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -438,6 +745,14 @@ pub fn format_report(r: &SelfTestReport) -> String {
         r.export_psnr_db,
         r.export_ssim,
         if r.overlay_ok { "ok" } else { "failed" },
+        if r.green_key_ok { "ok" } else { "failed" },
+        if r.color_key_ok { "ok" } else { "failed" },
+        if r.bg_remove_ok { "ok" } else { "failed" },
+        if r.photo_ok { "ok" } else { "failed" },
+        if r.watermark_ok { "ok" } else { "failed" },
+        r.silence_before,
+        r.silence_after,
+        if r.silence_ok { "ok" } else { "failed" },
         if r.font_found { "ok (built-in font, PNG overlay, no external text filter)" } else { "failed" },
         times,
         if r.passed() { "PASS" } else { "FAIL" }

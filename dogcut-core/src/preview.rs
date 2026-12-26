@@ -1,5 +1,6 @@
+use crate::keyer::apply_keyer_rgba;
 use crate::media::{preview_fps, proxy_video_path};
-use crate::model::{Clip, Project, TrackKind};
+use crate::model::{Clip, KeyMode, Project, TrackKind};
 use image::{imageops, ImageFormat, RgbaImage};
 use memmap2::Mmap;
 use std::collections::HashMap;
@@ -131,6 +132,19 @@ impl PreviewEngine {
             let (iw, ih) = frame.dimensions();
             if iw == 0 || ih == 0 {
                 continue;
+            }
+
+            if clip.key_mode != KeyMode::None {
+                apply_keyer_rgba(
+                    frame.as_mut(),
+                    iw,
+                    ih,
+                    clip.key_mode,
+                    clip.key_color,
+                    clip.key_tolerance,
+                    clip.key_feather,
+                    clip.key_spill,
+                );
             }
 
             apply_look(&mut frame, clip, height);
@@ -265,18 +279,21 @@ fn blit(canvas: &mut RgbaImage, src: &RgbaImage, ox: i64, oy: i64, alpha: f32) {
     if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let full = (alpha - 1.0).abs() < 0.001;
     for y in y0..y1 {
         for x in x0..x1 {
             let sx = (x - ox) as u32;
             let sy = (y - oy) as u32;
             let s = src.get_pixel(sx, sy);
+            let a = alpha * (s[3] as f32 / 255.0);
+            if a <= 0.001 {
+                continue;
+            }
             let d = canvas.get_pixel_mut(x as u32, y as u32);
-            if full {
+            if a >= 0.999 {
                 *d = *s;
             } else {
                 for c in 0..3 {
-                    d[c] = (s[c] as f32 * alpha + d[c] as f32 * (1.0 - alpha)).round().clamp(0.0, 255.0) as u8;
+                    d[c] = (s[c] as f32 * a + d[c] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
                 }
                 d[3] = 255;
             }

@@ -169,6 +169,68 @@ fn soft_limit(x: f32) -> f32 {
     }
 }
 
+/// Find the parts of a source range that are louder than `threshold_db`.
+/// Uses 50 ms loudness windows and closes gaps shorter than 0.12 s. Plain RMS
+/// math, no model.
+pub fn find_sound_segments(
+    wav: &PcmWav,
+    start: f64,
+    end: f64,
+    threshold_db: f32,
+) -> Vec<(f64, f64)> {
+    let rate = wav.sample_rate.max(1) as f64;
+    let f0 = (start.max(0.0) * rate).round() as i64;
+    let f1 = (end * rate).round().max(0.0) as i64;
+    let f1 = f1.min(wav.frames as i64);
+    if f1 <= f0 {
+        return Vec::new();
+    }
+    let win = ((rate * 0.05).round() as i64).max(1);
+    let threshold = 10f32.powf(threshold_db.clamp(-80.0, 0.0) / 20.0);
+    let channels = wav.channels;
+    let mut segments: Vec<(f64, f64)> = Vec::new();
+    let mut cur: Option<(f64, f64)> = None;
+    let mut pos = f0;
+    while pos < f1 {
+        let next = (pos + win).min(f1);
+        let mut sum = 0.0f64;
+        let mut count = 0u64;
+        for frame in pos..next {
+            for ch in 0..channels {
+                let s = wav.sample(frame, ch) as f64;
+                sum += s * s;
+                count += 1;
+            }
+        }
+        let rms = if count > 0 { (sum / count as f64).sqrt() as f32 } else { 0.0 };
+        let loud = rms >= threshold;
+        let ws = pos as f64 / rate;
+        let we = next as f64 / rate;
+        if loud {
+            let merge = cur.as_ref().map(|(_, e)| ws - *e <= 0.12).unwrap_or(false);
+            if merge {
+                if let Some(c) = cur.as_mut() {
+                    c.1 = we;
+                }
+            } else {
+                if let Some(done) = cur.take() {
+                    if done.1 - done.0 >= 0.04 {
+                        segments.push(done);
+                    }
+                }
+                cur = Some((ws, we));
+            }
+        }
+        pos = next;
+    }
+    if let Some(done) = cur {
+        if done.1 - done.0 >= 0.04 {
+            segments.push(done);
+        }
+    }
+    segments
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +262,42 @@ mod tests {
         file.write_all(&b).unwrap();
         drop(file);
         Arc::new(PcmWav::open(&path).unwrap())
+    }
+
+    #[test]
+    fn silence_windows_find_loud_parts() {
+        // 48 kHz stereo: 0.5 s tone, 0.5 s silence, 0.5 s tone.
+        let frames = 24000usize * 3;
+        let data_len = frames * 4;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&48000u32.to_le_bytes());
+        b.extend_from_slice(&(48000u32 * 4).to_le_bytes());
+        b.extend_from_slice(&4u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&(data_len as u32).to_le_bytes());
+        for i in 0..frames {
+            let loud = i < 24000 || i >= 48000;
+            let v: i16 = if loud { 16000 } else { 0 };
+            b.extend_from_slice(&v.to_le_bytes());
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let path = std::env::temp_dir().join(format!("dogcut-silence-test-{}.wav", std::process::id()));
+        std::fs::write(&path, &b).unwrap();
+        let wav = PcmWav::open(&path).unwrap();
+        let segs = find_sound_segments(&wav, 0.0, 1.5, -40.0);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(segs.len(), 2, "segments: {segs:?}");
+        assert!((segs[0].0 - 0.0).abs() < 0.06);
+        assert!((segs[0].1 - 0.5).abs() < 0.06);
+        assert!((segs[1].0 - 1.0).abs() < 0.06);
+        assert!((segs[1].1 - 1.5).abs() < 0.06);
     }
 
     #[test]

@@ -66,7 +66,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.2.0-windows-x64.zip"
+          $zip = "dist/DogCut-0.2.1-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -74,29 +74,28 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.2.0-windows-x64
-          path: dist/DogCut-0.2.0-windows-x64.zip
+          name: DogCut-0.2.1-windows-x64
+          path: dist/DogCut-0.2.1-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.0
-          name: DogCut 0.2.0 - New layout and high quality export
+          tag_name: v0.2.1
+          name: DogCut 0.2.1 - Removal tools
           body: |
-            DogCut 0.2.0 for Windows x64.
+            DogCut 0.2.1 for Windows x64.
 
-            - Home screen with your projects and a New video button. The editor opens in the same window.
-            - New CapCut-style layout: top bar, left tool column, media panel, preview player, right inspector and bottom timeline.
-            - Video quality fix: preview is 720p at the source frame rate (up to 30 fps). Export reads the original files, keeps the source resolution and frame rate, and uses H.264 CRF 16 with preset medium. No watermark.
-            - Left tools: Media, Audio, Text, Stickers, Effects, Transitions, Captions, Filters. All are local and manual. No AI features.
-            - Text, captions and stickers are rendered in DogCut with an embedded font and appear in the preview and the exported MP4.
-            - Right inspector: Details, Video, Audio, Speed, Animation, Adjust.
-            - Timeline clip thumbnails, zoom slider, trim, split, move, delete, snap, undo/redo, save/open, preview with audio, export.
-            - DogCut dog logo in the top bar and as the window icon.
-            - No account, no login, no ads, no watermark, no paywall, no telemetry. GPLv3.
+            - Green screen remover: pure Rust chroma key with colour pick from the preview, tolerance, spill suppression and edge feathering. Live preview and exported MP4.
+            - Colour remover: the same keyer for any solid colour, on video and photos. Photos (JPG, PNG, BMP, WebP) can be imported as 5 second clips.
+            - Background remover: edge-colour cutout. Samples the frame edge colours, builds a colour range and cuts near colours with feather. Plain math, no AI model. Best on simple or plain backgrounds; the UI says so.
+            - Watermark remover: fixed box drawn once on the preview and reused on every frame. FFmpeg delogo, blur fill and clone fill modes. Applied to the exported video.
+            - Remove silent parts: trims quiet parts below a loudness threshold from the selected clip and closes the gap. Plain RMS math.
+            - New tools in the left tool column next to Effects: Green, Colour, BG, Watermark, Silence.
+            - Same CapCut-style layout, dog logo, fast native Rust app, no Electron and no web view. No AI of any kind, no models, no downloads.
+            - Self-test on Windows CI exports a synthetic green-screen clip, solid-colour clip, plain-background clip, three watermark modes and a silence-trimmed clip, and checks the output pixels.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.2.0-windows-x64.zip
+          files: dist/DogCut-0.2.1-windows-x64.zip
           fail_on_unmatched_files: true

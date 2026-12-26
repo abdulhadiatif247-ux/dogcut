@@ -243,7 +243,7 @@ impl DogCutApp {
                         ui.add_space(20.0);
                         ui.label(egui::RichText::new("New video").size(22.0).strong().color(TEXT));
                         ui.label(
-                            egui::RichText::new("Pick a video from your computer. Then click New.")
+                            egui::RichText::new("Pick a video or photo from your computer. Then click New.")
                                 .size(12.5)
                                 .color(TEXT_3),
                         );
@@ -342,7 +342,7 @@ impl DogCutApp {
                 }
                 if browse {
                     let picked = rfd::FileDialog::new()
-                        .add_filter("Video", &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp"])
+                        .add_filter("Video and photo", &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "jpg", "jpeg", "png", "bmp", "webp"])
                         .pick_file();
                     if let Some(path) = picked {
                         create = Some(path);

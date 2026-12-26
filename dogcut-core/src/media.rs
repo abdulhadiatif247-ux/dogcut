@@ -196,6 +196,14 @@ fn run_ffmpeg(tools: &MediaTools, args: &[&OsStr], what: &str) -> Result<(), Str
     }
 }
 
+/// True for still image files that DogCut imports as photo clips.
+pub fn is_image_path(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("jpg" | "jpeg" | "png" | "bmp" | "webp")
+    )
+}
+
 /// Read a media file, make a small preview copy and an audio copy if needed.
 /// Existing cache entries are reused, so opening a project again is fast.
 pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Result<Asset, String> {
@@ -238,7 +246,14 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
         .and_then(|s| s.parse().ok())
         .unwrap_or(0.0);
 
-    let (kind, duration, width, height, fps) = if let Some(v) = video {
+    let is_image = is_image_path(&canonical);
+    let (kind, duration, width, height, fps, is_image) = if is_image {
+        let v = video.ok_or_else(|| format!("{} is not a supported image.", path.display()))?;
+        let width = v.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let height = v.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+        // A photo becomes a 5 second still clip on the timeline.
+        (TrackKind::Video, 5.0, width, height, 30.0, true)
+    } else if let Some(v) = video {
         let width = v.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
         let height = v.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
         let vdur: f64 = v
@@ -252,9 +267,9 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
             .and_then(parse_rate)
             .or_else(|| v.get("r_frame_rate").and_then(Value::as_str).and_then(parse_rate))
             .unwrap_or(30.0);
-        (TrackKind::Video, vdur, width, height, fps)
+        (TrackKind::Video, vdur, width, height, fps, false)
     } else if audio.is_some() {
-        (TrackKind::Audio, fmt_dur, 0, 0, 0.0)
+        (TrackKind::Audio, fmt_dur, 0, 0, 0.0, false)
     } else {
         return Err(format!("{} has no video or audio stream.", path.display()));
     };
@@ -266,29 +281,48 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
         return Err(format!("{} has an unsupported frame size.", path.display()));
     }
 
-    let has_audio = audio.is_some();
+    let has_audio = if is_image { false } else { audio.is_some() };
 
     if kind == TrackKind::Video {
         let proxy = dir.join("proxy.mjpeg");
-        let fps = preview_fps(fps);
-        // Keep the source frame rate (up to 30 fps), scale with Lanczos and
-        // encode at high JPEG quality so the preview stays sharp.
-        let filter = format!("fps={fps:.6},scale=-2:{PROXY_HEIGHT}:flags=lanczos");
-        let args: Vec<std::ffi::OsString> = vec![
-            "-y".into(),
-            "-v".into(),
-            "error".into(),
-            "-i".into(),
-            canonical.as_os_str().to_os_string(),
-            "-an".into(),
-            "-vf".into(),
-            filter.into(),
-            "-c:v".into(),
-            "mjpeg".into(),
-            "-q:v".into(),
-            "2".into(),
-            proxy.as_os_str().to_os_string(),
-        ];
+        let args: Vec<std::ffi::OsString> = if is_image {
+            vec![
+                "-y".into(),
+                "-v".into(),
+                "error".into(),
+                "-i".into(),
+                canonical.as_os_str().to_os_string(),
+                "-frames:v".into(),
+                "1".into(),
+                "-vf".into(),
+                format!("scale=-2:{PROXY_HEIGHT}:flags=lanczos").into(),
+                "-c:v".into(),
+                "mjpeg".into(),
+                "-q:v".into(),
+                "2".into(),
+                proxy.as_os_str().to_os_string(),
+            ]
+        } else {
+            let fps = preview_fps(fps);
+            // Keep the source frame rate (up to 30 fps), scale with Lanczos and
+            // encode at high JPEG quality so the preview stays sharp.
+            let filter = format!("fps={fps:.6},scale=-2:{PROXY_HEIGHT}:flags=lanczos");
+            vec![
+                "-y".into(),
+                "-v".into(),
+                "error".into(),
+                "-i".into(),
+                canonical.as_os_str().to_os_string(),
+                "-an".into(),
+                "-vf".into(),
+                filter.into(),
+                "-c:v".into(),
+                "mjpeg".into(),
+                "-q:v".into(),
+                "2".into(),
+                proxy.as_os_str().to_os_string(),
+            ]
+        };
         let arg_refs: Vec<&OsStr> = args.iter().map(|s| s.as_os_str()).collect();
         run_ffmpeg(tools, &arg_refs, "video preview")?;
     }
@@ -329,6 +363,7 @@ pub fn prepare_asset(tools: &MediaTools, cache_dir: &Path, path: &Path) -> Resul
         fps,
         has_audio,
         cache_key: key,
+        is_image,
     };
     let text = serde_json::to_string_pretty(&asset).map_err(|e| e.to_string())?;
     std::fs::write(&meta_path, text).map_err(|e| format!("Could not save media cache: {e}"))?;

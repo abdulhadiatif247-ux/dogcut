@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod export;
+pub mod keyer;
 pub mod media;
 pub mod model;
 pub mod preview;

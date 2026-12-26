@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 2;
+pub const PROJECT_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +31,52 @@ pub struct Asset {
     pub fps: f64,
     pub has_audio: bool,
     pub cache_key: String,
+    /// Still photo imported as a clip.
+    #[serde(default)]
+    pub is_image: bool,
+}
+
+fn default_key_color() -> [u8; 3] {
+    [0, 177, 64]
+}
+
+fn default_key_tolerance() -> f32 {
+    0.35
+}
+
+fn default_key_feather() -> f32 {
+    0.15
+}
+
+fn default_key_spill() -> f32 {
+    0.6
+}
+
+/// Colour key mode on a clip. Chroma is the green screen tool, Color is the
+/// any-solid-colour tool and Background is the edge-colour cutout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyMode {
+    #[default]
+    None,
+    Chroma,
+    Color,
+    Background,
+}
+
+/// Watermark remover mode for the whole project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WatermarkMode {
+    #[default]
+    Off,
+    Delogo,
+    Blur,
+    Clone,
+}
+
+fn default_watermark_box() -> [f32; 4] {
+    [0.76, 0.04, 0.18, 0.12]
 }
 
 fn one() -> f32 {
@@ -83,6 +129,17 @@ pub struct Clip {
     /// Blur strength. 0.0 is sharp.
     #[serde(default)]
     pub blur: f32,
+    /// Colour key / background remover settings.
+    #[serde(default)]
+    pub key_mode: KeyMode,
+    #[serde(default = "default_key_color")]
+    pub key_color: [u8; 3],
+    #[serde(default = "default_key_tolerance")]
+    pub key_tolerance: f32,
+    #[serde(default = "default_key_feather")]
+    pub key_feather: f32,
+    #[serde(default = "default_key_spill")]
+    pub key_spill: f32,
 }
 
 impl Clip {
@@ -170,6 +227,13 @@ pub struct Project {
     pub assets: Vec<Asset>,
     #[serde(default)]
     pub overlays: Vec<Overlay>,
+    /// Watermark remover settings for the whole video.
+    #[serde(default)]
+    pub watermark_enabled: bool,
+    #[serde(default)]
+    pub watermark_mode: WatermarkMode,
+    #[serde(default = "default_watermark_box")]
+    pub watermark_box: [f32; 4],
     pub next_id: u64,
 }
 
@@ -190,6 +254,9 @@ impl Project {
             tracks: Vec::new(),
             assets: Vec::new(),
             overlays: Vec::new(),
+            watermark_enabled: false,
+            watermark_mode: WatermarkMode::Off,
+            watermark_box: default_watermark_box(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -296,8 +363,71 @@ impl Project {
             contrast: 1.0,
             saturation: 1.0,
             blur: 0.0,
+            key_mode: KeyMode::None,
+            key_color: default_key_color(),
+            key_tolerance: default_key_tolerance(),
+            key_feather: default_key_feather(),
+            key_spill: default_key_spill(),
         });
         Some(id)
+    }
+
+    /// Trim silence from one clip. `segments` are source-time ranges to keep.
+    /// The kept parts stay in place and later clips on the same track move
+    /// left to close the gap. Returns (removed source seconds, removed timeline
+    /// seconds, first new clip id).
+    pub fn replace_with_sound_segments(
+        &mut self,
+        clip_id: u64,
+        segments: &[(f64, f64)],
+    ) -> Option<(f64, f64, u64)> {
+        let (ti, ci) = self.locate_clip(clip_id)?;
+        let clip = self.tracks[ti].clips[ci].clone();
+        if segments.is_empty() {
+            return None;
+        }
+        let speed = clip.speed.max(0.01) as f64;
+        let old_end = clip.end();
+        let old_span = clip.source_span();
+        let mut cursor = clip.start;
+        let mut new_clips = Vec::new();
+        let mut first_id = 0u64;
+        let mut kept_source = 0.0;
+        for (i, (s, e)) in segments.iter().enumerate() {
+            let len = ((e - s) / speed).max(0.03);
+            kept_source += (e - s).max(0.0);
+            let mut c = clip.clone();
+            c.id = self.new_id();
+            if i == 0 {
+                first_id = c.id;
+            }
+            c.in_point = *s;
+            c.duration = len;
+            c.start = cursor;
+            if i > 0 {
+                c.fade_in = 0.0;
+            }
+            if i + 1 < segments.len() {
+                c.fade_out = 0.0;
+            }
+            c.fade_in = c.fade_in.min((len * 0.45) as f32);
+            c.fade_out = c.fade_out.min((len * 0.45) as f32);
+            cursor += len;
+            new_clips.push(c);
+        }
+        let new_end = cursor;
+        let removed_tl = (old_end - new_end).max(0.0);
+        let removed_src = (old_span - kept_source).max(0.0);
+        self.tracks[ti].clips.splice(ci..ci + 1, new_clips);
+        if removed_tl > 0.0001 {
+            for c in self.tracks[ti].clips.iter_mut() {
+                if c.start >= old_end - 1e-4 {
+                    c.start = (c.start - removed_tl).max(new_end);
+                }
+            }
+        }
+        self.tracks[ti].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Some((removed_src, removed_tl, first_id))
     }
 
     /// Place a new asset at the end of the first compatible track.
@@ -536,6 +666,7 @@ mod tests {
             fps: 30.0,
             has_audio: true,
             cache_key: format!("key{id}"),
+            is_image: false,
         }
     }
 
