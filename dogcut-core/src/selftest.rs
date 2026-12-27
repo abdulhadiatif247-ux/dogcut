@@ -1604,4 +1604,5 @@ mod tests {
         let s = "SSIM Y:0.99 U:0.99 V:0.99 All:0.987654 (20.1)";
         assert!((parse_ssim(s).unwrap() - 0.987654).abs() < 1e-6);
     }
+
 }

@@ -979,15 +979,6 @@ fn tail_build(
         tail.push(format!("sendcmd=f={name}"));
         tail.push(format!("gblur@an{vn}=sigma=0:steps=2"));
     }
-    let mx = at.mul(&at.zx);
-    let my = at.mul(&at.zy);
-    if mx.is_some() || my.is_some() {
-        let zx = mx.unwrap_or_else(|| "1".to_string());
-        let zy = my.unwrap_or_else(|| "1".to_string());
-        tail.push(format!(
-            "scale=w='max(2,trunc(iw*{zx}/2)*2)':h='max(2,trunc(ih*{zy}/2)*2)':eval=frame:flags=lanczos"
-        ));
-    }
     if !keyed {
         if clip.fade_in > 0.001 {
             let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
@@ -1005,6 +996,19 @@ fn tail_build(
     if let Some(d) = crate::anim::quick_fade_out_secs(clip) {
         let st = (clip.duration - d as f64).max(0.0);
         tail.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+    }
+    // Dynamic resize goes LAST: the frame size changes every frame, so no
+    // size-dependent filter may follow it. Only overlay consumes [vN] and it
+    // accepts variable overlay sizes (newer FFmpeg refuses size changes after
+    // filters such as fade that do not reinitialize).
+    let mx = at.mul(&at.zx);
+    let my = at.mul(&at.zy);
+    if mx.is_some() || my.is_some() {
+        let zx = mx.unwrap_or_else(|| "1".to_string());
+        let zy = my.unwrap_or_else(|| "1".to_string());
+        tail.push(format!(
+            "scale=w='max(2,trunc(iw*{zx}/2)*2)':h='max(2,trunc(ih*{zy}/2)*2)':eval=frame:flags=lanczos"
+        ));
     }
     tail.push(format!("setpts=PTS+{}/TB", fmt(clip.start)));
     Ok(tail)
