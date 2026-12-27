@@ -4,7 +4,9 @@ use crate::media::{default_cache_dir, prepare_asset, preview_fps, proxy_audio_pa
 use crate::model::{KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use crate::preview::PreviewEngine;
 use crate::process::{hidden_command, ConsoleGuard};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Instant;
 
 #[derive(Clone, Debug)]
@@ -41,6 +43,9 @@ pub struct SelfTestReport {
     pub empty_flow_ok: bool,
     pub text_styles_ok: bool,
     pub text_keyframes_ok: bool,
+    pub anim_video_ok: bool,
+    pub anim_text_ok: bool,
+    pub anim_controls_ok: bool,
     pub library_ok: bool,
     pub no_console_ok: bool,
     pub no_console_error: Option<String>,
@@ -77,6 +82,9 @@ impl SelfTestReport {
             && self.empty_flow_ok
             && self.text_styles_ok
             && self.text_keyframes_ok
+            && self.anim_video_ok
+            && self.anim_text_ok
+            && self.anim_controls_ok
             && self.library_ok
             && self.no_console_ok
     }
@@ -795,6 +803,449 @@ fn test_text_export_checks(
     Ok((true, true))
 }
 
+
+// ---------------------------------------------------------------------------
+// 0.3.1 animation checks: every preset must change the exported frames.
+// ---------------------------------------------------------------------------
+
+/// Decode selected frame indices from an MP4 as raw RGB24 (one ffmpeg pipe).
+fn decode_sample_frames(
+    tools: &MediaTools,
+    video: &Path,
+    w: u32,
+    h: u32,
+    frames: &[usize],
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut child = hidden_command(&tools.ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &video.to_string_lossy(),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Could not start frame decoder: {e}"))?;
+    let mut out = child.stdout.take().ok_or("No decoder pipe")?;
+    let fs = (w * h * 3) as usize;
+    let mut buf = vec![0u8; fs];
+    let maxf = frames.iter().copied().max().unwrap_or(0);
+    let mut got: Vec<Vec<u8>> = Vec::new();
+    for fi in 0..=maxf {
+        if out.read_exact(&mut buf).is_err() {
+            break;
+        }
+        if frames.contains(&fi) {
+            got.push(buf.clone());
+        }
+    }
+    drop(out);
+    let _ = child.wait();
+    if got.len() != frames.len() {
+        return Err(format!(
+            "Could only decode {} of {} sample frames from {}.",
+            got.len(),
+            frames.len(),
+            video.display()
+        ));
+    }
+    Ok(got)
+}
+
+fn raw_frame_diff(a: &[u8], b: &[u8]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 255.0;
+    }
+    let sum: f64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(x, y)| (*x as i32 - *y as i32).abs() as f64)
+        .sum();
+    sum / a.len() as f64
+}
+
+/// Centroid X and bright pixel count of one RGB24 frame (white text on black).
+fn frame_centroid(frame: &[u8], w: u32) -> (f64, usize) {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for (i, px) in frame.chunks_exact(3).enumerate() {
+        if px[0].max(px[1]).max(px[2]) > 50 {
+            sum += (i as u32 % w) as f64;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        (0.0, 0)
+    } else {
+        (sum / count as f64, count)
+    }
+}
+
+fn test_animation_export_checks(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, bool, bool), String> {
+    use crate::anim;
+    const W: u32 = 640;
+    const H: u32 = 360;
+    const FPS: u32 = 30;
+    const SLOT: f64 = 0.5;
+    const SLOT_FRAMES: usize = 15;
+    const N: usize = 24;
+    let plain_clip = work_dir.join("sample-plain.mp4");
+    if !plain_clip.is_file() {
+        return Err("Plain sample clip is missing for the animation test.".into());
+    }
+    let asset = prepare_asset(tools, cache_dir, &plain_clip)?;
+    let opts = ExportOptions::source(W, H, FPS);
+    // Three sample frames per 0.5 s slot: start, middle, end.
+    let mut sample_frames: Vec<usize> = Vec::new();
+    for i in 0..N {
+        for off in [3usize, 7, 12] {
+            sample_frames.push(i * SLOT_FRAMES + off);
+        }
+    }
+
+    let export_raw = |tag: &str, p: &Project| -> Result<Vec<Vec<u8>>, String> {
+        let out = work_dir.join(format!("selftest-anim-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, opts, &out, |_, _| {})
+            .map_err(|e| format!("Animation export '{tag}' failed: {e}"))?;
+        let res = decode_sample_frames(tools, &out, W, H, &sample_frames)
+            .map_err(|e| format!("Animation export '{tag}': {e}"))?;
+        let _ = std::fs::remove_file(&out);
+        Ok(res)
+    };
+
+    // ---- Video clip presets: 24 sequential 0.5 s clips per sub-tab. ----
+    let video_project = |kind: Option<(u8, u32)>| -> Project {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        p.add_track(TrackKind::Video);
+        let aid = p.add_asset(asset.clone());
+        for i in 0..N {
+            if let Some(cid) = p.add_clip(0, aid, i as f64 * SLOT, 0.0, SLOT, 1.0) {
+                if let Some(c) = p.clip_mut(cid) {
+                    c.fade_in = 0.0;
+                    c.fade_out = 0.0;
+                    if let Some((sub, id)) = kind {
+                        let id = i as u32 + 1;
+                        let _ = id;
+                        match sub {
+                            0 => {
+                                c.anim_in = i as u32 + 1;
+                                c.anim_dur_in = 0.6;
+                                c.anim_ease_in = 0;
+                            }
+                            1 => {
+                                c.anim_out = i as u32 + 1;
+                                c.anim_dur_out = 0.6;
+                                c.anim_ease_out = 0;
+                            }
+                            _ => {
+                                c.anim_loop = i as u32 + 1;
+                                c.anim_dur_loop = 2.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p
+    };
+    let video_base = export_raw("video-base", &video_project(None))?;
+    for sub in 0..3u8 {
+        let frames = export_raw(&format!("video-{sub}"), &video_project(Some((sub, 0))))?;
+        let list = match sub {
+            0 => anim::video_in(),
+            1 => anim::video_out(),
+            _ => anim::video_loop(),
+        };
+        for i in 0..N {
+            let mut best = 0.0f64;
+            for k in 0..3 {
+                let idx = i * 3 + k;
+                best = best.max(raw_frame_diff(&video_base[idx], &frames[idx]));
+            }
+            if best < 0.2 {
+                return Err(format!(
+                    "Video animation '{}' ({}) did not change the exported frames (diff {best:.3}).",
+                    list[i].name,
+                    ["In", "Out", "Loop"][sub as usize]
+                ));
+            }
+        }
+    }
+
+    // ---- Text presets: 24 overlays, one per 0.5 s slot, per sub-tab. ----
+    let text_project = |kind: Option<(u8, u32)>| -> Project {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        p.add_track(TrackKind::Video);
+        let aid = p.add_asset(asset.clone());
+        let _ = p.add_clip(0, aid, 0.0, 0.0, N as f64 * SLOT, 1.0);
+        for i in 0..N {
+            let oid = p.add_overlay(
+                OverlayKind::Text,
+                "DogCut",
+                StickerShape::Circle,
+                i as f64 * SLOT,
+                SLOT,
+                0.5,
+                0.5,
+                0.14,
+            );
+            if let Some(ov) = p.overlay_mut(oid) {
+                if let Some((sub, id)) = kind {
+                    let _ = id;
+                    match sub {
+                        0 => {
+                            ov.anim_in = i as u32 + 1;
+                            ov.anim_dur_in = 0.6;
+                            ov.anim_ease_in = 0;
+                        }
+                        1 => {
+                            ov.anim_out = i as u32 + 1;
+                            ov.anim_dur_out = 0.6;
+                            ov.anim_ease_out = 0;
+                        }
+                        _ => {
+                            ov.anim_loop = i as u32 + 1;
+                            ov.anim_dur_loop = 2.0;
+                        }
+                    }
+                }
+            }
+        }
+        p
+    };
+    let text_base = export_raw("text-base", &text_project(None))?;
+    for sub in 0..3u8 {
+        let frames = export_raw(&format!("text-{sub}"), &text_project(Some((sub, 0))))?;
+        let list = match sub {
+            0 => anim::text_in(),
+            1 => anim::text_out(),
+            _ => anim::text_loop(),
+        };
+        for i in 0..N {
+            let mut best = 0.0f64;
+            for k in 0..3 {
+                let idx = i * 3 + k;
+                best = best.max(raw_frame_diff(&text_base[idx], &frames[idx]));
+            }
+            if best < 0.02 {
+                return Err(format!(
+                    "Text animation '{}' ({}) did not change the exported frames (diff {best:.4}).",
+                    list[i].name,
+                    ["In", "Out", "Loop"][sub as usize]
+                ));
+            }
+        }
+    }
+
+    // ---- Easing and duration must change the exported frames. ----
+    let small_opts = ExportOptions::source(W, H, FPS);
+    let decode_one = |tag: &str, p: &Project, frame: usize| -> Result<Vec<u8>, String> {
+        let out = work_dir.join(format!("selftest-anim-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, small_opts, &out, |_, _| {})
+            .map_err(|e| format!("Animation control export '{tag}' failed: {e}"))?;
+        let mut f = decode_sample_frames(tools, &out, W, H, &[frame])?;
+        let _ = std::fs::remove_file(&out);
+        Ok(f.remove(0))
+    };
+    let video_ctrl = |anim_in: u32, dur: f32, ease: u8| -> Project {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        p.add_track(TrackKind::Video);
+        let aid = p.add_asset(asset.clone());
+        if let Some(cid) = p.add_clip(0, aid, 0.0, 0.0, 1.0, 1.0) {
+            if let Some(c) = p.clip_mut(cid) {
+                c.fade_in = 0.0;
+                c.fade_out = 0.0;
+                c.anim_in = anim_in;
+                c.anim_dur_in = dur;
+                c.anim_ease_in = ease;
+            }
+        }
+        p
+    };
+    let v_lin = decode_one("v-lin", &video_ctrl(2, 0.8, 0), 4)?;
+    let v_ein = decode_one("v-ein", &video_ctrl(2, 0.8, 1), 4)?;
+    let v_eout = decode_one("v-eout", &video_ctrl(2, 0.8, 2), 4)?;
+    let v_short = decode_one("v-short", &video_ctrl(2, 0.25, 0), 4)?;
+    if raw_frame_diff(&v_lin, &v_ein) < 0.2 || raw_frame_diff(&v_lin, &v_eout) < 0.2 {
+        return Err(format!(
+            "Easing did not change the video export (linear vs ease in {:.3}, vs ease out {:.3}).",
+            raw_frame_diff(&v_lin, &v_ein),
+            raw_frame_diff(&v_lin, &v_eout)
+        ));
+    }
+    if raw_frame_diff(&v_lin, &v_short) < 0.2 {
+        return Err(format!(
+            "Duration did not change the video export (0.8 s vs 0.25 s: {:.3}).",
+            raw_frame_diff(&v_lin, &v_short)
+        ));
+    }
+
+    let text_ctrl = |anim_in: u32, dur: f32, ease: u8, kf: bool| -> Project {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        p.add_track(TrackKind::Video);
+        let aid = p.add_asset(asset.clone());
+        let _ = p.add_clip(0, aid, 0.0, 0.0, 1.0, 1.0);
+        let oid = p.add_overlay(OverlayKind::Text, "DogCut", StickerShape::Circle, 0.0, 1.0, 0.5, 0.5, 0.14);
+        if let Some(ov) = p.overlay_mut(oid) {
+            ov.anim_in = anim_in;
+            ov.anim_dur_in = dur;
+            ov.anim_ease_in = ease;
+            if kf {
+                ov.keyframes.push(crate::model::TextKeyframe {
+                    id: 1,
+                    time: 0.0,
+                    scale: 1.0,
+                    x: 0.22,
+                    y: 0.5,
+                    rotation: 0.0,
+                    opacity: 1.0,
+                });
+                ov.keyframes.push(crate::model::TextKeyframe {
+                    id: 2,
+                    time: 0.8,
+                    scale: 1.0,
+                    x: 0.78,
+                    y: 0.5,
+                    rotation: 0.0,
+                    opacity: 1.0,
+                });
+            }
+        }
+        p
+    };
+    let t_lin = decode_one("t-lin", &text_ctrl(2, 0.8, 0, false), 4)?;
+    let t_ein = decode_one("t-ein", &text_ctrl(2, 0.8, 1, false), 4)?;
+    let t_short = decode_one("t-short", &text_ctrl(2, 0.25, 0, false), 4)?;
+    if raw_frame_diff(&t_lin, &t_ein) < 0.02 || raw_frame_diff(&t_lin, &t_short) < 0.02 {
+        return Err(format!(
+            "Easing or duration did not change the text export (ease {:.4}, duration {:.4}).",
+            raw_frame_diff(&t_lin, &t_ein),
+            raw_frame_diff(&t_lin, &t_short)
+        ));
+    }
+
+    // ---- Keyframes + animation blend: both must still apply in the export. ----
+    let black_path = work_dir.join("selftest-anim-black.mp4");
+    let _ = std::fs::remove_file(&black_path);
+    run_ffmpeg(
+        tools,
+        &[
+            "-y", "-v", "error", "-f", "lavfi", "-i",
+            "color=c=black:s=640x360:r=30:d=1.2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            &black_path.to_string_lossy(),
+        ],
+    )?;
+    let black_asset = prepare_asset(tools, cache_dir, &black_path)?;
+    let blend_proj = |kf: bool, anim_on: bool| -> Project {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        p.add_track(TrackKind::Video);
+        let aid = p.add_asset(black_asset.clone());
+        let _ = p.add_clip(0, aid, 0.0, 0.0, 0.9, 1.0);
+        let oid = p.add_overlay(OverlayKind::Text, "DogCut", StickerShape::Circle, 0.0, 0.9, 0.5, 0.5, 0.14);
+        if let Some(ov) = p.overlay_mut(oid) {
+            if anim_on {
+                ov.anim_in = 2;
+                ov.anim_dur_in = 0.6;
+                ov.anim_ease_in = 0;
+            }
+            if kf {
+                ov.keyframes.push(crate::model::TextKeyframe {
+                    id: 1,
+                    time: 0.0,
+                    scale: 1.0,
+                    x: 0.22,
+                    y: 0.5,
+                    rotation: 0.0,
+                    opacity: 1.0,
+                });
+                ov.keyframes.push(crate::model::TextKeyframe {
+                    id: 2,
+                    time: 0.8,
+                    scale: 1.0,
+                    x: 0.78,
+                    y: 0.5,
+                    rotation: 0.0,
+                    opacity: 1.0,
+                });
+            }
+        }
+        p
+    };
+    let export_two = |tag: &str, p: &Project| -> Result<(Vec<u8>, Vec<u8>), String> {
+        let out = work_dir.join(format!("selftest-anim-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, small_opts, &out, |_, _| {})
+            .map_err(|e| format!("Animation blend export '{tag}' failed: {e}"))?;
+        let mut f = decode_sample_frames(tools, &out, W, H, &[4, 16])?;
+        let _ = std::fs::remove_file(&out);
+        let b = f.remove(1);
+        let a = f.remove(0);
+        Ok((a, b))
+    };
+    let (kf_only_0, _kf_only_1) = export_two("kf-only", &blend_proj(true, false))?;
+    let (anim_only_0, anim_only_1) = export_two("anim-only", &blend_proj(false, true))?;
+    let (both_0, both_1) = export_two("both", &blend_proj(true, true))?;
+    if raw_frame_diff(&both_0, &kf_only_0) < 0.02 {
+        return Err(format!(
+            "Animation did not apply on top of keyframes (diff {:.4}).",
+            raw_frame_diff(&both_0, &kf_only_0)
+        ));
+    }
+    if raw_frame_diff(&both_1, &anim_only_1) < 0.1 {
+        return Err(format!(
+            "Keyframes did not apply together with an animation (diff {:.4}).",
+            raw_frame_diff(&both_1, &anim_only_1)
+        ));
+    }
+    let (cx_anim0, n_anim0) = frame_centroid(&anim_only_0, W);
+    let (cx_both0, n_both0) = frame_centroid(&both_0, W);
+    let (cx_both1, n_both1) = frame_centroid(&both_1, W);
+    if n_anim0 < 50 || n_both0 < 50 || n_both1 < 50 {
+        return Err(format!(
+            "Text missing in the keyframe blend frames ({n_anim0}, {n_both0}, {n_both1} px)."
+        ));
+    }
+    if cx_both0 > cx_anim0 - 4.0 {
+        return Err(format!(
+            "Keyframe position was lost with an animation (x {cx_both0:.1} vs {cx_anim0:.1})."
+        ));
+    }
+    if cx_both1 < cx_both0 + 8.0 {
+        return Err(format!(
+            "Keyframes did not move the text with an animation on (x {cx_both0:.1} -> {cx_both1:.1})."
+        ));
+    }
+    Ok((true, true, true))
+}
+
 /// 0.3.0: project cards (real thumbnails), cover frame picking, rename,
 /// duplicate and delete, all through the shared library helpers.
 fn test_project_library(
@@ -1022,6 +1473,7 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let logo_ok = test_logo_cutout()?;
     let empty_flow_ok = test_empty_flow(tools, cache_dir, work_dir, &audio_asset)?;
     let (text_styles_ok, text_keyframes_ok) = test_text_export_checks(tools, cache_dir, work_dir)?;
+    let (anim_video_ok, anim_text_ok, anim_controls_ok) = test_animation_export_checks(tools, cache_dir, work_dir)?;
     let library_ok = test_project_library(cache_dir, work_dir, &asset)?;
 
     Ok(SelfTestReport {
@@ -1057,6 +1509,9 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         empty_flow_ok,
         text_styles_ok,
         text_keyframes_ok,
+        anim_video_ok: anim_video_ok,
+        anim_text_ok: anim_text_ok,
+        anim_controls_ok: anim_controls_ok,
         library_ok,
         no_console_ok: true,
         no_console_error: None,
@@ -1073,7 +1528,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nvideo animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\ntext animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\nanimation easing, duration and keyframe blend: {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -1105,6 +1560,9 @@ pub fn format_report(r: &SelfTestReport) -> String {
         if r.logo_ok { "ok" } else { "failed" },
         if r.text_styles_ok { "ok" } else { "failed" },
         if r.text_keyframes_ok { "ok" } else { "failed" },
+        if r.anim_video_ok { "ok" } else { "failed" },
+        if r.anim_text_ok { "ok" } else { "failed" },
+        if r.anim_controls_ok { "ok" } else { "failed" },
         if r.library_ok { "ok" } else { "failed" },
         if r.no_console_ok {
             "ok".to_string()

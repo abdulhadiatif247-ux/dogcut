@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.3.0-windows-x64.zip`.
+1. Download `DogCut-0.3.1-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.3.1
+
+- **Text clip Animation tab.** Pinned In | Out | Loop sub-tabs at the top of the panel, with 24 named presets in each drawn in code with plain math. Includes Fade in/out, Zoom in/out, Pop up, Bounce, Slide in from left/right/top/bottom, Wipe left/right/up/down, Typewriter (letters appear one by one) and Erase, Blur in/out, Spin, Flip, Skew, Shake, Pulse, Breathing, Bounce loop, Pulse loop, Shake loop, Wobble loop, Swing loop, Blink loop, Rainbow loop, Float loop, Scroll loop, Spin loop, Flip loop, Heartbeat and more. Each tile shows its own small animated "Aa" preview when hovered and applies on click. Selected preset is highlighted.
+- **Video clip Animation tab.** Pinned In | Out | Loop | Mix sub-tabs, 24 presets in each (Fade in/out, Zoom in/out, Pop up, Slide each side, Wipe each side, Blur in/out, Spin, Flip, Shake, Pulse, Flash, Stretch, Tilt, Roll and more). The Mix section shows 17 In + Out combination pairs as tiles (Fade in + out, Zoom in + out, Slide across, Wipe across, Pop up + out, Shake in + out and more).
+- **Duration and easing.** Every animation has a duration slider plus number in seconds, and an easing choice (Linear, Ease in, Ease out, Ease in-out). In starts at the clip start, Out ends at the clip end, loops use the loop period. Animations blend with keyframes and with the old Fade to black sliders.
+- **One renderer for preview and export.** Text animations are applied inside the shared `art.rs` layer renderer (used by preview and exported PNG frames). Video animations use one math engine in `dogcut-core/src/anim.rs`; the preview applies it in Rust and the exporter mirrors it with FFmpeg expressions.
+- All 0.3.0 features stay: project cards, CapCut-style right sidebar, full text panel, Transform and keyframes, offline text to speech, code-drawn avatars, vector icons, no console window, native Rust with no Electron, no web view, no AI models, black/white/gray theme, dog logo, under 100 MB.
 
 ## What is in 0.3.0
 
@@ -164,7 +172,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. Still open: faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. 0.3.1: text and video animation tabs with In/Out/Loop presets (24 each), Mix In + Out combos, hover-animated tiles, duration and easing, keyframe blending. Still open: faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

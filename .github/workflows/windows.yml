@@ -116,7 +116,7 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.3.0-windows-x64.zip"
+          $zip = "dist/DogCut-0.3.1-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -124,28 +124,29 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.3.0-windows-x64
-          path: dist/DogCut-0.3.0-windows-x64.zip
+          name: DogCut-0.3.1-windows-x64
+          path: dist/DogCut-0.3.1-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.0
-          name: DogCut 0.3.0 - CapCut-style home, right sidebar and full text panel
+          tag_name: v0.3.1
+          name: DogCut 0.3.1 - Text and video animations
           body: |
-            DogCut 0.3.0 for Windows x64.
+            DogCut 0.3.1 for Windows x64.
 
-            - Home screen: every project is a card with a real thumbnail (first frame or chosen cover frame), name, duration and date, newest first. Big New project button. Right-click a card for Open, Rename, Duplicate, Export MP4, Set cover, Show in folder, Delete (asks once). Selected card shows a Cover button with a frame picker slider; the cover is saved with the project. Double-click opens the editor in the same window.
-            - New right sidebar, about 330 px wide, fully visible at 1366x768 and 1600x900, vertical scroll inside, nothing clipped. Icon tab strip: Text, Animation, Tracking, Text to speech, AI avatar for text clips; Video, Audio, Speed, Animation, Adjust, AI for video clips.
-            - Full text panel like CapCut: live text box, Basic | Bubble | Effects sub-tabs. Basic has the Windows font picker with previews, font size slider + number, B/U/I, case AA/aa/Aa, colour palette + custom picker, character and line spacing, alignment icons and 26 preset style tiles. Bubble has 16 code-drawn bubble presets. Effects has 16 text effects (neon, gradient, fire, glitch, pixel, 3D, drop shadow, outline only, reflection, stamp, film grain, chrome, retro, water, rainbow, sketch). Every tile changes the preview and the exported MP4.
-            - Collapsible Transform: Scale, Uniform scale, Position X/Y, Plane rotation, alignment, Blend, Opacity, Stroke, Background, Glow, Shadow. Keyframe diamonds add and remove keyframes at the playhead; scale, position, rotation and opacity animate smoothly in preview and export.
-            - Offline Text to speech with the built-in Windows voices makes a WAV and adds it on the audio track. Tracking shows a clean not available yet panel. AI avatar adds four plain code-drawn avatar shapes as overlays.
-            - Less text, more icons: vector icon set drawn in code (no emoji) for every tool, tab, action and menu item.
+            - Text clip Animation tab: pinned In | Out | Loop sub-tabs, 24 named presets in each (Fade in/out, Zoom in/out, Pop up, Bounce, Slide in/out from each side, Wipe each side, Typewriter, Erase, Blur in/out, Spin, Flip, Skew, Shake, Pulse, Breathing, Blink loop, Rainbow loop, Float loop, Scroll loop, Swing loop, Wobble loop, Bounce loop, Pulse loop and more). Every tile has its own animated "Aa" preview on hover and applies on click.
+            - Video clip Animation tab: pinned In | Out | Loop | Mix sub-tabs, 24 presets in each (Fade in/out, Zoom in/out, Pop up, Bounce, Slide each side, Wipe each side, Blur in/out, Spin, Flip, Shake, Pulse, Flash, Tilt, Roll and more) plus the Combination (Mix) section with 17 In + Out pairs as tiles. Every tile shows a small animated video scene on hover.
+            - Duration slider + number (seconds) and easing choice (Linear, Ease in, Ease out, Ease in-out) for every animation. In starts at the clip start, Out ends at the clip end. Loops have a loop period. Animations blend with keyframes and with the old Fade to black sliders: preview and export share the same math in dogcut-core/src/anim.rs.
+            - All 0.3.0 features stay: CapCut-style home cards, right sidebar, full text panel with styles/bubbles/effects, Transform and keyframes, text to speech, avatars, vector icons. DogCut stays native Rust, no Electron, no web view, no AI models, no console window ever, black/white/gray theme, dog logo, under 100 MB.
+            - Windows CI checks every video and text animation preset changes the exported frames (start, middle and end sample frames), easing and duration change the result, keyframes blend with animations, the Animation panels fit at 1366x768, plus all 0.0 to 0.3.0 checks (no console window, PE subsystem 2, text styles, keyframes, removal tools, logo cutout, library).
+            - Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
+            This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
             - DogCut stays native Rust, no Electron, no web view, no AI models, no terminal or console window ever, black/white/gray theme, dog logo, under 100 MB.
             - Windows CI checks project card thumbnails, rename/duplicate/delete/cover frame picking, sidebar bounds at 1366x768, text styles/bubbles/effects changing exported pixels, keyframe animation changing frames, plus all 0.2.x checks (no console window, PE subsystem 2, hidden child processes, removal tools, logo cutout).
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.3.0-windows-x64.zip
+          files: dist/DogCut-0.3.1-windows-x64.zip
           fail_on_unmatched_files: true

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 4;
+pub const PROJECT_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +87,14 @@ fn default_speed() -> f32 {
     1.0
 }
 
+fn default_anim_dur() -> f32 {
+    0.8
+}
+
+fn default_loop_dur() -> f32 {
+    2.0
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -140,6 +148,26 @@ pub struct Clip {
     pub key_feather: f32,
     #[serde(default = "default_key_spill")]
     pub key_spill: f32,
+    /// 0.3.1 animations: preset ids per slot (0 = none, 1..24 = preset).
+    #[serde(default)]
+    pub anim_in: u32,
+    #[serde(default)]
+    pub anim_out: u32,
+    #[serde(default)]
+    pub anim_loop: u32,
+    #[serde(default = "default_anim_dur")]
+    pub anim_dur_in: f32,
+    #[serde(default = "default_anim_dur")]
+    pub anim_dur_out: f32,
+    #[serde(default = "default_loop_dur")]
+    pub anim_dur_loop: f32,
+    /// Easing mode per slot: 0 linear, 1 ease in, 2 ease out, 3 ease in out.
+    #[serde(default)]
+    pub anim_ease_in: u8,
+    #[serde(default)]
+    pub anim_ease_out: u8,
+    #[serde(default)]
+    pub anim_ease_loop: u8,
 }
 
 impl Clip {
@@ -344,6 +372,25 @@ pub struct Overlay {
     pub shadow_blur: f32,
     #[serde(default)]
     pub keyframes: Vec<TextKeyframe>,
+    /// 0.3.1 animations: preset ids per slot (0 = none, 1..24 = preset).
+    #[serde(default)]
+    pub anim_in: u32,
+    #[serde(default)]
+    pub anim_out: u32,
+    #[serde(default)]
+    pub anim_loop: u32,
+    #[serde(default = "default_anim_dur")]
+    pub anim_dur_in: f32,
+    #[serde(default = "default_anim_dur")]
+    pub anim_dur_out: f32,
+    #[serde(default = "default_loop_dur")]
+    pub anim_dur_loop: f32,
+    #[serde(default)]
+    pub anim_ease_in: u8,
+    #[serde(default)]
+    pub anim_ease_out: u8,
+    #[serde(default)]
+    pub anim_ease_loop: u8,
 }
 
 impl Overlay {
@@ -609,6 +656,15 @@ impl Project {
             key_tolerance: default_key_tolerance(),
             key_feather: default_key_feather(),
             key_spill: default_key_spill(),
+            anim_in: 0,
+            anim_out: 0,
+            anim_loop: 0,
+            anim_dur_in: default_anim_dur(),
+            anim_dur_out: default_anim_dur(),
+            anim_dur_loop: default_loop_dur(),
+            anim_ease_in: 0,
+            anim_ease_out: 0,
+            anim_ease_loop: 0,
         });
         Some(id)
     }
@@ -876,6 +932,15 @@ impl Project {
             shadow_offset: default_shadow_offset(),
             shadow_blur: default_shadow_blur(),
             keyframes: Vec::new(),
+            anim_in: 0,
+            anim_out: 0,
+            anim_loop: 0,
+            anim_dur_in: default_anim_dur(),
+            anim_dur_out: default_anim_dur(),
+            anim_dur_loop: default_loop_dur(),
+            anim_ease_in: 0,
+            anim_ease_out: 0,
+            anim_ease_loop: 0,
         });
         id
     }

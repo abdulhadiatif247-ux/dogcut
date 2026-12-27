@@ -1013,6 +1013,9 @@ pub struct OverlayLayer {
     pub px: f32,
     pub key: u64,
     pub text: bool,
+    /// Text line boxes in layer pixels: (y0, y1, x0, x1). Used by the
+    /// Typewriter / Erase reveal animation.
+    pub lines: Vec<(f32, f32, f32, f32)>,
 }
 
 /// Hash of everything that affects the layer pixels (not the animated
@@ -1511,6 +1514,41 @@ fn build_text_layer(ov: &Overlay, _out_w: u32, out_h: u32, key: u64) -> OverlayL
         }
     }
 
+    // Text line boxes in layer pixels for the Typewriter reveal.
+    let mut lines: Vec<(f32, f32, f32, f32)> = Vec::new();
+    for g in &layout.glyphs {
+        if g.m.width == 0 || g.m.height == 0 {
+            continue;
+        }
+        let gy0 = block_y + g.y;
+        let gy1 = gy0 + g.m.height as f32;
+        let gx0 = block_x + g.x + g.m.xmin as f32;
+        let gx1 = gx0 + g.m.width as f32;
+        if let Some(l) = lines.iter_mut().find(|l| gy0 < l.1 - 1.0 && gy1 > l.0 + 1.0) {
+            l.0 = l.0.min(gy0);
+            l.1 = l.1.max(gy1);
+            l.2 = l.2.min(gx0);
+            l.3 = l.3.max(gx1);
+        } else {
+            lines.push((gy0, gy1, gx0, gx1));
+        }
+    }
+    for (ux, uy, uw, uh) in &layout.underlines {
+        let gy0 = block_y + *uy;
+        let gy1 = gy0 + *uh;
+        let gx0 = block_x + *ux;
+        let gx1 = gx0 + *uw;
+        if let Some(l) = lines.iter_mut().find(|l| gy0 < l.1 && gy1 > l.0) {
+            l.0 = l.0.min(gy0);
+            l.1 = l.1.max(gy1);
+            l.2 = l.2.min(gx0);
+            l.3 = l.3.max(gx1);
+        } else {
+            lines.push((gy0, gy1, gx0, gx1));
+        }
+    }
+    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+
     OverlayLayer {
         img,
         block_w: layout.block_w,
@@ -1518,6 +1556,7 @@ fn build_text_layer(ov: &Overlay, _out_w: u32, out_h: u32, key: u64) -> OverlayL
         px,
         key,
         text: true,
+        lines,
     }
 }
 
@@ -1836,6 +1875,7 @@ fn build_sticker_layer(ov: &Overlay, out_h: u32, key: u64) -> OverlayLayer {
         px: d,
         key,
         text: false,
+        lines: Vec::new(),
     }
 }
 
@@ -1848,11 +1888,14 @@ fn build_sticker_layer(ov: &Overlay, out_h: u32, key: u64) -> OverlayLayer {
 /// keyframes are all applied here for preview and export alike.
 pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_local: f64) {
     let state = ov.state_at(t_local);
-    let opacity = state.opacity.clamp(0.0, 1.0);
-    if opacity <= 0.003 {
+    let fx = crate::anim::overlay_fx(ov, t_local);
+    let opacity = (state.opacity * fx.alpha).clamp(0.0, 1.0);
+    if opacity <= 0.003 || fx.reveal <= 0.001 {
         return;
     }
-    let scale = state.scale.max(0.02);
+    let scale = state.scale.max(0.02) * fx.zoom;
+    let scale_x = (scale * fx.sx).max(0.004);
+    let scale_y = (scale * fx.sy).max(0.004);
     let (cw, ch) = canvas.dimensions();
     let (cwf, chf) = (cw as f32, ch as f32);
     let (lw, lh) = layer.img.dimensions();
@@ -1867,14 +1910,19 @@ pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_
     } else {
         0.0
     };
-    let cx = state.x * cwf;
-    let cy = state.y * chf + valign_shift * scale;
-    let theta = state.rotation.to_radians();
+    let cx = (state.x + fx.dx) * cwf;
+    let cy = (state.y + fx.dy) * chf + valign_shift * scale_y;
+    let theta = (state.rotation + fx.rot).to_radians();
     let (sn, cs) = theta.sin_cos();
-    // Italic shear: x' = x - 0.20 * y (leans forward at the top).
-    let shear = if layer.text && ov.italic { -0.20f32 } else { 0.0 };
+    // Shear: italic lean plus the animation skew (degrees).
+    let shear = if layer.text {
+        (if ov.italic { -0.20f32 } else { 0.0 }) - fx.skew.to_radians().tan()
+    } else {
+        0.0
+    };
+    let smax = scale_x.max(scale_y);
     // Bounding box of the transformed layer.
-    let half_diag = ((lwf * lwf + lhf * lhf).sqrt() * 0.5 * scale * (1.0 + shear.abs())) + 2.0;
+    let half_diag = ((lwf * lwf + lhf * lhf).sqrt() * 0.5 * smax * (1.0 + shear.abs())) + 2.0;
     let x0 = ((cx - half_diag).floor().max(0.0)) as i32;
     let x1 = ((cx + half_diag).ceil().min(cwf - 1.0)) as i32;
     let y0 = ((cy - half_diag).floor().max(0.0)) as i32;
@@ -1883,55 +1931,98 @@ pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_
         return;
     }
     let src = layer.img.as_raw();
-    let inv_scale = 1.0 / scale;
+    let inv_sx = 1.0 / scale_x;
+    let inv_sy = 1.0 / scale_y;
     let half_lw = lwf / 2.0;
     let half_lh = lhf / 2.0;
     let sw = lw as i32;
     let sh = lh as i32;
-
-    // Fast path: no rotation and no shear (plain scale).
     let no_rot = theta.abs() < 1e-6;
+
+    // Blur (text animation). A cheap ring of nine taps in canvas pixels.
+    let blur_canvas = if layer.text { fx.blur * chf / 1080.0 } else { 0.0 };
+    let mut taps: Vec<(f32, f32, f32)> = Vec::new();
+    if blur_canvas > 0.6 {
+        let r = blur_canvas.min(48.0);
+        let d = r * 0.7071;
+        let w = 1.0 / 9.0;
+        taps.extend_from_slice(&[
+            (0.0, 0.0, w), (r, 0.0, w), (-r, 0.0, w), (0.0, r, w), (0.0, -r, w),
+            (d, d, w), (-d, d, w), (d, -d, w), (-d, -d, w),
+        ]);
+    } else {
+        taps.push((0.0, 0.0, 1.0));
+    }
+    let bright = fx.bright * 255.0;
+    let hue = fx.hue;
+    let wipe = fx.wipe;
+    let reveal = fx.reveal;
+    let wipe_ok = |sx: f32, sy: f32| -> bool {
+        if let Some((dir, size)) = wipe {
+            let u = sx / lwf;
+            let v = sy / lhf;
+            match dir {
+                1 => u <= size,
+                2 => u >= 1.0 - size,
+                3 => v <= size,
+                _ => v >= 1.0 - size,
+            }
+        } else {
+            true
+        }
+    };
+
     for y in y0..=y1 {
         for x in x0..=x1 {
             let dx = x as f32 + 0.5 - cx;
             let dy = y as f32 + 0.5 - cy;
-            let (x1r, y1r) = if no_rot {
-                (dx, dy)
-            } else {
-                (dx * cs + dy * sn, -dx * sn + dy * cs)
-            };
-            let lx1 = x1r * inv_scale;
-            let ly = y1r * inv_scale;
-            let lx = lx1 - shear * ly;
-            let sx = lx + half_lw - 0.5;
-            let sy = ly + half_lh - 0.5;
-            if sx < -1.0 || sy < -1.0 || sx > lwf || sy > lhf {
-                continue;
-            }
-            let ix = sx.floor() as i32;
-            let iy = sy.floor() as i32;
-            let fx = sx - ix as f32;
-            let fy = sy - iy as f32;
-            // Bilinear sample of premultiplied layer pixels.
             let mut acc = [0.0f32; 4];
-            for (ox, oy, wgt) in [
-                (0, 0, (1.0 - fx) * (1.0 - fy)),
-                (1, 0, fx * (1.0 - fy)),
-                (0, 1, (1.0 - fx) * fy),
-                (1, 1, fx * fy),
-            ] {
-                let px = ix + ox;
-                let py = iy + oy;
-                if px < 0 || py < 0 || px >= sw || py >= sh || wgt <= 0.0 {
+            for &(tx, ty, tw) in &taps {
+                let ux = dx + tx;
+                let uy = dy + ty;
+                let (x1r, y1r) = if no_rot {
+                    (ux, uy)
+                } else {
+                    (ux * cs + uy * sn, -ux * sn + uy * cs)
+                };
+                let lx1 = x1r * inv_sx;
+                let ly = y1r * inv_sy;
+                let lx = lx1 - shear * ly;
+                let sx = lx + half_lw - 0.5;
+                let sy = ly + half_lh - 0.5;
+                if sx < -1.0 || sy < -1.0 || sx > lwf || sy > lhf {
                     continue;
                 }
-                let si = ((py * sw + px) * 4) as usize;
-                let a = src[si + 3] as f32;
-                let w2 = wgt * a / 255.0;
-                acc[0] += src[si] as f32 * w2;
-                acc[1] += src[si + 1] as f32 * w2;
-                acc[2] += src[si + 2] as f32 * w2;
-                acc[3] += a * wgt;
+                if !wipe_ok(sx, sy) {
+                    continue;
+                }
+                if reveal < 0.999 && layer.text && !reveal_visible(layer, sx, sy, reveal) {
+                    continue;
+                }
+                let ix = sx.floor() as i32;
+                let iy = sy.floor() as i32;
+                let fx = sx - ix as f32;
+                let fy = sy - iy as f32;
+                // Bilinear sample of premultiplied layer pixels.
+                for (ox, oy, wgt) in [
+                    (0, 0, (1.0 - fx) * (1.0 - fy)),
+                    (1, 0, fx * (1.0 - fy)),
+                    (0, 1, (1.0 - fx) * fy),
+                    (1, 1, fx * fy),
+                ] {
+                    let px = ix + ox;
+                    let py = iy + oy;
+                    if px < 0 || py < 0 || px >= sw || py >= sh || wgt <= 0.0 {
+                        continue;
+                    }
+                    let si = ((py * sw + px) * 4) as usize;
+                    let a = src[si + 3] as f32;
+                    let w2 = wgt * tw * a / 255.0;
+                    acc[0] += src[si] as f32 * w2;
+                    acc[1] += src[si + 1] as f32 * w2;
+                    acc[2] += src[si + 2] as f32 * w2;
+                    acc[3] += a * wgt * tw;
+                }
             }
             if acc[3] <= 0.5 {
                 continue;
@@ -1939,12 +2030,23 @@ pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_
             let dst_i = (y as usize * cw as usize + x as usize) * 4;
             let a_norm = (acc[3] / 255.0).clamp(0.0, 1.0);
             // acc[0..3] are premultiplied color * alpha (no /255 for color).
-            let col = [
+            let mut col = [
                 if a_norm > 1e-5 { acc[0] / a_norm } else { 0.0 },
                 if a_norm > 1e-5 { acc[1] / a_norm } else { 0.0 },
                 if a_norm > 1e-5 { acc[2] / a_norm } else { 0.0 },
                 a_norm * 255.0,
             ];
+            if bright.abs() > 0.5 {
+                for c in 0..3 {
+                    col[c] = (col[c] + bright).clamp(0.0, 255.0);
+                }
+            }
+            if hue.abs() > 0.5 {
+                let h = rotate_hue_rgb([col[0], col[1], col[2]], hue);
+                col[0] = h[0];
+                col[1] = h[1];
+                col[2] = h[2];
+            }
             if ov.blend {
                 // Screen blend: brighten the picture under the overlay.
                 let sa = a_norm * opacity;
@@ -1965,6 +2067,88 @@ pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_
                 blend_rgba_px(canvas.as_mut(), dst_i / 4, col, opacity);
             }
         }
+    }
+}
+
+/// True when the text pixel at layer point (sx, sy) is revealed at `frac`
+/// (Typewriter / Erase). Lines are filled top to bottom, left to right.
+fn reveal_visible(layer: &OverlayLayer, sx: f32, sy: f32, frac: f32) -> bool {
+    if layer.lines.is_empty() {
+        return true;
+    }
+    let total: f32 = layer.lines.iter().map(|l| (l.3 - l.2).max(1.0)).sum();
+    let mut cum = 0.0f32;
+    // Find the line at this row; if the pixel is between lines, pick the nearest.
+    let mut best = 0usize;
+    let mut best_d = f32::MAX;
+    for (i, l) in layer.lines.iter().enumerate() {
+        if sy >= l.0 && sy <= l.1 {
+            best = i;
+            best_d = 0.0;
+            break;
+        }
+        let d = (l.0 - sy).abs().min((l.1 - sy).abs());
+        if d < best_d {
+            best_d = d;
+            best = i;
+        }
+    }
+    for (i, l) in layer.lines.iter().enumerate() {
+        let w = (l.3 - l.2).max(1.0);
+        if i == best {
+            let within = (sx - l.2).clamp(0.0, w);
+            return (cum + within) / total <= frac * 1.0001;
+        }
+        cum += w;
+    }
+    true
+}
+
+/// Rotate a straight RGB colour around the hue wheel by `deg` degrees.
+pub fn rotate_hue_rgb(c: [f32; 3], deg: f32) -> [f32; 3] {
+    let (r, g, b) = (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    if d < 0.02 {
+        // Gray / white text: tint it with the hue angle instead of doing nothing.
+        let h = (deg / 360.0).rem_euclid(1.0);
+        let (nr, ng, nb) = hsv_to_rgb(h, 0.82, max);
+        return [nr * 255.0, ng * 255.0, nb * 255.0];
+    }
+    let mut h = if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    h = (h + deg / 360.0).rem_euclid(1.0);
+    let s = if max > 1e-6 { d / max } else { 0.0 };
+    let v = max;
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    let (nr, ng, nb) = hsv_to_rgb(h, 1.0, v);
+    let _ = (p, q, t);
+    [nr * 255.0, ng * 255.0, nb * 255.0]
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let i = (h * 6.0).floor();
+    let f = h * 6.0 - i;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    match (i as i32).rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
     }
 }
 
@@ -1998,6 +2182,7 @@ pub fn has_animation(ov: &Overlay) -> bool {
 /// used for click and drag hit testing in the preview.
 pub fn overlay_hit_rect(ov: &Overlay, t_local: f64, width: u32, height: u32) -> (f32, f32, f32, f32) {
     let state = ov.state_at(t_local);
+    let fx = crate::anim::overlay_fx(ov, t_local);
     let (bw, bh) = if ov.kind == OverlayKind::Sticker {
         let d = height as f32 * ov.size;
         (d, d)
@@ -2009,7 +2194,8 @@ pub fn overlay_hit_rect(ov: &Overlay, t_local: f64, width: u32, height: u32) -> 
             l.block_h + ov.bg_padding * k * 2.0 + 12.0,
         )
     };
-    let scale = state.scale.max(0.05);
+    let scale_x = state.scale.max(0.05) * fx.zoom * fx.sx;
+    let scale_y = state.scale.max(0.05) * fx.zoom * fx.sy;
     let valign_shift = if ov.kind != OverlayKind::Sticker {
         match ov.valign {
             0 => bh * 0.5,
@@ -2019,10 +2205,10 @@ pub fn overlay_hit_rect(ov: &Overlay, t_local: f64, width: u32, height: u32) -> 
     } else {
         0.0
     };
-    let cx = state.x * width as f32;
-    let cy = state.y * height as f32 + valign_shift * scale;
-    let (hx, hy) = (bw * scale * 0.5, bh * scale * 0.5);
-    let theta = state.rotation.to_radians();
+    let cx = (state.x + fx.dx) * width as f32;
+    let cy = (state.y + fx.dy) * height as f32 + valign_shift * scale_y;
+    let (hx, hy) = (bw * scale_x * 0.5, bh * scale_y * 0.5);
+    let theta = (state.rotation + fx.rot).to_radians();
     let (sn, cs) = theta.sin_cos();
     let mut minx = f32::MAX;
     let mut miny = f32::MAX;

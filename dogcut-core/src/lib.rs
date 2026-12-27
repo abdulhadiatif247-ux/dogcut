@@ -4,6 +4,8 @@
 //! project model, media preparation, preview compositing, audio mixing and MP4
 //! export. A desktop or Android front end can reuse it.
 
+pub mod anim;
+pub mod tileart;
 pub mod art;
 pub mod audio;
 pub mod export;

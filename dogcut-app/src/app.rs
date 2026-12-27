@@ -325,6 +325,10 @@ pub struct DogCutApp {
     pub(crate) uniform_scale: bool,
     pub(crate) font_list: Option<Vec<(String, String)>>,
     pub(crate) fonts_def: Option<egui::FontDefinitions>,
+    /// 0.3.1 animation panel: active sub-tab (0 In, 1 Out, 2 Loop, 3 Mix).
+    pub(crate) anim_sub: u8,
+    /// Cached preview textures for the animation tiles.
+    pub(crate) anim_tex: std::collections::HashMap<String, egui::TextureHandle>,
     // 0.3.0: offline text to speech.
     pub(crate) tts_voices: Option<Vec<crate::tts::Voice>>,
     pub(crate) tts_voice: usize,
@@ -458,6 +462,8 @@ impl DogCutApp {
             uniform_scale: true,
             font_list: None,
             fonts_def: None,
+            anim_sub: 0,
+            anim_tex: std::collections::HashMap::new(),
             tts_voices: None,
             tts_voice: 0,
             tts_rate: 0,
@@ -2465,7 +2471,14 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             InspectorTab::Ai,
         ] {
             app.inspector_tab = tab;
-            run_frame(ctx, &mut app);
+            if tab == InspectorTab::Animation {
+                for sub in 0..=3u8 {
+                    app.anim_sub = sub;
+                    run_frame(ctx, &mut app);
+                }
+            } else {
+                run_frame(ctx, &mut app);
+            }
         }
     }
     // 0.3.0: right sidebar layout at 1366x768 with nothing clipped.
@@ -2481,6 +2494,15 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             app.text_subtab = sub;
             run_frame(ctx, &mut app);
         }
+        // 0.3.1: text Animation tab (In | Out | Loop) through the real UI.
+        app.inspector_tab = InspectorTab::Animation;
+        for sub in 0..=2u8 {
+            app.anim_sub = sub;
+            let t = Instant::now();
+            run_frame(ctx, &mut app);
+            out.push((format!("text animation tab {sub}"), t.elapsed().as_secs_f64() * 1000.0));
+        }
+        app.inspector_tab = InspectorTab::Text;
         for preset in [1u32, 14, 20, 26] {
             let t = Instant::now();
             app.edit_overlay(oid, true, |o| dogcut_core::art::apply_style_preset(o, preset));
@@ -2659,6 +2681,26 @@ pub fn check_sidebar_layout(ctx: &egui::Context, app: &mut DogCutApp) -> Result<
     run_frame_size(ctx, app, 1366.0, 768.0);
     if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
         return Err("a control in a text sub-tab is clipped at 1366x768".into());
+    }
+    // 0.3.1: Animation tab at 1366x768: text In/Out/Loop and clip In/Out/Loop/Mix.
+    app.inspector_tab = InspectorTab::Animation;
+    for sub in 0..=2u8 {
+        app.anim_sub = sub;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+        if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+            return Err(format!("text animation sub-tab {sub} is clipped at 1366x768"));
+        }
+    }
+    app.selected_overlay = None;
+    app.selected_clip = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();
+    if app.selected_clip.is_some() {
+        for sub in 0..=3u8 {
+            app.anim_sub = sub;
+            run_frame_size(ctx, app, 1366.0, 768.0);
+            if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+                return Err(format!("clip animation sub-tab {sub} is clipped at 1366x768"));
+            }
+        }
     }
     Ok(())
 }

@@ -393,7 +393,7 @@ pub fn build_export_command(
     if !active_overlays.is_empty() {
         std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
         for (i, overlay) in active_overlays.iter().enumerate() {
-            if crate::art::has_animation(overlay) {
+            if crate::art::has_animation(overlay) || crate::anim::overlay_has_anim(overlay) {
                 let frames = ((overlay.duration * fps as f64).ceil() as usize).max(1);
                 for fi in 0..frames {
                     let t_local = fi as f64 / fps as f64;
@@ -471,24 +471,123 @@ pub fn build_export_command(
                 chain.push(format!("boxblur={r:.3}:1"));
             }
         }
-        chain.push("format=yuva444p".into());
-        if !keyed {
-            if clip.fade_in > 0.001 {
-                let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
-                chain.push(format!("fade=t=in:st=0:d={d:.4}:alpha=1"));
+        // --- 0.3.1 clip animations (same engine as the preview) ---
+        let anim_on = crate::anim::clip_has_anim(clip);
+        let t_in = "t".to_string();
+        let t_ov = format!("(t-{:.6})", clip.start);
+        let mut at = AnimTerms::default();
+        let mut at_ov = AnimTerms::default();
+        if anim_on {
+            collect_clip_terms(clip, &t_in, &mut at);
+            collect_clip_terms(clip, &t_ov, &mut at_ov);
+            if let Some(b) = at.sum(&at.bright) {
+                chain.push(format!("eq=brightness='clip({b},-1,1)':eval=frame"));
             }
-            if clip.fade_out > 0.001 {
-                let d = clip.fade_out.min(clip.duration as f32 * 0.45).max(0.01);
-                let st = (clip.duration - d as f64).max(0.0);
-                chain.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+            if let Some(h) = at.sum(&at.hue) {
+                chain.push(format!("hue=h='{h}'"));
             }
         }
-        chain.push(format!("setpts=PTS+{}/TB", fmt(clip.start)));
-        filters.push(format!("[{}:v]{}[v{vn}]", c.video_input, chain.join(",")));
+        let has_wipe = !at.wipes.is_empty();
+        let rot_deg = at.sum(&at.rot);
+        if has_wipe || rot_deg.is_some() {
+            chain.push("format=rgba".into());
+        }
+        // Split the chain around the wipe masks (each wipe needs its own
+        // black/white mask stream at the canvas size).
+        let mut cur_label = format!("{}", c.video_input);
+        let input_prefix = format!("[{}:v]", c.video_input);
+        let mut pending_chain: Vec<String> = std::mem::take(&mut chain);
+        let mut stage = 0usize;
+        if has_wipe {
+            filters.push(format!(
+                "{input_prefix}{}[an{vn}a]",
+                pending_chain.join(",")
+            ));
+            pending_chain.clear();
+            cur_label = format!("an{vn}a");
+            for (k, (dir, s_expr)) in at.wipes.iter().enumerate() {
+                let wm = format!("wm{vn}_{k}");
+                let mb = format!("mb{vn}_{k}");
+                let mw = format!("mw{vn}_{k}");
+                let (sw, sh, ox, oy) = match *dir {
+                    1 => (
+                        format!("max(2,trunc({w}*{s_expr}/2)*2)"),
+                        format!("{h}"),
+                        "0".to_string(),
+                        "0".to_string(),
+                    ),
+                    2 => (
+                        format!("max(2,trunc({w}*{s_expr}/2)*2)"),
+                        format!("{h}"),
+                        format!("{w}-max(2,trunc({w}*{s_expr}/2)*2)"),
+                        "0".to_string(),
+                    ),
+                    3 => (
+                        format!("{w}"),
+                        format!("max(2,trunc({h}*{s_expr}/2)*2)"),
+                        "0".to_string(),
+                        "0".to_string(),
+                    ),
+                    _ => (
+                        format!("{w}"),
+                        format!("max(2,trunc({h}*{s_expr}/2)*2)"),
+                        "0".to_string(),
+                        format!("{h}-max(2,trunc({h}*{s_expr}/2)*2)"),
+                    ),
+                };
+                let dur = clip.duration;
+                filters.push(format!(
+                    "color=c=black:s={w}x{h}:r={fps}:d={dur:.4},format=gray[{mb}]"
+                ));
+                filters.push(format!(
+                    "color=c=white:s={w}x{h}:r={fps}:d={dur:.4},format=gray,scale=w='{sw}':h='{sh}':eval=frame:flags=bilinear[{mw}]"
+                ));
+                filters.push(format!(
+                    "[{mb}][{mw}]overlay=x='{ox}':y='{oy}':eof_action=repeat:shortest=1,format=gray[{wm}]"
+                ));
+                let next = format!("an{vn}b{stage}");
+                filters.push(format!("[{cur_label}][{wm}]alphamerge[{next}]"));
+                cur_label = next;
+                stage += 1;
+            }
+            let tail = tail_build(
+                clip,
+                keyed,
+                &at,
+                h,
+                fps,
+                &tmp_dir,
+                vn,
+                &mut need_temp_cwd,
+            )?;
+            filters.push(format!("[{cur_label}]{}[v{vn}]", tail.join(",")));
+        } else {
+            pending_chain.extend(tail_build(
+                clip,
+                keyed,
+                &at,
+                h,
+                fps,
+                &tmp_dir,
+                vn,
+                &mut need_temp_cwd,
+            )?);
+            filters.push(format!(
+                "{input_prefix}{}[v{vn}]",
+                pending_chain.join(",")
+            ));
+        }
         let next_bg = format!("bg{}", vn + 1);
+        let pos_x = match at_ov.sum(&at_ov.dx) {
+            Some(dx) => format!("(main_w-overlay_w)/2+{:.6}*main_w+({dx})*main_w", clip.pos_x),
+            None => format!("(main_w-overlay_w)/2+{:.6}*main_w", clip.pos_x),
+        };
+        let pos_y = match at_ov.sum(&at_ov.dy) {
+            Some(dy) => format!("(main_h-overlay_h)/2+{:.6}*main_h+({dy})*main_h", clip.pos_y),
+            None => format!("(main_h-overlay_h)/2+{:.6}*main_h", clip.pos_y),
+        };
         filters.push(format!(
-            "[{bg}][v{vn}]overlay=x='(main_w-overlay_w)/2+{:.6}*main_w':y='(main_h-overlay_h)/2+{:.6}*main_h':eof_action=pass:shortest=0:format=yuv444[{next_bg}]",
-            clip.pos_x, clip.pos_y
+            "[{bg}][v{vn}]overlay=x='{pos_x}':y='{pos_y}':eof_action=pass:shortest=0:format=yuv444[{next_bg}]"
         ));
         bg = next_bg;
         vn += 1;
@@ -736,6 +835,179 @@ fn parse_time(line: &str) -> Option<f64> {
     let m: f64 = parts.next()?.parse().ok()?;
     let s: f64 = parts.next()?.parse().ok()?;
     Some(h * 3600.0 + m * 60.0 + s)
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.1 clip animation expressions (mirror `anim::clip_fx` and the preview)
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct AnimTerms {
+    zx: Vec<String>,
+    zy: Vec<String>,
+    dx: Vec<String>,
+    dy: Vec<String>,
+    rot: Vec<String>,
+    bright: Vec<String>,
+    hue: Vec<String>,
+    blur: Vec<String>,
+    /// (direction, visible-fraction expression) per wipe slot.
+    wipes: Vec<(u8, String)>,
+}
+
+impl AnimTerms {
+    fn mul(&self, v: &[String]) -> Option<String> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(format!("({})", v.join("*")))
+        }
+    }
+    fn sum(&self, v: &[String]) -> Option<String> {
+        if v.is_empty() {
+            None
+        } else {
+            Some(format!("({})", v.join("+")))
+        }
+    }
+}
+
+fn ff_ease(mode: u8, p: &str) -> String {
+    match mode {
+        1 => format!("({p}*{p})"),
+        2 => format!("(1-(1-{p})*(1-{p}))"),
+        3 => format!("({p}*{p}*(3-2*{p}))"),
+        _ => p.to_string(),
+    }
+}
+
+fn collect_clip_terms(clip: &crate::model::Clip, tvar: &str, out: &mut AnimTerms) {
+    let dur = clip.duration.max(0.05) as f32;
+    if let Some(def) = crate::anim::text_def(crate::anim::video_in(), clip.anim_in) {
+        let d = clip.anim_dur_in.max(0.05).min(dur);
+        let p = format!("clip(({tvar})/{d:.6},0,1)");
+        let e = ff_ease(clip.anim_ease_in, &p);
+        push_clip_terms(def, &p, &e, tvar, 1.0, false, false, out);
+    }
+    if let Some(def) = crate::anim::text_def(crate::anim::video_out(), clip.anim_out) {
+        let d = clip.anim_dur_out.max(0.05).min(dur);
+        let st = (dur - d).max(0.0);
+        let p = format!("clip((({tvar})-{st:.6})/{d:.6},0,1)");
+        let e = ff_ease(clip.anim_ease_out, &p);
+        push_clip_terms(def, &p, &e, tvar, 1.0, true, false, out);
+    }
+    if let Some(def) = crate::anim::text_def(crate::anim::video_loop(), clip.anim_loop) {
+        let period = clip.anim_dur_loop.max(0.05);
+        push_clip_terms(def, "0", "0", tvar, period, false, true, out);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_clip_terms(
+    def: &crate::anim::FxDef,
+    p: &str,
+    e: &str,
+    tvar: &str,
+    period: f32,
+    is_out: bool,
+    is_loop: bool,
+    out: &mut AnimTerms,
+) {
+    use crate::anim::Curve::{One, Zero};
+    let mut add = |c: &crate::anim::Curve, zero_means_off: bool, dst: &mut Vec<String>| {
+        let active = if zero_means_off {
+            !matches!(c, Zero)
+        } else {
+            !matches!(c, One)
+        };
+        if active {
+            dst.push(c.expr(p, e, tvar, period));
+        }
+    };
+    add(&def.zoom, false, &mut out.zx);
+    add(&def.zoom, false, &mut out.zy);
+    add(&def.sx, false, &mut out.zx);
+    add(&def.sy, false, &mut out.zy);
+    add(&def.dx, true, &mut out.dx);
+    add(&def.dy, true, &mut out.dy);
+    add(&def.rot, true, &mut out.rot);
+    add(&def.bright, true, &mut out.bright);
+    add(&def.hue, true, &mut out.hue);
+    add(&def.blur, true, &mut out.blur);
+    if def.wipe != 0 && !is_loop {
+        let s = if is_out {
+            format!("(1-({e}))")
+        } else {
+            format!("({e})")
+        };
+        out.wipes.push((def.wipe, s));
+    }
+}
+
+/// Tail of a clip filter chain: rotation, blur, dynamic resize, fades and the
+/// timeline shift. Mirrored by `preview.rs`.
+#[allow(clippy::too_many_arguments)]
+fn tail_build(
+    clip: &crate::model::Clip,
+    keyed: bool,
+    at: &AnimTerms,
+    h: u32,
+    fps: u32,
+    tmp_dir: &std::path::Path,
+    vn: usize,
+    need_temp_cwd: &mut bool,
+) -> Result<Vec<String>, String> {
+    let mut tail: Vec<String> = Vec::new();
+    if let Some(deg) = at.sum(&at.rot) {
+        tail.push(format!("rotate=angle='({deg})*PI/180':fillcolor=black@0"));
+    }
+    tail.push("format=yuva444p".into());
+    if at.sum(&at.blur).is_some() {
+        std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+        let name = format!("anim{vn}.sched");
+        let mut txt = String::new();
+        let frames = ((clip.duration * fps as f64).ceil() as usize).max(1) + 1;
+        for fi in 0..frames {
+            let t = fi as f64 / fps as f64;
+            let b = crate::anim::clip_fx(clip, t).blur;
+            let sigma = (b * h as f32 / 1080.0).max(0.0);
+            txt.push_str(&format!("{t:.4} gblur@an{vn} sigma {sigma:.3};\n"));
+        }
+        std::fs::write(tmp_dir.join(&name), txt)
+            .map_err(|e| format!("Could not write animation blur schedule: {e}"))?;
+        *need_temp_cwd = true;
+        tail.push(format!("sendcmd=f={name}"));
+        tail.push(format!("gblur@an{vn}=sigma=0:steps=2"));
+    }
+    let mx = at.mul(&at.zx);
+    let my = at.mul(&at.zy);
+    if mx.is_some() || my.is_some() {
+        let zx = mx.unwrap_or_else(|| "1".to_string());
+        let zy = my.unwrap_or_else(|| "1".to_string());
+        tail.push(format!(
+            "scale=w='max(2,trunc(iw*{zx}/2)*2)':h='max(2,trunc(ih*{zy}/2)*2)':eval=frame:flags=lanczos"
+        ));
+    }
+    if !keyed {
+        if clip.fade_in > 0.001 {
+            let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
+            tail.push(format!("fade=t=in:st=0:d={d:.4}:alpha=1"));
+        }
+        if clip.fade_out > 0.001 {
+            let d = clip.fade_out.min(clip.duration as f32 * 0.45).max(0.01);
+            let st = (clip.duration - d as f64).max(0.0);
+            tail.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+        }
+    }
+    if let Some(d) = crate::anim::quick_fade_in_secs(clip) {
+        tail.push(format!("fade=t=in:st=0:d={d:.4}:alpha=1"));
+    }
+    if let Some(d) = crate::anim::quick_fade_out_secs(clip) {
+        let st = (clip.duration - d as f64).max(0.0);
+        tail.push(format!("fade=t=out:st={st:.4}:d={d:.4}:alpha=1"));
+    }
+    tail.push(format!("setpts=PTS+{}/TB", fmt(clip.start)));
+    Ok(tail)
 }
 
 #[cfg(test)]

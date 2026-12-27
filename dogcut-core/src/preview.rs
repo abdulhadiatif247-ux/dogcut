@@ -155,24 +155,71 @@ impl PreviewEngine {
 
             apply_look(&mut frame, clip, height);
 
-            let factor = fade_factor(clip, timeline_time);
+            // 0.3.1 clip animations (same engine as the exporter).
+            let fx = crate::anim::clip_fx(clip, local);
+            let factor = fade_factor(clip, timeline_time) * fx.alpha;
             if factor <= 0.001 {
                 continue;
+            }
+            if fx.bright.abs() > 0.001 || fx.hue.abs() > 0.05 {
+                let add = fx.bright * 255.0;
+                for px in frame.pixels_mut() {
+                    let mut c = [px[0] as f32, px[1] as f32, px[2] as f32];
+                    if fx.bright.abs() > 0.001 {
+                        for v in c.iter_mut() {
+                            *v = (*v + add).clamp(0.0, 255.0);
+                        }
+                    }
+                    if fx.hue.abs() > 0.05 {
+                        c = crate::art::rotate_hue_rgb(c, fx.hue);
+                    }
+                    px[0] = c[0].clamp(0.0, 255.0).round() as u8;
+                    px[1] = c[1].clamp(0.0, 255.0).round() as u8;
+                    px[2] = c[2].clamp(0.0, 255.0).round() as u8;
+                }
             }
 
             let fit = (width as f32 / iw as f32).min(height as f32 / ih as f32);
             let base_w = (iw as f32 * fit).round().max(1.0);
             let base_h = (ih as f32 * fit).round().max(1.0);
-            let scale = clip.scale.clamp(0.05, 4.0);
-            let nw = (base_w * scale).round().max(1.0) as u32;
-            let nh = (base_h * scale).round().max(1.0) as u32;
-            let resized = if nw == iw && nh == ih {
+            if frame.dimensions() != (base_w as u32, base_h as u32) {
+                frame = imageops::resize(&frame, base_w as u32, base_h as u32, imageops::FilterType::Lanczos3);
+            }
+            if let Some((dir, size)) = fx.wipe {
+                let size = size.clamp(0.0, 1.0);
+                let (fw, fh) = frame.dimensions();
+                let (fwf, fhf) = (fw as f32, fh as f32);
+                for (x, y, px) in frame.enumerate_pixels_mut() {
+                    let u = (x as f32 + 0.5) / fwf;
+                    let v = (y as f32 + 0.5) / fhf;
+                    let keep = match dir {
+                        1 => u <= size,
+                        2 => u >= 1.0 - size,
+                        3 => v <= size,
+                        _ => v >= 1.0 - size,
+                    };
+                    if !keep {
+                        px[3] = 0;
+                    }
+                }
+            }
+            if fx.rot.abs() > 0.05 {
+                frame = rotate_rgba(&frame, fx.rot);
+            }
+            if fx.blur > 0.2 {
+                let radius = ((fx.blur * height as f32 / 1080.0).round() as i32).clamp(1, 32) as usize;
+                box_blur(&mut frame, radius);
+            }
+            let mult = clip.scale.clamp(0.05, 4.0) * fx.zoom;
+            let nw = (base_w * mult * fx.sx.max(0.004)).round().max(1.0) as u32;
+            let nh = (base_h * mult * fx.sy.max(0.004)).round().max(1.0) as u32;
+            let resized = if nw == frame.width() && nh == frame.height() {
                 frame
             } else {
                 imageops::resize(&frame, nw, nh, imageops::FilterType::Lanczos3)
             };
-            let cx = width as f32 / 2.0 + clip.pos_x * width as f32;
-            let cy = height as f32 / 2.0 + clip.pos_y * height as f32;
+            let cx = width as f32 / 2.0 + (clip.pos_x + fx.dx) * width as f32;
+            let cy = height as f32 / 2.0 + (clip.pos_y + fx.dy) * height as f32;
             let ox = (cx - nw as f32 / 2.0).round() as i64;
             let oy = (cy - nh as f32 / 2.0).round() as i64;
             blit(&mut canvas, &resized, ox, oy, factor);
@@ -255,6 +302,70 @@ fn apply_look(frame: &mut RgbaImage, clip: &Clip, canvas_h: u32) {
         let radius = ((clip.blur * canvas_h as f32 / 1080.0).round() as i32).clamp(1, 24) as usize;
         box_blur(frame, radius);
     }
+}
+
+/// Rotate an RGBA frame around its centre by `deg` degrees. The output keeps
+/// the same size and the uncovered corners stay transparent. Mirrors the
+/// FFmpeg rotate filter used by the exporter.
+fn rotate_rgba(img: &RgbaImage, deg: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 0]));
+    if w == 0 || h == 0 {
+        return out;
+    }
+    let theta = deg.to_radians();
+    let (sn, cs) = theta.sin_cos();
+    let cx = w as f32 / 2.0;
+    let cy = h as f32 / 2.0;
+    let src = img.as_raw();
+    let (sw, sh) = (w as i32, h as i32);
+    let dst = out.as_mut();
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            // Inverse rotation: source point for this destination pixel.
+            let ux = dx * cs + dy * sn + cx - 0.5;
+            let uy = -dx * sn + dy * cs + cy - 0.5;
+            let ix = ux.floor() as i32;
+            let iy = uy.floor() as i32;
+            if ix < -1 || iy < -1 || ix >= sw || iy >= sh {
+                continue;
+            }
+            let fx = ux - ix as f32;
+            let fy = uy - iy as f32;
+            let mut acc = [0.0f32; 4];
+            for (ox, oy, wgt) in [
+                (0, 0, (1.0 - fx) * (1.0 - fy)),
+                (1, 0, fx * (1.0 - fy)),
+                (0, 1, (1.0 - fx) * fy),
+                (1, 1, fx * fy),
+            ] {
+                let px = ix + ox;
+                let py = iy + oy;
+                if px < 0 || py < 0 || px >= sw || py >= sh || wgt <= 0.0 {
+                    continue;
+                }
+                let si = ((py * sw + px) * 4) as usize;
+                let a = src[si + 3] as f32;
+                let w2 = wgt * a / 255.0;
+                acc[0] += src[si] as f32 * w2;
+                acc[1] += src[si + 1] as f32 * w2;
+                acc[2] += src[si + 2] as f32 * w2;
+                acc[3] += a * wgt;
+            }
+            if acc[3] <= 0.5 {
+                continue;
+            }
+            let di = ((y * w + x) * 4) as usize;
+            let an = (acc[3] / 255.0).clamp(0.0, 1.0);
+            for c in 0..3 {
+                dst[di + c] = (acc[c] / an.max(1e-5)).round().clamp(0.0, 255.0) as u8;
+            }
+            dst[di + 3] = (an * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
 }
 
 fn box_blur(img: &mut RgbaImage, radius: usize) {

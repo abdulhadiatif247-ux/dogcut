@@ -135,6 +135,29 @@ impl DogCutApp {
                 divider(ui);
                 ui.add_space(4.0);
 
+                // 0.3.1: pinned animation sub-tabs (In | Out | Loop | Mix) stay
+                // at the top while the tile grid scrolls below.
+                if matches!(self.inspector_tab, InspectorTab::Animation) {
+                    match &mode {
+                        Mode::Text(_) => {
+                            if self.anim_sub > 2 {
+                                self.anim_sub = 0;
+                            }
+                            if let Some(v) = anim_sub_tabs(ui, false, self.anim_sub) {
+                                self.anim_sub = v;
+                            }
+                            ui.add_space(4.0);
+                        }
+                        Mode::Clip(_) => {
+                            if let Some(v) = anim_sub_tabs(ui, true, self.anim_sub) {
+                                self.anim_sub = v;
+                            }
+                            ui.add_space(4.0);
+                        }
+                        _ => {}
+                    }
+                }
+
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
@@ -941,6 +964,48 @@ impl DogCutApp {
         let Some(ov) = self.project.overlay(oid).cloned() else {
             return;
         };
+        let mut vals = AnimVals {
+            a_in: ov.anim_in,
+            a_out: ov.anim_out,
+            a_loop: ov.anim_loop,
+            d_in: ov.anim_dur_in,
+            d_out: ov.anim_dur_out,
+            d_loop: ov.anim_dur_loop,
+            e_in: ov.anim_ease_in,
+            e_out: ov.anim_ease_out,
+            e_loop: ov.anim_ease_loop,
+        };
+        let sub = self.anim_sub.min(2);
+        ui.label(small_label("Hover a tile to preview it. Click to apply."));
+        ui.add_space(2.0);
+        let (changed, clicked) = self.anim_panel(ui, false, sub, &mut vals, ov.duration as f32);
+        if changed {
+            self.edit_overlay(oid, clicked, |o| {
+                o.anim_in = vals.a_in;
+                o.anim_out = vals.a_out;
+                o.anim_loop = vals.a_loop;
+                o.anim_dur_in = vals.d_in.clamp(0.1, 3.0);
+                o.anim_dur_out = vals.d_out.clamp(0.1, 3.0);
+                o.anim_dur_loop = vals.d_loop.clamp(0.1, 3.0);
+                o.anim_ease_in = vals.e_in;
+                o.anim_ease_out = vals.e_out;
+                o.anim_ease_loop = vals.e_loop;
+            });
+        }
+        ui.add_space(8.0);
+        divider(ui);
+        ui.add_space(6.0);
+        let header = egui::RichText::new(format!("Keyframes on this overlay ({})", ov.keyframes.len()))
+            .size(11.5)
+            .color(TEXT_2);
+        egui::CollapsingHeader::new(header)
+            .default_open(!ov.keyframes.is_empty())
+            .show(ui, |ui| {
+                self.overlay_keyframes_ui(ui, oid, &ov);
+            });
+    }
+
+    fn overlay_keyframes_ui(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
         ui.label(small_label("Keyframes animate scale, position, rotation and opacity between two points in time."));
         ui.add_space(4.0);
         if primary_button(ui, "Add keyframe at playhead").clicked() {
@@ -1310,39 +1375,49 @@ impl DogCutApp {
                 ui.label(small_label("The clip becomes shorter or longer, but keeps the same source frames. Audio follows the speed."));
             }
             InspectorTab::Animation => {
-                let max_fade = ((clip.duration * 0.45) as f32).clamp(0.05, 2.0);
-                section_label(ui, "Fade");
-                if let Some(v) = self.slider_row(ui, "Fade in", clip.fade_in.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
+                let mut vals = AnimVals {
+                    a_in: clip.anim_in,
+                    a_out: clip.anim_out,
+                    a_loop: clip.anim_loop,
+                    d_in: clip.anim_dur_in,
+                    d_out: clip.anim_dur_out,
+                    d_loop: clip.anim_dur_loop,
+                    e_in: clip.anim_ease_in,
+                    e_out: clip.anim_ease_out,
+                    e_loop: clip.anim_ease_loop,
+                };
+                let sub = self.anim_sub.min(3);
+                ui.label(small_label("Hover a tile to preview it. Click to apply."));
+                ui.add_space(2.0);
+                let (changed, clicked) = self.anim_panel(ui, true, sub, &mut vals, clip.duration as f32);
+                if changed {
+                    if clicked {
+                        self.push_undo();
+                    }
                     if let Some(c) = self.project.clip_mut(cid) {
-                        c.fade_in = v;
+                        c.anim_in = vals.a_in;
+                        c.anim_out = vals.a_out;
+                        c.anim_loop = vals.a_loop;
+                        c.anim_dur_in = vals.d_in.clamp(0.1, 3.0);
+                        c.anim_dur_out = vals.d_out.clamp(0.1, 3.0);
+                        c.anim_dur_loop = vals.d_loop.clamp(0.1, 3.0);
+                        c.anim_ease_in = vals.e_in;
+                        c.anim_ease_out = vals.e_out;
+                        c.anim_ease_loop = vals.e_loop;
                     }
                     self.after_clip_live_edit();
                 }
-                if let Some(v) = self.slider_row(ui, "Fade out", clip.fade_out.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.fade_out = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    if chip_button(ui, "Fade in 0.5s", false).clicked() {
-                        let d = 0.5f32.min(max_fade);
-                        self.edit_clip(cid, |c| c.fade_in = d);
-                    }
-                    if chip_button(ui, "Fade out 0.5s", false).clicked() {
-                        let d = 0.5f32.min(max_fade);
-                        self.edit_clip(cid, |c| c.fade_out = d);
-                    }
-                    if chip_button(ui, "Clear fades", false).clicked() {
-                        self.edit_clip(cid, |c| {
-                            c.fade_in = 0.0;
-                            c.fade_out = 0.0;
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(small_label("Fade in and fade out go to black. It shows in the preview and in the export."));
+                ui.add_space(8.0);
+                divider(ui);
+                ui.add_space(6.0);
+                let header = egui::RichText::new("Fade to black")
+                    .size(11.5)
+                    .color(TEXT_2);
+                egui::CollapsingHeader::new(header)
+                    .default_open(clip.fade_in > 0.001 || clip.fade_out > 0.001)
+                    .show(ui, |ui| {
+                        self.clip_fade_ui(ui, cid, &clip);
+                    });
             }
             InspectorTab::Adjust => {
                 section_label(ui, "Picture");
@@ -1980,4 +2055,397 @@ fn draw_effect_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
         }
         _ => t(0.0, 0.0, TEXT),
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// 0.3.1 Animation panel helpers (sub-tabs, tiles, duration, easing)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct AnimVals {
+    a_in: u32,
+    a_out: u32,
+    a_loop: u32,
+    d_in: f32,
+    d_out: f32,
+    d_loop: f32,
+    e_in: u8,
+    e_out: u8,
+    e_loop: u8,
+}
+
+/// Pinned In | Out | Loop [| Mix] strip drawn above the scrolling tile grid.
+fn anim_sub_tabs(ui: &mut Ui, is_clip: bool, current: u8) -> Option<u8> {
+    let items: &[(u8, Icon, &str)] = if is_clip {
+        &[
+            (0, Icon::ArrowLeft, "In"),
+            (1, Icon::ArrowRight, "Out"),
+            (2, Icon::Reset, "Loop"),
+            (3, Icon::Sparkle, "Mix"),
+        ]
+    } else {
+        &[
+            (0, Icon::ArrowLeft, "In"),
+            (1, Icon::ArrowRight, "Out"),
+            (2, Icon::Reset, "Loop"),
+        ]
+    };
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    rr_fill(&p, rect, 8.0, Color32::from_rgb(24, 24, 26));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, BORDER_SOFT));
+    let seg_w = rect.width() / items.len() as f32;
+    let mut clicked = None;
+    for (i, (id, icon, label)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + seg_w * i as f32, rect.top()),
+            Vec2::new(seg_w, rect.height()),
+        )
+        .shrink(2.0);
+        let resp = ui.interact(r, ui.id().with(("anim_sub", id)), Sense::click());
+        let active = *id == current;
+        if active {
+            rr_fill(&p, r, 6.0, Color32::from_rgb(228, 228, 228));
+        } else if resp.hovered() {
+            rr_fill(&p, r, 6.0, HOVER);
+        }
+        let col = if active {
+            BLACK
+        } else if resp.hovered() {
+            TEXT
+        } else {
+            TEXT_2
+        };
+        let gal = ui.painter().layout_no_wrap(
+            (*label).to_owned(),
+            FontId::new(11.5, egui::FontFamily::Proportional),
+            col,
+        );
+        let total = 14.0 + 4.0 + gal.size().x;
+        let x0 = r.center().x - total / 2.0;
+        draw_icon(&p, Pos2::new(x0 + 7.0, r.center().y), *icon, 13.0, col);
+        p.galley(Pos2::new(x0 + 18.0, r.center().y - gal.size().y / 2.0), gal, col);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            clicked = Some(*id);
+        }
+    }
+    clicked
+}
+
+fn draw_anim_tile(
+    ui: &mut Ui,
+    rect: Rect,
+    hovered: bool,
+    selected: bool,
+    tid: Option<egui::TextureId>,
+    label: &str,
+    max_chars: usize,
+) {
+    let p = ui.painter_at(rect);
+    rr_fill(
+        &p,
+        rect,
+        8.0,
+        if hovered {
+            Color32::from_rgb(40, 40, 43)
+        } else {
+            Color32::from_rgb(28, 28, 30)
+        },
+    );
+    rr_stroke(
+        &p,
+        rect,
+        8.0,
+        Stroke::new(
+            if selected { 2.0 } else { 1.0 },
+            if selected { Color32::WHITE } else { BORDER_SOFT },
+        ),
+    );
+    let img_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 6.0, rect.top() + 5.0),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - 20.0),
+    );
+    if let Some(tid) = tid {
+        p.image(
+            tid,
+            img_rect,
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        // None tile: circle with a slash.
+        let c = img_rect.center();
+        let rr = img_rect.height().min(img_rect.width()) * 0.28;
+        p.circle_stroke(c, rr, Stroke::new(1.6, TEXT_2));
+        let d = rr * 0.7;
+        p.line_segment(
+            [Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)],
+            Stroke::new(1.6, TEXT_2),
+        );
+    }
+    let name = truncate_name(label, max_chars);
+    p.text(
+        Pos2::new(rect.center().x, rect.bottom() - 10.0),
+        Align2::CENTER_CENTER,
+        name,
+        FontId::new(9.5, egui::FontFamily::Proportional),
+        if selected || hovered { TEXT } else { TEXT_2 },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+}
+
+impl DogCutApp {
+    fn anim_controls(&mut self, ui: &mut Ui, sub: u8, vals: &mut AnimVals, clip_dur: f32) -> bool {
+        let mut changed = false;
+        let (dur, ease) = match sub {
+            0 => (&mut vals.d_in, &mut vals.e_in),
+            1 => (&mut vals.d_out, &mut vals.e_out),
+            _ => (&mut vals.d_loop, &mut vals.e_loop),
+        };
+        ui.horizontal(|ui| {
+            ui.label(label_text(if sub == 2 { "Loop period" } else { "Duration" }));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut d = *dur;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut d)
+                            .speed(0.05)
+                            .range(0.1..=3.0)
+                            .fixed_decimals(2)
+                            .suffix(" s"),
+                    )
+                    .changed()
+                {
+                    *dur = d;
+                    changed = true;
+                }
+            });
+        });
+        ui.spacing_mut().slider_width = ui.available_width();
+        let mut d = *dur;
+        if ui
+            .add(egui::Slider::new(&mut d, 0.1..=3.0).show_value(false).trailing_fill(true))
+            .changed()
+        {
+            *dur = d;
+            changed = true;
+        }
+        if sub != 2 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for (i, name) in dogcut_core::anim::EASE_NAMES.iter().enumerate() {
+                    if chip_button(ui, name, *ease == i as u8).clicked() {
+                        *ease = i as u8;
+                        changed = true;
+                    }
+                }
+            });
+        }
+        if sub != 2 && clip_dur > 0.0 && *dur > clip_dur + 0.05 {
+            ui.label(small_label(&format!(
+                "Clip is {:.1}s long, so the animation uses the clip length.",
+                clip_dur
+            )));
+        }
+        changed
+    }
+
+    fn anim_tex_for(
+        &mut self,
+        ctx: &egui::Context,
+        key: &str,
+        kind_clip: bool,
+        fx: &dogcut_core::anim::Fx,
+        w: usize,
+        h: usize,
+    ) -> egui::TextureId {
+        let px = dogcut_core::tileart::tile_image(kind_clip, fx, w, h);
+        let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &px);
+        if let Some(t) = self.anim_tex.get_mut(key) {
+            t.set(img, egui::TextureOptions::LINEAR);
+            t.id()
+        } else {
+            let t = ctx.load_texture(key.to_owned(), img, egui::TextureOptions::LINEAR);
+            let id = t.id();
+            self.anim_tex.insert(key.to_owned(), t);
+            id
+        }
+    }
+
+    /// Draws the duration/easing controls and the tile grid for the active
+    /// sub-tab. Returns (any change, a preset tile was clicked).
+    fn anim_panel(
+        &mut self,
+        ui: &mut Ui,
+        is_clip: bool,
+        sub: u8,
+        vals: &mut AnimVals,
+        clip_dur: f32,
+    ) -> (bool, bool) {
+        let changed = self.anim_controls(ui, sub, vals, clip_dur);
+        let mut clicked_tile = false;
+        let now = ui.input(|i| i.time) as f32;
+        let cols = 3usize;
+        let gap = 8.0f32;
+        let avail = ui.available_width();
+        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(40.0);
+        let th = 86.0f32;
+        let pw = ((tw - 12.0).round() as usize).max(16);
+        let ph = ((th - 30.0).round() as usize).max(12);
+        let mut any_hover = false;
+
+        if is_clip && sub == 3 {
+            use dogcut_core::anim::{COMBOS, video_in, video_out};
+            let rows = (COMBOS.len() + cols - 1) / cols;
+            for row in 0..rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for c in 0..cols {
+                        let idx = row * cols + c;
+                        if idx >= COMBOS.len() {
+                            break;
+                        }
+                        let (name, ii, oi) = COMBOS[idx];
+                        let sel = vals.a_in == ii as u32 + 1 && vals.a_out == oi as u32 + 1;
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, th), Sense::click());
+                        let hovered = resp.hovered();
+                        any_hover |= hovered;
+                        let fx = if hovered {
+                            dogcut_core::tileart::tile_combo_fx(&video_in()[ii], &video_out()[oi], now)
+                        } else {
+                            dogcut_core::anim::Fx::IDENTITY
+                        };
+                        let key = if hovered {
+                            "anim_hover".to_owned()
+                        } else {
+                            format!("anim_combo_{idx}")
+                        };
+                        let tid = self.anim_tex_for(ui.ctx(), &key, true, &fx, pw, ph);
+                        draw_anim_tile(ui, rect, hovered, sel, Some(tid), name, 17);
+                        if resp.clicked() {
+                            vals.a_in = ii as u32 + 1;
+                            vals.a_out = oi as u32 + 1;
+                            vals.d_in = 0.8;
+                            vals.d_out = 0.8;
+                            vals.e_in = 0;
+                            vals.e_out = 0;
+                            clicked_tile = true;
+                        }
+                    }
+                });
+            }
+            if any_hover {
+                ui.ctx().request_repaint();
+            }
+            return (changed || clicked_tile, clicked_tile);
+        }
+
+        use dogcut_core::anim::{text_in, text_loop, text_out, video_in, video_loop, video_out};
+        let list: &'static [dogcut_core::anim::FxDef; 24] = match (is_clip, sub) {
+            (true, 0) => video_in(),
+            (true, 1) => video_out(),
+            (true, _) => video_loop(),
+            (false, 0) => text_in(),
+            (false, 1) => text_out(),
+            (false, _) => text_loop(),
+        };
+        let cur = match sub {
+            0 => vals.a_in,
+            1 => vals.a_out,
+            _ => vals.a_loop,
+        };
+        let mut new_cur: Option<u32> = None;
+        let rows = (25 + cols - 1) / cols;
+        let kind_tag = if is_clip { "v" } else { "t" };
+        for row in 0..rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for c in 0..cols {
+                    let id = (row * cols + c) as u32;
+                    if id > 24 {
+                        break;
+                    }
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, th), Sense::click());
+                    let hovered = resp.hovered();
+                    any_hover |= hovered;
+                    let sel = cur == id;
+                    let (tid, name): (Option<egui::TextureId>, &str) = if id == 0 {
+                        (None, "None")
+                    } else {
+                        let def = &list[(id - 1) as usize];
+                        let fx = if hovered {
+                            dogcut_core::tileart::tile_fx(def, sub, now)
+                        } else {
+                            dogcut_core::anim::Fx::IDENTITY
+                        };
+                        let key = if hovered {
+                            "anim_hover".to_owned()
+                        } else {
+                            format!("anim_{kind_tag}_{sub}_{id}")
+                        };
+                        let tid = self.anim_tex_for(ui.ctx(), &key, is_clip, &fx, pw, ph);
+                        (Some(tid), def.name)
+                    };
+                    draw_anim_tile(ui, rect, hovered, sel, tid, name, 15);
+                    if resp.clicked() {
+                        new_cur = Some(id);
+                    }
+                }
+            });
+        }
+        if let Some(id) = new_cur {
+            match sub {
+                0 => vals.a_in = id,
+                1 => vals.a_out = id,
+                _ => vals.a_loop = id,
+            }
+            clicked_tile = true;
+        }
+        if any_hover {
+            ui.ctx().request_repaint();
+        }
+        (changed || clicked_tile, clicked_tile)
+    }
+
+    fn clip_fade_ui(&mut self, ui: &mut Ui, cid: u64, clip: &dogcut_core::model::Clip) {
+        let max_fade = ((clip.duration * 0.45) as f32).clamp(0.05, 2.0);
+        section_label(ui, "Fade");
+        if let Some(v) = self.slider_row(ui, "Fade in", clip.fade_in.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.fade_in = v;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.slider_row(ui, "Fade out", clip.fade_out.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.fade_out = v;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Fade in 0.5s", false).clicked() {
+                let d = 0.5f32.min(max_fade);
+                self.edit_clip(cid, |c| c.fade_in = d);
+            }
+            if chip_button(ui, "Fade out 0.5s", false).clicked() {
+                let d = 0.5f32.min(max_fade);
+                self.edit_clip(cid, |c| c.fade_out = d);
+            }
+            if chip_button(ui, "Clear fades", false).clicked() {
+                self.edit_clip(cid, |c| {
+                    c.fade_in = 0.0;
+                    c.fade_out = 0.0;
+                });
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(small_label("Fade in and fade out go to black. It shows in the preview and in the export."));    }
 }
