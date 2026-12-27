@@ -113,6 +113,14 @@ jobs:
           }
           if ($p.ExitCode -ne 0) { throw "DogCut self-test failed with exit code $($p.ExitCode)" }
 
+      - name: Upload self-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DogCut-0.3.1-selftest-report
+          path: ${{ runner.temp }}/dogcut-selftest/report.txt
+          if-no-files-found: ignore
+
       - name: Package zip
         shell: pwsh
         run: |
