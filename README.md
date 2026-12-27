@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.3.1-windows-x64.zip`.
+1. Download `DogCut-0.3.2-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.3.2
+
+- **Video tab with four sub-panels.** Basic has scale, position, rotation, opacity and blend (Normal / Screen / Multiply). Remove BG is a plain-math colour key with a colour picker, an eyedropper that picks the key colour from the preview, tolerance, edge smoothing, shrink edge and spill; a live checkerboard shows behind keyed clips. No AI model is used. Mask has Linear, Mirror, Circle, Rectangle, Heart, Star and Triangle shapes with position X/Y, width, height, feather, rotation and invert; the matte is cached in preview and rendered as a cached alpha matte in export. Retouch shows a short "needs AI" note.
+- **Speed tab.** Speed slider and number box from 0.1x to 10x, preset chips (0.25x, 0.5x, 1x, 1.5x, 2x, 4x), speed-curve presets (Montage, Hero, Bullet time, Jump cut, Custom ramp) with a small curve graph drawn in code, and a Pitch toggle. Curves remap video timing and slice audio on the same timeline, so preview and export stay in sync.
+- **Audio tab.** Volume slider with number box, Mute, fade in and fade out in seconds, noise reduction on/off with amount, voice boost, bass, treble and reverb. All effects are applied to exported audio and used in preview playback.
+- **Adjust tab.** Brightness, contrast, saturation, exposure, highlights, shadows, temperature, tint, sharpen, blur and vignette, each with a slider, a number box and a Reset button. Values are live in preview and baked into export.
+- **Checks.** Windows CI checks every new control changes exported pixels or audio, mask and colour key cut pixels, speed changes exported duration and keeps audio in sync, video/speed/audio/adjust panels fit at 1366x768, no console window, PE subsystem 2, and all 0.0 to 0.3.1 checks.
 
 ## What is in 0.3.1
 
@@ -172,7 +180,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. 0.3.1: text and video animation tabs with In/Out/Loop presets (24 each), Mix In + Out combos, hover-animated tiles, duration and easing, keyframe blending. Still open: faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. 0.3.1: text and video animation tabs with In/Out/Loop presets (24 each), Mix In + Out combos, hover-animated tiles, duration and easing, keyframe blending. 0.3.2: video tools (basic transform, remove BG colour key with eyedropper and checkerboard, 7 mask shapes), speed curves and pitch toggle, audio effects, full adjust sliders with number boxes. Still open: faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

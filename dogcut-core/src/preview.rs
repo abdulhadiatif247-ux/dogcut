@@ -1,5 +1,5 @@
 use crate::art::{build_layer, draw_layer, layer_key, OverlayLayer};
-use crate::keyer::apply_keyer_rgba;
+use crate::keyer::apply_keyer_full;
 use crate::media::{preview_fps, proxy_video_path};
 use crate::model::{Clip, KeyMode, OverlayKind, Project, TrackKind};
 use image::{imageops, ImageFormat, RgbaImage};
@@ -78,6 +78,8 @@ pub struct PreviewEngine {
     /// Cached overlay artwork, keyed by overlay id. Rebuilt only when the
     /// style changes, so playback only re-transforms the layer.
     overlay_layers: HashMap<u64, (u64, OverlayLayer)>,
+    /// Cached mask mattes, keyed by clip id and frame size with a signature.
+    mask_cache: HashMap<(u64, u32, u32), (u64, Vec<u8>)>,
 }
 
 impl PreviewEngine {
@@ -87,6 +89,7 @@ impl PreviewEngine {
             indexes: HashMap::new(),
             last_asset: None,
             overlay_layers: HashMap::new(),
+            mask_cache: HashMap::new(),
         }
     }
 
@@ -94,6 +97,7 @@ impl PreviewEngine {
         self.indexes.clear();
         self.last_asset = None;
         self.overlay_layers.clear();
+        self.mask_cache.clear();
     }
 
     pub fn open_index(&mut self, asset: &crate::model::Asset) -> Option<Arc<Mjpeg>> {
@@ -115,7 +119,24 @@ impl PreviewEngine {
     }
 
     pub fn render(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {
+        // Live checkerboard when a keyed clip (Remove BG) is on screen.
+        let keyed_active = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).any(|t| {
+            t.clips.iter().any(|c| {
+                c.key_mode != KeyMode::None && timeline_time >= c.start && timeline_time < c.end()
+            })
+        });
         let mut canvas = RgbaImage::from_pixel(width, height, image::Rgba([8, 9, 10, 255]));
+        if keyed_active {
+            let cell = (height / 18).max(8) as u32;
+            for (x, y, px) in canvas.enumerate_pixels_mut() {
+                let on = ((x / cell) + (y / cell)) % 2 == 0;
+                *px = if on {
+                    image::Rgba([44, 45, 48, 255])
+                } else {
+                    image::Rgba([28, 29, 32, 255])
+                };
+            }
+        }
 
         for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
             let clip = track
@@ -130,7 +151,7 @@ impl PreviewEngine {
             let Some(index) = self.open_index(asset) else { continue };
 
             let local = timeline_time - clip.start;
-            let source_time = clip.in_point + local * clip.speed.max(0.01) as f64;
+            let source_time = clip.in_point + crate::tools::source_offset_for_local(clip, local);
             let fps = preview_fps(asset.fps);
             let frame_no = (source_time * fps).floor().max(0.0) as usize;
             let Some(mut frame) = index.decode(frame_no) else { continue };
@@ -141,7 +162,7 @@ impl PreviewEngine {
             }
 
             if clip.key_mode != KeyMode::None {
-                apply_keyer_rgba(
+                apply_keyer_full(
                     frame.as_mut(),
                     iw,
                     ih,
@@ -150,14 +171,15 @@ impl PreviewEngine {
                     clip.key_tolerance,
                     clip.key_feather,
                     clip.key_spill,
+                    clip.key_shrink,
                 );
             }
 
-            apply_look(&mut frame, clip, height);
+            crate::tools::apply_adjust_rgba(frame.as_mut(), iw, ih, clip);
 
             // 0.3.1 clip animations (same engine as the exporter).
             let fx = crate::anim::clip_fx(clip, local);
-            let factor = fade_factor(clip, timeline_time) * fx.alpha;
+            let factor = fade_factor(clip, timeline_time) * fx.alpha * clip.opacity.clamp(0.0, 1.0);
             if factor <= 0.001 {
                 continue;
             }
@@ -203,8 +225,28 @@ impl PreviewEngine {
                     }
                 }
             }
-            if fx.rot.abs() > 0.05 {
-                frame = rotate_rgba(&frame, fx.rot);
+            // 0.3.2 mask: cached alpha matte in the clip's own frame.
+            if clip.mask_shape != 0 {
+                let sig = mask_sig(clip);
+                let key = (clip.id, frame.width(), frame.height());
+                let needs = match self.mask_cache.get(&key) {
+                    Some((s, _)) => *s != sig,
+                    None => true,
+                };
+                if needs {
+                    if let Some(m) = crate::tools::mask_matte(clip, frame.width(), frame.height()) {
+                        self.mask_cache.insert(key, (sig, m));
+                    }
+                }
+                if let Some((_, m)) = self.mask_cache.get(&key) {
+                    for (i, px) in frame.as_mut().chunks_exact_mut(4).enumerate() {
+                        px[3] = (px[3] as u32 * m[i] as u32 / 255) as u8;
+                    }
+                }
+            }
+            let rot = fx.rot + clip.rotation;
+            if rot.abs() > 0.05 {
+                frame = rotate_rgba(&frame, rot);
             }
             if fx.blur > 0.2 {
                 let radius = ((fx.blur * height as f32 / 1080.0).round() as i32).clamp(1, 32) as usize;
@@ -222,7 +264,7 @@ impl PreviewEngine {
             let cy = height as f32 / 2.0 + (clip.pos_y + fx.dy) * height as f32;
             let ox = (cx - nw as f32 / 2.0).round() as i64;
             let oy = (cy - nh as f32 / 2.0).round() as i64;
-            blit(&mut canvas, &resized, ox, oy, factor);
+            blit(&mut canvas, &resized, ox, oy, factor, clip.blend);
             self.last_asset = Some(asset.id);
         }
 
@@ -268,40 +310,16 @@ fn fade_factor(clip: &Clip, timeline_time: f64) -> f32 {
     f
 }
 
-/// Brightness, contrast, saturation and blur. These match the export filters.
-fn apply_look(frame: &mut RgbaImage, clip: &Clip, canvas_h: u32) {
-    let brightness = clip.brightness;
-    let contrast = clip.contrast;
-    let saturation = clip.saturation;
-    let needs_color = brightness.abs() > 0.001
-        || (contrast - 1.0).abs() > 0.001
-        || (saturation - 1.0).abs() > 0.001;
-    if needs_color {
-        let b = brightness * 255.0;
-        for px in frame.pixels_mut() {
-            let mut r = px[0] as f32;
-            let mut g = px[1] as f32;
-            let mut bl = px[2] as f32;
-            if brightness.abs() > 0.001 || (contrast - 1.0).abs() > 0.0001 {
-                r = (r - 128.0) * contrast + 128.0 + b;
-                g = (g - 128.0) * contrast + 128.0 + b;
-                bl = (bl - 128.0) * contrast + 128.0 + b;
-            }
-            if (saturation - 1.0).abs() > 0.0001 {
-                let luma = 0.299 * r + 0.587 * g + 0.114 * bl;
-                r = luma + (r - luma) * saturation;
-                g = luma + (g - luma) * saturation;
-                bl = luma + (bl - luma) * saturation;
-            }
-            px[0] = r.clamp(0.0, 255.0) as u8;
-            px[1] = g.clamp(0.0, 255.0) as u8;
-            px[2] = bl.clamp(0.0, 255.0) as u8;
-        }
+fn mask_sig(clip: &Clip) -> u64 {
+    let mut h: u64 = 1469598103934665603;
+    for v in [
+        clip.mask_shape as f32, clip.mask_x, clip.mask_y, clip.mask_w, clip.mask_h,
+        clip.mask_feather, clip.mask_rot, if clip.mask_invert { 1.0 } else { 0.0 },
+    ] {
+        h ^= v.to_bits() as u64;
+        h = h.wrapping_mul(1099511628211);
     }
-    if clip.blur > 0.05 {
-        let radius = ((clip.blur * canvas_h as f32 / 1080.0).round() as i32).clamp(1, 24) as usize;
-        box_blur(frame, radius);
-    }
+    h
 }
 
 /// Rotate an RGBA frame around its centre by `deg` degrees. The output keeps
@@ -412,7 +430,7 @@ fn box_blur(img: &mut RgbaImage, radius: usize) {
     }
 }
 
-fn blit(canvas: &mut RgbaImage, src: &RgbaImage, ox: i64, oy: i64, alpha: f32) {
+fn blit(canvas: &mut RgbaImage, src: &RgbaImage, ox: i64, oy: i64, alpha: f32, blend: u8) {
     let (cw, ch) = canvas.dimensions();
     let (sw, sh) = src.dimensions();
     let x0 = ox.max(0);
@@ -432,11 +450,18 @@ fn blit(canvas: &mut RgbaImage, src: &RgbaImage, ox: i64, oy: i64, alpha: f32) {
                 continue;
             }
             let d = canvas.get_pixel_mut(x as u32, y as u32);
-            if a >= 0.999 {
+            if blend == 0 && a >= 0.999 {
                 *d = *s;
             } else {
                 for c in 0..3 {
-                    d[c] = (s[c] as f32 * a + d[c] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                    let sv = s[c] as f32;
+                    let dv = d[c] as f32;
+                    let bv = match blend {
+                        1 => 255.0 - (255.0 - sv) * (255.0 - dv) / 255.0,
+                        2 => sv * dv / 255.0,
+                        _ => sv,
+                    };
+                    d[c] = (bv * a + dv * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
                 }
                 d[3] = 255;
             }

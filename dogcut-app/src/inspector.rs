@@ -6,7 +6,8 @@ use crate::app::{sanitize_name, truncate_name, DogCutApp, InspectorTab};
 use crate::icons::{draw_icon, icon_button, icon_tab, Icon};
 use crate::theme::*;
 use dogcut_core::art;
-use dogcut_core::model::{Overlay, OverlayKind, StickerShape, TrackKind};
+use dogcut_core::model::{Clip, KeyMode, Overlay, OverlayKind, StickerShape, TrackKind};
+use dogcut_core::tools;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
     ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -1283,96 +1284,34 @@ impl DogCutApp {
 
         match self.inspector_tab {
             InspectorTab::Video => {
-                section_label(ui, "Transform");
-                if let Some(v) = self.slider_row(ui, "Scale", clip.scale, 0.2..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.scale = v;
-                    }
-                    self.after_clip_live_edit();
+                let sub = self.video_sub.min(3);
+                if let Some(v) = text_sub_tabs(ui, sub, &["Basic", "Remove BG", "Mask", "Retouch"]) {
+                    self.video_sub = v as u8;
                 }
-                if let Some(v) = self.slider_row(ui, "Position X", clip.pos_x, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.pos_x = v;
-                    }
-                    self.after_clip_live_edit();
+                ui.add_space(5.0);
+                match sub {
+                    0 => self.video_basic_ui(ui, cid, &clip),
+                    1 => self.video_remove_bg_ui(ui, cid, &clip),
+                    2 => self.video_mask_ui(ui, cid, &clip),
+                    _ => self.soon_panel(
+                        ui,
+                        Icon::Ai,
+                        "Retouch needs AI",
+                        "Not available offline",
+                        "DogCut uses plain math only. Remove BG and the Adjust tab cover clean edges, skin tone and softness without any model.",
+                    ),
                 }
-                if let Some(v) = self.slider_row(ui, "Position Y", clip.pos_y, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.pos_y = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ghost_button(ui, "Reset transform", false).clicked() {
-                        self.edit_clip(cid, |c| {
-                            c.scale = 1.0;
-                            c.pos_x = 0.0;
-                            c.pos_y = 0.0;
-                        });
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(small_label("100% scale fills the frame. Use the timeline to trim the clip edges."));
             }
             InspectorTab::Audio => {
                 let has_audio = asset.as_ref().map(|a| a.has_audio).unwrap_or(false);
                 if !has_audio {
                     ui.label(small_label("This file has no audio stream."));
                 } else {
-                    section_label(ui, "Clip volume");
-                    if let Some(v) = self.slider_row(ui, "Volume", clip.volume, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                        if let Some(c) = self.project.clip_mut(cid) {
-                            c.volume = v;
-                        }
-                        self.after_clip_live_edit();
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if chip_button(ui, "Mute", clip.volume < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 0.0);
-                        }
-                        if chip_button(ui, "100%", (clip.volume - 1.0).abs() < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 1.0);
-                        }
-                        if chip_button(ui, "200%", (clip.volume - 2.0).abs() < 0.01).clicked() {
-                            self.edit_clip(cid, |c| c.volume = 2.0);
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.label(small_label("0% is silent. 100% is the original level. 200% is +6 dB."));
+                    self.audio_tab_ui(ui, cid, &clip);
                 }
             }
             InspectorTab::Speed => {
-                section_label(ui, "Playback speed");
-                ui.label(
-                    small_label(&format!(
-                        "{:.2}x  ·  Length {:.2}s  ·  Source used {:.2}s",
-                        clip.speed,
-                        clip.duration,
-                        clip.source_span()
-                    )),
-                );
-                ui.add_space(4.0);
-                let mut v = clip.speed;
-                let resp = ui.add(egui::Slider::new(&mut v, 0.25..=4.0).show_value(false).trailing_fill(true));
-                if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                    let new_speed = (v * 20.0).round() / 20.0;
-                    if (new_speed - clip.speed).abs() > 0.001 {
-                        self.apply_speed(cid, new_speed);
-                    }
-                }
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for speed in [0.5f32, 1.0, 1.5, 2.0] {
-                        let active = (clip.speed - speed).abs() < 0.02;
-                        if chip_button(ui, &format!("{speed:.1}x"), active).clicked() {
-                            self.apply_speed(cid, speed);
-                        }
-                    }
-                });
-                ui.add_space(4.0);
-                ui.label(small_label("The clip becomes shorter or longer, but keeps the same source frames. Audio follows the speed."));
+                self.speed_tab_ui(ui, cid, &clip);
             }
             InspectorTab::Animation => {
                 let mut vals = AnimVals {
@@ -1420,42 +1359,7 @@ impl DogCutApp {
                     });
             }
             InspectorTab::Adjust => {
-                section_label(ui, "Picture");
-                if let Some(v) = self.slider_row(ui, "Brightness", clip.brightness, -0.5..=0.5, |v| format!("{:+.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.brightness = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Contrast", clip.contrast, 0.5..=1.5, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.contrast = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Saturation", clip.saturation, 0.0..=2.0, |v| format!("{:.0}%", v * 100.0)) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.saturation = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                if let Some(v) = self.slider_row(ui, "Blur", clip.blur, 0.0..=10.0, |v| format!("{v:.1}")) {
-                    if let Some(c) = self.project.clip_mut(cid) {
-                        c.blur = v;
-                    }
-                    self.after_clip_live_edit();
-                }
-                ui.add_space(6.0);
-                if ghost_button(ui, "Reset adjust", false).clicked() {
-                    self.edit_clip(cid, |c| {
-                        c.brightness = 0.0;
-                        c.contrast = 1.0;
-                        c.saturation = 1.0;
-                        c.blur = 0.0;
-                    });
-                }
-                ui.add_space(4.0);
-                ui.label(small_label("Use the Filters tab on the left for one-click presets."));
+                self.adjust_tab_ui(ui, cid, &clip);
             }
             InspectorTab::Ai => {
                 self.soon_panel(
@@ -2448,4 +2352,628 @@ impl DogCutApp {
         });
         ui.add_space(4.0);
         ui.label(small_label("Fade in and fade out go to black. It shows in the preview and in the export."));    }
+    // ------------------------------------------------------------------
+    // 0.3.2 Video, Speed, Audio and Adjust panels
+    // ------------------------------------------------------------------
+
+    fn video_basic_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Transform");
+        if let Some(v) = self.num_slider_row(ui, "Scale", clip.scale * 100.0, 20.0..=400.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.scale = (v / 100.0).clamp(0.2, 4.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Position X", clip.pos_x * 100.0, -50.0..=50.0, 0.5, 1, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.pos_x = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Position Y", clip.pos_y * 100.0, -50.0..=50.0, 0.5, 1, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.pos_y = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Rotation", clip.rotation, -180.0..=180.0, 1.0, 0, "°") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.rotation = v;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Opacity", clip.opacity * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.opacity = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
+        section_label(ui, "Blend");
+        ui.horizontal(|ui| {
+            for (id, name) in [(0u8, "Normal"), (1, "Screen"), (2, "Multiply")] {
+                if chip_button(ui, name, clip.blend == id).clicked() {
+                    self.edit_clip(cid, |c| c.blend = id);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if icon_button(ui, Icon::Reset, Vec2::new(28.0, 24.0), false, "Reset transform").clicked() {
+                self.edit_clip(cid, |c| {
+                    c.scale = 1.0;
+                    c.pos_x = 0.0;
+                    c.pos_y = 0.0;
+                    c.rotation = 0.0;
+                    c.opacity = 1.0;
+                    c.blend = 0;
+                });
+            }
+            ui.label(small_label("Reset transform"));
+        });
+    }
+
+    fn video_remove_bg_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Remove background");
+        ui.horizontal(|ui| {
+            if chip_button(ui, "Off", clip.key_mode == KeyMode::None).clicked() {
+                self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
+            }
+            if chip_button(ui, "Colour key", clip.key_mode == KeyMode::Color || clip.key_mode == KeyMode::Chroma).clicked() {
+                self.edit_clip(cid, |c| c.key_mode = KeyMode::Color);
+            }
+            if chip_button(ui, "Auto BG", clip.key_mode == KeyMode::Background).clicked() {
+                self.edit_clip(cid, |c| c.key_mode = KeyMode::Background);
+            }
+        });
+        ui.add_space(4.0);
+        if clip.key_mode != KeyMode::None {
+            ui.horizontal(|ui| {
+                let mut rgb = clip.key_color;
+                if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                    self.edit_clip(cid, |c| c.key_color = rgb);
+                }
+                if ghost_button(ui, if self.pick_color_mode { "Click preview" } else { "Eyedropper" }, self.pick_color_mode).clicked() {
+                    if self.pick_color_mode {
+                        self.pick_color_mode = false;
+                    } else {
+                        self.begin_pick_color();
+                    }
+                }
+            });
+            if clip.key_mode != KeyMode::Background {
+                if let Some(v) = self.num_slider_row(ui, "Tolerance", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.key_tolerance = (v / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.num_slider_row(ui, "Edge smooth", clip.key_feather * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.key_feather = (v / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.num_slider_row(ui, "Shrink edge", clip.key_shrink * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.key_shrink = (v / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.after_clip_live_edit();
+                }
+                if let Some(v) = self.num_slider_row(ui, "Spill", clip.key_spill * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.key_spill = (v / 100.0).clamp(0.0, 1.0);
+                    }
+                    self.after_clip_live_edit();
+                }
+            } else if let Some(v) = self.num_slider_row(ui, "Tolerance", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.key_tolerance = (v / 100.0).clamp(0.0, 1.0);
+                }
+                self.after_clip_live_edit();
+            }
+        }
+        ui.add_space(4.0);
+        self.info_note(ui, Icon::Info, "No AI model: plain colour key. The eyedropper gives the cleanest cut.");
+    }
+
+    fn video_mask_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Shape");
+        if let Some(v) = mask_shape_tiles(ui, clip.mask_shape) {
+            self.edit_clip(cid, |c| c.mask_shape = v);
+        }
+        ui.add_space(4.0);
+        if clip.mask_shape != 0 {
+            if let Some(v) = self.num_slider_row(ui, "Position X", clip.mask_x * 100.0, 0.0..=100.0, 0.5, 0, "%") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.mask_x = v / 100.0;
+                }
+                self.after_clip_live_edit();
+            }
+            if let Some(v) = self.num_slider_row(ui, "Position Y", clip.mask_y * 100.0, 0.0..=100.0, 0.5, 0, "%") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.mask_y = v / 100.0;
+                }
+                self.after_clip_live_edit();
+            }
+            if let Some(v) = self.num_slider_row(ui, "Width", clip.mask_w * 100.0, 5.0..=150.0, 1.0, 0, "%") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.mask_w = (v / 100.0).clamp(0.05, 1.5);
+                }
+                self.after_clip_live_edit();
+            }
+            if clip.mask_shape != 1 {
+                if let Some(v) = self.num_slider_row(ui, "Height", clip.mask_h * 100.0, 5.0..=150.0, 1.0, 0, "%") {
+                    if let Some(c) = self.project.clip_mut(cid) {
+                        c.mask_h = (v / 100.0).clamp(0.05, 1.5);
+                    }
+                    self.after_clip_live_edit();
+                }
+            }
+            if let Some(v) = self.num_slider_row(ui, "Feather", clip.mask_feather * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.mask_feather = (v / 100.0).clamp(0.0, 1.0);
+                }
+                self.after_clip_live_edit();
+            }
+            if let Some(v) = self.num_slider_row(ui, "Rotation", clip.mask_rot, -180.0..=180.0, 1.0, 0, "°") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.mask_rot = v;
+                }
+                self.after_clip_live_edit();
+            }
+            if check_row(ui, "Invert mask", clip.mask_invert) {
+                self.edit_clip(cid, |c| c.mask_invert = !c.mask_invert);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if icon_button(ui, Icon::Reset, Vec2::new(28.0, 24.0), false, "Reset mask").clicked() {
+                    self.edit_clip(cid, |c| {
+                        c.mask_shape = 0;
+                        c.mask_x = 0.5;
+                        c.mask_y = 0.5;
+                        c.mask_w = 0.5;
+                        c.mask_h = 0.5;
+                        c.mask_feather = 0.0;
+                        c.mask_rot = 0.0;
+                        c.mask_invert = false;
+                    });
+                }
+                ui.label(small_label("Reset mask"));
+            });
+        } else {
+            ui.add_space(2.0);
+            ui.label(small_label("Pick a shape. The mask cuts the preview and the exported MP4."));
+        }
+    }
+
+    fn audio_tab_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Clip volume");
+        if let Some(v) = self.num_slider_row(ui, "Volume", clip.volume * 100.0, 0.0..=200.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.volume = (v / 100.0).clamp(0.0, 2.0);
+                if v > 0.5 {
+                    c.muted = false;
+                }
+            }
+            self.after_clip_live_edit();
+        }
+        ui.horizontal(|ui| {
+            if chip_button(ui, "Mute", clip.muted).clicked() {
+                self.edit_clip(cid, |c| c.muted = !c.muted);
+            }
+            if chip_button(ui, "100%", !clip.muted && (clip.volume - 1.0).abs() < 0.01).clicked() {
+                self.edit_clip(cid, |c| {
+                    c.volume = 1.0;
+                    c.muted = false;
+                });
+            }
+        });
+        if let Some(v) = self.num_slider_row(ui, "Fade in", clip.audio_fade_in.max(clip.fade_in), 0.0..=3.0, 0.05, 2, "s") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.audio_fade_in = v.clamp(0.0, 3.0);
+                c.fade_in = c.fade_in.min(c.audio_fade_in);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Fade out", clip.audio_fade_out.max(clip.fade_out), 0.0..=3.0, 0.05, 2, "s") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.audio_fade_out = v.clamp(0.0, 3.0);
+                c.fade_out = c.fade_out.min(c.audio_fade_out);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
+        section_label(ui, "Clean up");
+        ui.horizontal(|ui| {
+            if chip_button(ui, "Noise reduction", clip.nr_amount > 0.01).clicked() {
+                self.edit_clip(cid, |c| c.nr_amount = if c.nr_amount > 0.01 { 0.0 } else { 0.5 });
+            }
+            if chip_button(ui, "Voice boost", clip.voice_boost > 0.01).clicked() {
+                self.edit_clip(cid, |c| c.voice_boost = if c.voice_boost > 0.01 { 0.0 } else { 0.5 });
+            }
+        });
+        if let Some(v) = self.num_slider_row(ui, "Noise amount", clip.nr_amount * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.nr_amount = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
+        section_label(ui, "Tone");
+        if let Some(v) = self.num_slider_row(ui, "Voice boost", clip.voice_boost * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.voice_boost = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Bass", clip.bass * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.bass = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Treble", clip.treble * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.treble = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Reverb", clip.reverb * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.reverb = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if icon_button(ui, Icon::Reset, Vec2::new(28.0, 24.0), false, "Reset audio").clicked() {
+                self.edit_clip(cid, |c| {
+                    c.volume = 1.0;
+                    c.muted = false;
+                    c.audio_fade_in = 0.0;
+                    c.audio_fade_out = 0.0;
+                    c.nr_amount = 0.0;
+                    c.voice_boost = 0.0;
+                    c.bass = 0.0;
+                    c.treble = 0.0;
+                    c.reverb = 0.0;
+                });
+            }
+            ui.label(small_label("Reset audio"));
+        });
+    }
+
+    fn speed_tab_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Playback speed");
+        ui.label(small_label(&format!(
+            "{:.2}x  ·  Length {:.2}s  ·  Source used {:.2}s",
+            clip.speed,
+            clip.duration,
+            clip.source_span()
+        )));
+        ui.add_space(3.0);
+        if let Some(v) = self.num_slider_row(ui, "Speed", clip.speed, 0.1..=10.0, 0.05, 2, "x") {
+            let ns = (v * 20.0).round() / 20.0;
+            if (ns - clip.speed).abs() > 0.001 {
+                self.apply_speed(cid, ns);
+            }
+        }
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            for speed in [0.25f32, 0.5, 1.0, 1.5, 2.0, 4.0] {
+                let active = (clip.speed - speed).abs() < 0.02;
+                if chip_button(ui, &format!("{speed}x"), active).clicked() {
+                    self.apply_speed(cid, speed);
+                }
+            }
+        });
+        ui.add_space(6.0);
+        section_label(ui, "Speed curve");
+        ui.horizontal_wrapped(|ui| {
+            if chip_button(ui, "Off", clip.speed_curve == 0).clicked() {
+                self.edit_clip(cid, |c| c.speed_curve = 0);
+            }
+            for (id, name) in [(1u8, "Montage"), (2, "Hero"), (3, "Bullet time"), (4, "Jump cut"), (5, "Custom")] {
+                if chip_button(ui, name, clip.speed_curve == id).clicked() {
+                    self.edit_clip(cid, |c| c.speed_curve = id);
+                }
+            }
+        });
+        if clip.speed_curve == 5 {
+            if let Some(v) = self.num_slider_row(ui, "Ramp", clip.speed_ramp, -1.0..=1.0, 0.05, 2, "") {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.speed_ramp = v;
+                }
+                self.after_clip_live_edit();
+            }
+        }
+        draw_curve_preview(ui, clip.speed_curve, clip.speed_ramp);
+        ui.add_space(4.0);
+        if check_row(ui, "Pitch follows speed", clip.pitch_speed) {
+            self.edit_clip(cid, |c| c.pitch_speed = !c.pitch_speed);
+        }
+        ui.label(small_label("Off keeps the original voice pitch. Audio stays in sync in preview and export."));
+    }
+
+    fn adjust_tab_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        section_label(ui, "Light");
+        if let Some(v) = self.num_slider_row(ui, "Exposure", clip.adjust_exposure, -2.0..=2.0, 0.05, 2, " EV") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_exposure = v;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Brightness", clip.brightness * 100.0, -50.0..=50.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.brightness = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Contrast", clip.contrast * 100.0, 50.0..=150.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.contrast = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Highlights", clip.adjust_highlights * 100.0, -100.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_highlights = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Shadows", clip.adjust_shadows * 100.0, -100.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_shadows = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Saturation", clip.saturation * 100.0, 0.0..=200.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.saturation = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Temperature", clip.adjust_temp * 100.0, -100.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_temp = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Tint", clip.adjust_tint * 100.0, -100.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_tint = v / 100.0;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
+        section_label(ui, "Detail");
+        if let Some(v) = self.num_slider_row(ui, "Sharpen", clip.adjust_sharpen * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_sharpen = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Blur", clip.blur, 0.0..=10.0, 0.1, 1, "") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.blur = v;
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Vignette", clip.adjust_vignette * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.adjust_vignette = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if icon_button(ui, Icon::Reset, Vec2::new(28.0, 24.0), false, "Reset adjust").clicked() {
+                self.edit_clip(cid, |c| {
+                    c.brightness = 0.0;
+                    c.contrast = 1.0;
+                    c.saturation = 1.0;
+                    c.blur = 0.0;
+                    c.adjust_exposure = 0.0;
+                    c.adjust_highlights = 0.0;
+                    c.adjust_shadows = 0.0;
+                    c.adjust_temp = 0.0;
+                    c.adjust_tint = 0.0;
+                    c.adjust_sharpen = 0.0;
+                    c.adjust_vignette = 0.0;
+                });
+            }
+            ui.label(small_label("Reset adjust"));
+        });
+    }
+
+    fn info_note(&mut self, ui: &mut Ui, icon: Icon, text: &str) {
+        ui.add_space(4.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        rr_fill(&p, rect, 7.0, Color32::from_rgb(24, 24, 26));
+        rr_stroke(&p, rect, 7.0, Stroke::new(1.0, BORDER_SOFT));
+        draw_icon(&p, Pos2::new(rect.left() + 18.0, rect.center().y), icon, 15.0, TEXT_3);
+        let gal = p.layout(
+            text.to_owned(),
+            FontId::new(10.5, egui::FontFamily::Proportional),
+            TEXT_3,
+            (rect.width() - 40.0).max(80.0),
+        );
+        p.galley(Pos2::new(rect.left() + 34.0, rect.center().y - gal.size().y / 2.0), gal, TEXT_3);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.2 panel widgets: text sub-tabs, mask shape tiles, speed curve preview
+// ---------------------------------------------------------------------------
+
+/// Rounded text sub-tab strip (Basic | Remove BG | Mask | Retouch).
+fn text_sub_tabs(ui: &mut Ui, current: u8, items: &[&str]) -> Option<u8> {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    rr_fill(&p, rect, 8.0, Color32::from_rgb(24, 24, 26));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, BORDER_SOFT));
+    let seg_w = rect.width() / items.len() as f32;
+    let mut clicked = None;
+    for (i, label) in items.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + seg_w * i as f32, rect.top()),
+            Vec2::new(seg_w, rect.height()),
+        )
+        .shrink(2.0);
+        let resp = ui.interact(r, ui.id().with(("text_sub", label)), Sense::click());
+        let active = i as u8 == current;
+        if active {
+            rr_fill(&p, r, 6.0, Color32::from_rgb(228, 228, 228));
+        } else if resp.hovered() {
+            rr_fill(&p, r, 6.0, HOVER);
+        }
+        let col = if active {
+            BLACK
+        } else if resp.hovered() {
+            TEXT
+        } else {
+            TEXT_2
+        };
+        p.text(r.center(), Align2::CENTER_CENTER, *label, FontId::new(10.5, egui::FontFamily::Proportional), col);
+        if resp.clicked() {
+            clicked = Some(i as u8);
+        }
+    }
+    clicked
+}
+
+/// Eight small vector shape tiles for the Mask panel.
+fn mask_shape_tiles(ui: &mut Ui, current: u8) -> Option<u8> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
+        for shape in 0..8u8 {
+            let (rect, r) = ui.allocate_exact_size(Vec2::new(33.0, 33.0), Sense::click());
+            let p = ui.painter_at(rect);
+            let active = shape == current;
+            let fill = if active {
+                Color32::from_rgb(228, 228, 228)
+            } else if r.hovered() {
+                HOVER
+            } else {
+                Color32::from_rgb(24, 24, 26)
+            };
+            rr_fill(&p, rect, 7.0, fill);
+            rr_stroke(&p, rect, 7.0, Stroke::new(1.0, if active { fill } else { BORDER_SOFT }));
+            let col = if active { BLACK } else { TEXT_2 };
+            draw_shape_glyph(&p, rect.center(), 10.0, shape, col);
+            if r.on_hover_text(MASK_LABELS[shape as usize]).clicked() {
+                clicked = Some(shape);
+            }
+        }
+    });
+    clicked
+}
+
+const MASK_LABELS: [&str; 8] = ["None", "Linear", "Mirror", "Circle", "Rectangle", "Heart", "Star", "Triangle"];
+
+fn draw_shape_glyph(p: &egui::Painter, c: Pos2, r: f32, shape: u8, col: Color32) {
+    let s = Stroke::new(1.4, col);
+    match shape {
+        0 => {
+            p.circle_stroke(c, r * 0.85, s);
+            p.line_segment([Pos2::new(c.x - r * 0.6, c.y + r * 0.6), Pos2::new(c.x + r * 0.6, c.y - r * 0.6)], s);
+        }
+        1 => {
+            let rect = Rect::from_center_size(c, Vec2::splat(r * 1.7));
+            p.rect_stroke(rect, Rounding::same(2.0), s);
+            p.rect_filled(
+                Rect::from_min_max(rect.min, Pos2::new(c.x, rect.max.y)),
+                Rounding::same(2.0),
+                col,
+            );
+        }
+        2 => {
+            let pts = vec![
+                Pos2::new(c.x - r, c.y - r * 0.8),
+                Pos2::new(c.x - r * 0.1, c.y),
+                Pos2::new(c.x - r, c.y + r * 0.8),
+            ];
+            p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+            let pts2 = vec![
+                Pos2::new(c.x + r, c.y - r * 0.8),
+                Pos2::new(c.x + r * 0.1, c.y),
+                Pos2::new(c.x + r, c.y + r * 0.8),
+            ];
+            p.add(egui::Shape::convex_polygon(pts2, col, Stroke::NONE));
+        }
+        3 => {
+            p.circle_stroke(c, r * 0.85, s);
+        }
+        4 => {
+            let rect = Rect::from_center_size(c, Vec2::new(r * 1.8, r * 1.4));
+            p.rect_stroke(rect, Rounding::same(3.0), s);
+        }
+        5 => {
+            p.circle_stroke(Pos2::new(c.x - r * 0.42, c.y - r * 0.25), r * 0.45, s);
+            p.circle_stroke(Pos2::new(c.x + r * 0.42, c.y - r * 0.25), r * 0.45, s);
+            p.line_segment([Pos2::new(c.x - r * 0.82, c.y - r * 0.02), Pos2::new(c.x, c.y + r * 0.9)], s);
+            p.line_segment([Pos2::new(c.x + r * 0.82, c.y - r * 0.02), Pos2::new(c.x, c.y + r * 0.9)], s);
+        }
+        6 => {
+            let mut pts = Vec::new();
+            for i in 0..10 {
+                let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                let rr = if i % 2 == 0 { r } else { r * 0.42 };
+                pts.push(Pos2::new(c.x + ang.cos() * rr, c.y + ang.sin() * rr));
+            }
+            p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+        }
+        _ => {
+            let pts = vec![
+                Pos2::new(c.x, c.y - r),
+                Pos2::new(c.x - r * 0.9, c.y + r * 0.8),
+                Pos2::new(c.x + r * 0.9, c.y + r * 0.8),
+            ];
+            p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+        }
+    }
+}
+
+/// Small speed curve graph drawn with painter lines.
+fn draw_curve_preview(ui: &mut Ui, curve: u8, ramp: f32) {
+    ui.add_space(4.0);
+    let w = ui.available_width().min(300.0).max(80.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    rr_fill(&p, rect, 8.0, Color32::from_rgb(23, 23, 25));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, BORDER_SOFT));
+    let weights = tools::curve_weights(curve, ramp);
+    let max_w = weights.iter().cloned().fold(1.0f32, f32::max);
+    let plot = rect.shrink2(Vec2::new(10.0, 9.0));
+    let base_y = plot.bottom() - (1.0 / max_w) * plot.height();
+    p.line_segment(
+        [Pos2::new(plot.left(), base_y), Pos2::new(plot.right(), base_y)],
+        Stroke::new(1.0, Color32::from_rgb(70, 70, 74)),
+    );
+    let mut pts: Vec<Pos2> = Vec::new();
+    if curve == 0 {
+        pts.push(Pos2::new(plot.left(), base_y));
+        pts.push(Pos2::new(plot.right(), base_y));
+    } else {
+        for i in 0..=16 {
+            let u = i as f32 / 16.0;
+            let prev = tools::source_fraction_at(curve, ramp, (u - 0.02).max(0.0));
+            let next = tools::source_fraction_at(curve, ramp, (u + 0.02).min(1.0));
+            let slope = ((next - prev) / 0.04).clamp(0.0, max_w * 1.2);
+            let y = plot.bottom() - (slope / (max_w * 1.2)).clamp(0.0, 1.0) * plot.height();
+            pts.push(Pos2::new(plot.left() + u * plot.width(), y));
+        }
+    }
+    p.add(egui::Shape::line(pts, Stroke::new(1.9, Color32::from_rgb(236, 236, 236))));
+    p.text(
+        Pos2::new(plot.left() + 2.0, plot.top() + 1.0),
+        Align2::LEFT_TOP,
+        tools::CURVE_NAMES[curve.min(5) as usize],
+        FontId::new(9.5, egui::FontFamily::Proportional),
+        TEXT_3,
+    );
 }

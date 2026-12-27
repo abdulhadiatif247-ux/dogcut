@@ -46,6 +46,10 @@ pub struct SelfTestReport {
     pub anim_video_ok: bool,
     pub anim_text_ok: bool,
     pub anim_controls_ok: bool,
+    pub video_tools_ok: bool,
+    pub speed_tools_ok: bool,
+    pub audio_tools_ok: bool,
+    pub adjust_tools_ok: bool,
     pub library_ok: bool,
     pub no_console_ok: bool,
     pub no_console_error: Option<String>,
@@ -85,6 +89,10 @@ impl SelfTestReport {
             && self.anim_video_ok
             && self.anim_text_ok
             && self.anim_controls_ok
+            && self.video_tools_ok
+            && self.speed_tools_ok
+            && self.audio_tools_ok
+            && self.adjust_tools_ok
             && self.library_ok
             && self.no_console_ok
     }
@@ -1248,6 +1256,653 @@ fn test_animation_export_checks(
 
 /// 0.3.0: project cards (real thumbnails), cover frame picking, rename,
 /// duplicate and delete, all through the shared library helpers.
+// ---------------------------------------------------------------------------
+// 0.3.2 video tools checks: every control must change the exported frames
+// or audio; masks and colour key must cut pixels; speed changes duration and
+// keeps audio in sync; panels are checked by the app layout test.
+// ---------------------------------------------------------------------------
+
+fn probe_duration(tools: &MediaTools, path: &Path) -> Result<f64, String> {
+    let out = hidden_command(&tools.ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+            &path.to_string_lossy(),
+        ])
+        .output()
+        .map_err(|e| format!("Could not start ffprobe for duration: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.trim()
+        .parse::<f64>()
+        .map_err(|_| format!("Could not read duration of {}: {text:?}", path.display()))
+}
+
+/// Decode the first audio stream to mono 48 kHz f32 samples.
+fn decode_audio_mono(tools: &MediaTools, path: &Path) -> Result<Vec<f32>, String> {
+    let out = hidden_command(&tools.ffmpeg)
+        .args([
+            "-v",
+            "error",
+            "-i",
+            &path.to_string_lossy(),
+            "-f",
+            "s16le",
+            "-ac",
+            "1",
+            "-ar",
+            "48000",
+            "-",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not decode audio: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Audio decode failed for {}", path.display()));
+    }
+    let mut v = Vec::with_capacity(out.stdout.len() / 2);
+    for ch in out.stdout.chunks_exact(2) {
+        v.push(i16::from_le_bytes([ch[0], ch[1]]) as f32 / 32768.0);
+    }
+    Ok(v)
+}
+
+fn rms_range(s: &[f32], t0: f64, t1: f64) -> f64 {
+    let a = (t0 * 48000.0).max(0.0) as usize;
+    let b = (t1 * 48000.0).max(0.0) as usize;
+    let b = b.min(s.len());
+    if b <= a {
+        return 0.0;
+    }
+    let sum: f64 = s[a..b].iter().map(|x| (*x as f64) * (*x as f64)).sum();
+    (sum / (b - a) as f64).sqrt()
+}
+
+fn wave_diff(a: &[f32], b: &[f32], t0: f64, t1: f64) -> f64 {
+    let a0 = (t0 * 48000.0).max(0.0) as usize;
+    let b0 = (t1 * 48000.0).max(0.0) as usize;
+    let n = b0.min(a.len()).min(b.len()).saturating_sub(a0);
+    if n == 0 {
+        return 0.0;
+    }
+    let sum: f64 = (0..n).map(|i| (a[a0 + i] as f64 - b[a0 + i] as f64).abs()).sum();
+    sum / n as f64
+}
+
+fn loud_start(s: &[f32], threshold: f32) -> Option<f64> {
+    // Sliding 100 ms RMS window, stepped every 10 ms.
+    let win = 4800usize;
+    let step = 480usize;
+    if s.len() < win {
+        return None;
+    }
+    let mut a = 0usize;
+    while a + win <= s.len() {
+        let sum: f64 = s[a..a + win].iter().map(|x| (*x as f64) * (*x as f64)).sum();
+        if (sum / win as f64).sqrt() > threshold as f64 {
+            return Some(a as f64 / 48000.0);
+        }
+        a += step;
+    }
+    None
+}
+
+/// Dominant frequency from zero crossings in a window.
+fn zero_cross_hz(s: &[f32], t0: f64, t1: f64) -> f64 {
+    let a = (t0 * 48000.0).max(0.0) as usize;
+    let b = ((t1 * 48000.0) as usize).min(s.len());
+    if b <= a + 10 {
+        return 0.0;
+    }
+    let mut crossings = 0usize;
+    for i in (a + 1)..b {
+        if (s[i - 1] <= 0.0) != (s[i] <= 0.0) {
+            crossings += 1;
+        }
+    }
+    crossings as f64 / 2.0 / ((b - a) as f64 / 48000.0)
+}
+
+fn test_video_tools_checks(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, bool, bool, bool), String> {
+    use crate::model::KeyMode;
+    const W: u32 = 640;
+    const H: u32 = 360;
+    const FPS: u32 = 30;
+    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 24 };
+
+    // Synthetic clips with moving picture and two audio patterns.
+    let tools_clip = work_dir.join("sample-tools.mp4");
+    if !tools_clip.is_file() {
+        let s = tools_clip.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                "-t", "2.5",
+                "-af", "volume='if(between(t,0.5,1.0),0.6,0)':eval=frame",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ac", "2", "-shortest", &s,
+            ],
+        )?;
+    }
+    let tone_clip = work_dir.join("sample-tone.mp4");
+    if !tone_clip.is_file() {
+        let s = tone_clip.to_string_lossy().to_string();
+        let fc = "[1:a][2:a][3:a][4:a]amix=inputs=4:normalize=0:duration=longest,volume=0.35[a]";
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=150:sample_rate=48000:duration=2.5",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.5",
+                "-f", "lavfi", "-i", "sine=frequency=2800:sample_rate=48000:duration=2.5",
+                "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.08:sample_rate=48000:duration=2.5",
+                "-t", "2.5", "-filter_complex", fc, "-map", "0:v", "-map", "[a]",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ac", "2", "-shortest", &s,
+            ],
+        )?;
+    }
+    let plain_clip = work_dir.join("sample-plain.mp4");
+    let green_clip = work_dir.join("sample-green.mp4");
+    let spill_clip = make_sprite_clip(tools, work_dir, "sample-spill.mp4", "0x00B140", "0xA0C88C")?;
+    let plain_asset = prepare_asset(tools, cache_dir, &plain_clip)?;
+    let green_asset = prepare_asset(tools, cache_dir, &green_clip)?;
+    let spill_asset = prepare_asset(tools, cache_dir, &spill_clip)?;
+    let tools_asset = prepare_asset(tools, cache_dir, &tools_clip)?;
+    let tone_asset = prepare_asset(tools, cache_dir, &tone_clip)?;
+
+    let export = |tag: &str, p: &Project| -> Result<PathBuf, String> {
+        let out = work_dir.join(format!("selftest-vt-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, opts, &out, |_, _| {})
+            .map_err(|e| format!("Video tools export '{tag}' failed: {e}"))?;
+        Ok(out)
+    };
+    let sample_px = |video: &Path, tag: &str, at: f64, x: u32, y: u32| -> Result<[u8; 3], String> {
+        export_sample_pixel_at(tools, video, work_dir, tag, at, x, y)
+    };
+    let project = |asset: &crate::model::Asset, dur: f64, volume: f32| -> (Project, u64) {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        let aid = p.add_asset(asset.clone());
+        let cid = p.add_clip(0, aid, 0.0, 0.0, dur.min(asset.duration), volume).expect("place tools clip");
+        (p, cid)
+    };
+
+    // ================= VIDEO TAB =================
+    let (p_plain, c_plain) = project(&plain_asset, 0.8, 0.0);
+    let base_out = export("plain-base", &p_plain)?;
+    let base_frames = decode_sample_frames(tools, &base_out, W, H, &[6, 12])
+        .map_err(|e| format!("Video tools base frames: {e}"))?;
+    let check_frame = |tag: &str, p: &Project, base: &[Vec<u8>]| -> Result<(), String> {
+        let out = export(tag, p)?;
+        let fr = decode_sample_frames(tools, &out, W, H, &[6])
+            .map_err(|e| format!("Video tools '{tag}' frames: {e}"))?;
+        let _ = std::fs::remove_file(&out);
+        let d = raw_frame_diff(&fr[0], &base[0]);
+        if d < 0.35 {
+            return Err(format!("Video control '{tag}' did not change the exported pixels (diff {d:.3})."));
+        }
+        Ok(())
+    };
+
+    // Basic tab: scale, position, rotation, opacity.
+    let basic: [(&str, fn(&mut crate::model::Clip)); 4] = [
+        ("scale", |c| c.scale = 0.72),
+        ("pos-x", |c| c.pos_x = 0.18),
+        ("rotation", |c| c.rotation = 24.0),
+        ("opacity", |c| c.opacity = 0.5),
+    ];
+    for (tag, f) in basic {
+        let mut p = p_plain.clone();
+        f(p.clip_mut(c_plain).unwrap());
+        check_frame(tag, &p, &base_frames)?;
+    }
+    // Blend modes need a second layer below: compare normal vs screen / multiply.
+    let mk_blend = |mode: u8| -> (Project, u64) {
+        let mut p = Project::new();
+        p.width = W;
+        p.height = H;
+        p.fps = FPS;
+        let aid = p.add_asset(plain_asset.clone());
+        let bottom = p.add_clip(0, aid, 0.0, 0.0, 0.8, 0.0).unwrap();
+        p.clip_mut(bottom).unwrap().muted = true;
+        let top = p.add_clip(1, aid, 0.0, 0.0, 0.8, 0.0).expect("place blend layer");
+        if let Some(c) = p.clip_mut(top) {
+            c.scale = 0.6;
+            c.pos_x = 0.12;
+            c.blend = mode;
+        }
+        (p, top)
+    };
+    let (pb, _) = mk_blend(0);
+    let blend_base_out = export("blend-base", &pb)?;
+    let blend_frames = decode_sample_frames(tools, &blend_base_out, W, H, &[6])
+        .map_err(|e| format!("Blend base frames: {e}"))?;
+    for (tag, mode) in [("blend-screen", 1u8), ("blend-multiply", 2u8)] {
+        let (p, _) = mk_blend(mode);
+        check_frame(tag, &p, &blend_frames)?;
+    }
+
+    // Remove BG: colour key cuts pixels, shrink / tolerance / smoothing / spill change pixels.
+    let (mut kp, kcid) = removal_project(&green_asset, 0.8);
+    {
+        let c = kp.clip_mut(kcid).unwrap();
+        c.key_mode = KeyMode::Color;
+        c.key_color = [0, 177, 64];
+        c.key_tolerance = 0.35;
+        c.key_feather = 0.15;
+        c.key_spill = 0.0;
+    }
+    let kout = export("key-base", &kp)?;
+    let k_corner = sample_px(&kout, "key-corner", 0.3, 10, 10)?;
+    let k_center = sample_px(&kout, "key-center", 0.3, 320, 180)?;
+    if k_corner.iter().any(|v| *v > 45) || k_center[0] < 150 {
+        return Err(format!(
+            "Colour key did not cut the background / keep the subject: corner {k_corner:?}, center {k_center:?}"
+        ));
+    }
+    let k_edge = sample_px(&kout, "key-edge", 0.3, 242, 180)?;
+    // Shrink edge.
+    let mut ksp = kp.clone();
+    ksp.clip_mut(kcid).unwrap().key_shrink = 1.0;
+    let ksout = export("key-shrink", &ksp)?;
+    let k_edge_s = sample_px(&ksout, "key-edge-shrink", 0.3, 242, 180)?;
+    if (k_edge[0] as i32 - k_edge_s[0] as i32).abs() < 70 {
+        return Err(format!(
+            "Shrink edge did not trim the keyed edge: before {k_edge:?}, after {k_edge_s:?}"
+        ));
+    }
+    // Tolerance: very wide tolerance also removes the subject.
+    let mut ktp = kp.clone();
+    ktp.clip_mut(kcid).unwrap().key_tolerance = 1.0;
+    let ktout = export("key-tolerance", &ktp)?;
+    let kt_center = sample_px(&ktout, "key-tol-center", 0.3, 320, 180)?;
+    if kt_center[0] > 80 {
+        return Err(format!("Tolerance did not change the keyed pixels: center {kt_center:?}"));
+    }
+    // Edge smoothing: soft feather lets some key colour blend into the subject.
+    let mut kfp = kp.clone();
+    kfp.clip_mut(kcid).unwrap().key_feather = 1.0;
+    let kfout = export("key-feather", &kfp)?;
+    let kf_center = sample_px(&kfout, "key-feather-center", 0.3, 320, 180)?;
+    if (kf_center[0] as i32 - k_center[0] as i32).abs() < 25 {
+        return Err(format!(
+            "Edge smooth did not change the keyed pixels: {k_center:?} -> {kf_center:?}"
+        ));
+    }
+    // Spill suppression on a green-tinted subject.
+    let (sp_proj, scid) = removal_project(&spill_asset, 0.8);
+    let mk_spill = |amount: f32| -> Project {
+        let mut p = sp_proj.clone();
+        if let Some(c) = p.clip_mut(scid) {
+            c.key_mode = KeyMode::Color;
+            c.key_color = [0, 177, 64];
+            c.key_tolerance = 0.25;
+            c.key_feather = 0.1;
+            c.key_spill = amount;
+        }
+        p
+    };
+    let p_s0 = export("spill-0", &mk_spill(0.0))?;
+    let p_s1 = export("spill-1", &mk_spill(1.0))?;
+    let sp0 = sample_px(&p_s0, "spill0", 0.3, 320, 180)?;
+    let sp1 = sample_px(&p_s1, "spill1", 0.3, 320, 180)?;
+    if (sp0[1] as i32 - sp1[1] as i32) < 20 {
+        return Err(format!("Spill control did not reduce the green fringe: {sp0:?} -> {sp1:?}"));
+    }
+
+    // Mask: every shape cuts pixels; circle controls each change pixels.
+    let mk_mask = |shape: u8| -> Project {
+        let mut p = p_plain.clone();
+        if let Some(c) = p.clip_mut(c_plain) {
+            c.mask_shape = shape;
+            c.mask_w = 0.42;
+            c.mask_h = 0.42;
+            c.mask_feather = 0.0;
+        }
+        p
+    };
+    let circle = mk_mask(3);
+    let cout = export("mask-circle", &circle)?;
+    let m_corner = sample_px(&cout, "mask-corner", 0.3, 8, 8)?;
+    let m_center = sample_px(&cout, "mask-center", 0.3, 320, 160)?;
+    if m_corner.iter().any(|v| *v > 30) || m_center[0] < 150 {
+        return Err(format!(
+            "Circle mask did not cut the corner / keep the centre: corner {m_corner:?}, center {m_center:?}"
+        ));
+    }
+    let circle_frames = decode_sample_frames(tools, &cout, W, H, &[6])
+        .map_err(|e| format!("Mask circle frames: {e}"))?;
+    for shape in 1..=7u8 {
+        let p = mk_mask(shape);
+        let out = export(&format!("mask-shape-{shape}"), &p)?;
+        let fr = decode_sample_frames(tools, &out, W, H, &[6])
+            .map_err(|e| format!("Mask shape {shape} frames: {e}"))?;
+        let _ = std::fs::remove_file(&out);
+        let d = raw_frame_diff(&fr[0], &base_frames[0]);
+        if d < 0.5 {
+            return Err(format!("Mask shape {shape} did not change the exported pixels (diff {d:.3})."));
+        }
+    }
+    let mask_controls: [(&str, fn(&mut crate::model::Clip)); 7] = [
+        ("mask-pos-x", |c| c.mask_x = 0.32),
+        ("mask-pos-y", |c| c.mask_y = 0.42),
+        ("mask-width", |c| c.mask_w = 0.28),
+        ("mask-height", |c| c.mask_h = 0.28),
+        ("mask-feather", |c| c.mask_feather = 0.8),
+        ("mask-rotation", |c| c.mask_rot = 35.0),
+        ("mask-invert", |c| c.mask_invert = true),
+    ];
+    for (tag, f) in mask_controls {
+        let mut p = circle.clone();
+        f(p.clip_mut(c_plain).unwrap());
+        let out = export(tag, &p)?;
+        let fr = decode_sample_frames(tools, &out, W, H, &[6])
+            .map_err(|e| format!("{tag} frames: {e}"))?;
+        let _ = std::fs::remove_file(&out);
+        let d = raw_frame_diff(&fr[0], &circle_frames[0]);
+        if d < 0.15 {
+            return Err(format!("Mask control '{tag}' did not change the exported pixels (diff {d:.3})."));
+        }
+    }
+
+    // ================= ADJUST TAB =================
+    let (p_tools, c_tools) = project(&tools_asset, 1.2, 0.0);
+    let tools_base_out = export("tools-base", &p_tools)?;
+    let tools_base_frames = decode_sample_frames(tools, &tools_base_out, W, H, &[9, 21])
+        .map_err(|e| format!("Adjust base frames: {e}"))?;
+    let adjust_controls: [(&str, fn(&mut crate::model::Clip), f64); 11] = [
+        ("adj-brightness", |c| c.brightness = 0.25, 0.4),
+        ("adj-contrast", |c| c.contrast = 1.3, 0.4),
+        ("adj-saturation", |c| c.saturation = 0.25, 0.5),
+        ("adj-exposure", |c| c.adjust_exposure = 0.9, 0.4),
+        ("adj-highlights", |c| c.adjust_highlights = 0.8, 0.4),
+        ("adj-shadows", |c| c.adjust_shadows = -0.7, 0.4),
+        ("adj-temperature", |c| c.adjust_temp = 0.8, 0.5),
+        ("adj-tint", |c| c.adjust_tint = -0.8, 0.5),
+        ("adj-sharpen", |c| c.adjust_sharpen = 0.8, 0.04),
+        ("adj-blur", |c| c.blur = 3.0, 0.5),
+        ("adj-vignette", |c| c.adjust_vignette = 0.9, 0.3),
+    ];
+    for (tag, f, threshold) in adjust_controls {
+        let mut p = p_tools.clone();
+        f(p.clip_mut(c_tools).unwrap());
+        let out = export(tag, &p)?;
+        let fr = decode_sample_frames(tools, &out, W, H, &[9, 21])
+            .map_err(|e| format!("{tag} frames: {e}"))?;
+        let _ = std::fs::remove_file(&out);
+        let d = raw_frame_diff(&fr[0], &tools_base_frames[0]).max(raw_frame_diff(&fr[1], &tools_base_frames[1]));
+        if d < threshold {
+            return Err(format!("Adjust control '{tag}' did not change the exported pixels (diff {d:.3})."));
+        }
+    }
+
+    // ================= SPEED TAB =================
+    // Separate copy with audible source audio (the adjust copy is muted).
+    let (p_speed_base, c_speed) = project(&tools_asset, 1.2, 1.0);
+    let speed_base_out = export("speed-base", &p_speed_base)?;
+    let base_dur = probe_duration(tools, &speed_base_out)?;
+    let base_audio = decode_audio_mono(tools, &speed_base_out)?;
+    let mk_speed = |speed: f32| -> Project {
+        let mut p = p_speed_base.clone();
+        if let Some(c) = p.clip_mut(c_speed) {
+            c.speed = speed;
+            c.duration = 1.2 / speed as f64;
+            c.pitch_speed = false;
+            c.speed_curve = 0;
+        }
+        p
+    };
+    let p_speed2 = mk_speed(2.0);
+    let s2_out = export("speed-2", &p_speed2)?;
+    let s2_dur = probe_duration(tools, &s2_out)?;
+    if (s2_dur - 0.6).abs() > 0.08 || (s2_dur - base_dur).abs() < 0.3 {
+        return Err(format!("Speed 2x exported duration wrong: {s2_dur:.3}s (base {base_dur:.3}s)."));
+    }
+    let s2_frames = decode_sample_frames(tools, &s2_out, W, H, &[6, 12])
+        .map_err(|e| format!("Speed 2 frames: {e}"))?;
+    let s2_diff = raw_frame_diff(&s2_frames[0], &tools_base_frames[0]).max(raw_frame_diff(&s2_frames[1], &tools_base_frames[1]));
+    if s2_diff < 0.35 {
+        return Err(format!("Speed 2x did not change the exported timing (frame diff {s2_diff:.3})."));
+    }
+    let s2_audio = decode_audio_mono(tools, &s2_out)?;
+    let s2_quiet = rms_range(&s2_audio, 0.05, 0.18);
+    let s2_loud = rms_range(&s2_audio, 0.32, 0.45);
+    if s2_quiet > 0.01 || s2_loud < 0.015 {
+        return Err(format!(
+            "Speed 2x audio is out of sync: quiet window RMS {s2_quiet:.4}, loud window RMS {s2_loud:.4} (burst should be 0.25-0.5s)."
+        ));
+    }
+    // Audio sync in preview playback: burst at source 0.5-1.0s -> timeline 0.25-0.5s.
+    let mut bank = AudioBank::new();
+    let tools_aid = p_speed_base.clip(c_speed).unwrap().asset_id;
+    if let Ok(wav) = PcmWav::open(&proxy_audio_path(cache_dir, &tools_asset)) {
+        bank.insert(tools_aid, std::sync::Arc::new(wav));
+    }
+    let preview_rms = |p: &Project, t0: f64, t1: f64| -> f64 {
+        let mut mix = TimelineAudio::from_project(p, &bank);
+        mix.seek(t0);
+        let n = (((t1 - t0) * 48000.0).max(1.0)) as usize;
+        let mut sum = 0.0f64;
+        for _ in 0..n {
+            let (l, r) = mix.next_stereo();
+            let m = (l + r) * 0.5;
+            sum += (m as f64) * (m as f64);
+        }
+        (sum / n as f64).sqrt()
+    };
+    let pv_quiet = preview_rms(&p_speed2, 0.05, 0.18);
+    let pv_loud = preview_rms(&p_speed2, 0.32, 0.45);
+    if pv_quiet > 0.01 || pv_loud < 0.015 {
+        return Err(format!(
+            "Preview audio is out of sync at 2x: quiet {pv_quiet:.4}, loud {pv_loud:.4}."
+        ));
+    }
+    // Pitch toggle: on = pitch follows speed (880 Hz), off = pitch kept (440 Hz).
+    let mut p_pitch = p_speed2.clone();
+    p_pitch.clip_mut(c_tools).unwrap().pitch_speed = true;
+    let pitch_out = export("speed-2-pitch", &p_pitch)?;
+    let pitch_audio = decode_audio_mono(tools, &pitch_out)?;
+    let f_keep = zero_cross_hz(&s2_audio, 0.30, 0.45);
+    let f_follow = zero_cross_hz(&pitch_audio, 0.30, 0.45);
+    if f_keep < 250.0 || f_keep > 650.0 || f_follow < 650.0 || f_follow > 1050.0 {
+        return Err(format!(
+            "Pitch toggle wrong: kept pitch {f_keep:.0} Hz, follows speed {f_follow:.0} Hz (expected about 440 / 880)."
+        ));
+    }
+    let p_speed4 = mk_speed(4.0);
+    let s4_out = export("speed-4", &p_speed4)?;
+    let s4_dur = probe_duration(tools, &s4_out)?;
+    if (s4_dur - 0.3).abs() > 0.06 {
+        return Err(format!("Speed 4x exported duration wrong: {s4_dur:.3}s."));
+    }
+    // Speed curves: presets change exported frame timing, keep clip length,
+    // and audio stays in sync. Each curve is tested against the plain clip.
+    let base_curve_frames = decode_sample_frames(tools, &speed_base_out, W, H, &[4, 14, 26])
+        .map_err(|e| format!("Curve base frames: {e}"))?;
+    let curve_controls: [(&str, fn(&mut crate::model::Clip)); 5] = [
+        ("curve-montage", |c| c.speed_curve = 1),
+        ("curve-hero", |c| c.speed_curve = 2),
+        ("curve-bullet", |c| c.speed_curve = 3),
+        ("curve-jump", |c| c.speed_curve = 4),
+        ("curve-custom", |c| {
+            c.speed_curve = 5;
+            c.speed_ramp = 0.8;
+        }),
+    ];
+    let mut hero_out: Option<PathBuf> = None;
+    for (tag, f) in curve_controls {
+        let mut p = p_speed_base.clone();
+        f(p.clip_mut(c_speed).unwrap());
+        let out = export(tag, &p)?;
+        let dur = probe_duration(tools, &out)?;
+        if (dur - base_dur).abs() > 0.08 {
+            return Err(format!("Speed curve '{tag}' changed the clip length: {dur:.3}s vs {base_dur:.3}s."));
+        }
+        let fr = decode_sample_frames(tools, &out, W, H, &[4, 14, 26])
+            .map_err(|e| format!("{tag} frames: {e}"))?;
+        let d = raw_frame_diff(&fr[0], &base_curve_frames[0])
+            .max(raw_frame_diff(&fr[1], &base_curve_frames[1]))
+            .max(raw_frame_diff(&fr[2], &base_curve_frames[2]));
+        if d < 0.35 {
+            return Err(format!("Speed curve '{tag}' did not change the exported timing (diff {d:.3})."));
+        }
+        let au = decode_audio_mono(tools, &out)?;
+        if wave_diff(&au, &base_audio, 0.2, 1.0) < 0.004 {
+            return Err(format!("Speed curve '{tag}' did not change the exported audio."));
+        }
+        if tag == "curve-hero" {
+            hero_out = Some(out);
+        } else {
+            let _ = std::fs::remove_file(&out);
+        }
+    }
+    // Hero curve audio sync: source burst 0.5-1.0s maps through the curve.
+    let hero_out = hero_out.ok_or("Hero curve export missing")?;
+    let hero_audio = decode_audio_mono(tools, &hero_out)?;
+    let hero_expected = crate::tools::timeline_fraction_for_source(2, 0.0, 0.5 / 1.2) as f64 * 1.2;
+    let hero_export_start = loud_start(&hero_audio, 0.012).unwrap_or(-1.0);
+    if (hero_export_start - hero_expected).abs() > 0.14 {
+        return Err(format!(
+            "Hero curve audio is out of sync in export: burst at {hero_export_start:.3}s, expected about {hero_expected:.3}s."
+        ));
+    }
+    let mut hero_p = p_speed_base.clone();
+    hero_p.clip_mut(c_speed).unwrap().speed_curve = 2;
+    let mut hero_mix = TimelineAudio::from_project(&hero_p, &bank);
+    let mut hero_prev: Vec<f32> = Vec::new();
+    hero_mix.seek(0.0);
+    for _ in 0..(1.2 * 48000.0) as usize {
+        let (l, r) = hero_mix.next_stereo();
+        hero_prev.push((l + r) * 0.5);
+    }
+    let hero_prev_start = loud_start(&hero_prev, 0.012).unwrap_or(-1.0);
+    if (hero_prev_start - hero_expected).abs() > 0.14 {
+        return Err(format!(
+            "Hero curve audio is out of sync in preview: burst at {hero_prev_start:.3}s, expected about {hero_expected:.3}s."
+        ));
+    }
+    let _ = std::fs::remove_file(&hero_out);
+
+    // ================= AUDIO TAB =================
+    let (p_tone, c_tone) = project(&tone_asset, 1.2, 1.0);
+    let tone_base_out = export("tone-base", &p_tone)?;
+    let tone_base_audio = decode_audio_mono(tools, &tone_base_out)?;
+    let r_base = rms_range(&tone_base_audio, 0.2, 1.0);
+    if r_base < 0.02 {
+        return Err(format!("Audio test source is too quiet: RMS {r_base:.4}."));
+    }
+    let tone_aid = p_tone.clip(c_tone).unwrap().asset_id;
+    let mut tone_bank = AudioBank::new();
+    if let Ok(wav) = PcmWav::open(&proxy_audio_path(cache_dir, &tone_asset)) {
+        tone_bank.insert(tone_aid, std::sync::Arc::new(wav));
+    }
+    let preview_audio = |p: &Project| -> Vec<f32> {
+        let mut mix = TimelineAudio::from_project(p, &tone_bank);
+        mix.seek(0.0);
+        let mut v = Vec::new();
+        for _ in 0..(1.2 * 48000.0) as usize {
+            let (l, r) = mix.next_stereo();
+            v.push((l + r) * 0.5);
+        }
+        v
+    };
+    let prev_base = preview_audio(&p_tone);
+    let prev_base_mid = rms_range(&prev_base, 0.3, 0.9);
+    if prev_base_mid < 0.02 {
+        return Err(format!("Preview audio test source is too quiet: RMS {prev_base_mid:.4}."));
+    }
+    // Each entry: tag, setter, kind (0 = tone fx, 1 = volume, 2 = fade in, 3 = fade out, 4 = mute).
+    let audio_controls: [(&str, fn(&mut crate::model::Clip), u8); 10] = [
+        ("aud-volume", |c| c.volume = 0.5, 1),
+        ("aud-fade-in", |c| c.audio_fade_in = 0.5, 2),
+        ("aud-fade-out", |c| c.audio_fade_out = 0.5, 3),
+        ("aud-mute", |c| c.muted = true, 4),
+        ("aud-nr", |c| c.nr_amount = 0.8, 0),
+        ("aud-voice", |c| c.voice_boost = 0.8, 0),
+        ("aud-bass", |c| c.bass = 0.8, 0),
+        ("aud-treble", |c| c.treble = 0.8, 0),
+        ("aud-reverb", |c| c.reverb = 0.8, 0),
+        ("aud-fade-both", |c| {
+            c.audio_fade_in = 0.3;
+            c.audio_fade_out = 0.3;
+            c.bass = 0.5;
+        }, 0),
+    ];
+    let base_early = rms_range(&tone_base_audio, 0.0, 0.1);
+    let base_late = rms_range(&tone_base_audio, 1.1, 1.2);
+    let base_prev_early = rms_range(&prev_base, 0.0, 0.1);
+    let base_prev_late = rms_range(&prev_base, 1.1, 1.2);
+    for (tag, f, kind) in audio_controls {
+        let mut p = p_tone.clone();
+        f(p.clip_mut(c_tone).unwrap());
+        let out = export(tag, &p)?;
+        let au = decode_audio_mono(tools, &out)?;
+        let pv = preview_audio(&p);
+        let r_exp = rms_range(&au, 0.2, 1.0);
+        let r_prev = rms_range(&pv, 0.3, 0.9);
+        let wd_exp = wave_diff(&au, &tone_base_audio, 0.2, 1.0);
+        let wd_prev = wave_diff(&pv, &prev_base, 0.2, 1.0);
+        match kind {
+            1 => {
+                let ratio = r_exp / r_base.max(1e-6);
+                let pratio = r_prev / prev_base_mid.max(1e-6);
+                if !(0.35..=0.65).contains(&ratio) || !(0.40..=0.60).contains(&pratio) {
+                    return Err(format!(
+                        "Volume 50% wrong: export ratio {ratio:.2}, preview ratio {pratio:.2}."
+                    ));
+                }
+            }
+            2 => {
+                let e = rms_range(&au, 0.0, 0.1) / base_early.max(1e-6);
+                let pv_e = rms_range(&pv, 0.0, 0.1) / base_prev_early.max(1e-6);
+                if e > 0.55 || pv_e > 0.65 {
+                    return Err(format!("Fade in not applied: export early ratio {e:.2}, preview {pv_e:.2}."));
+                }
+            }
+            3 => {
+                let e = rms_range(&au, 1.1, 1.2) / base_late.max(1e-6);
+                let pv_e = rms_range(&pv, 1.1, 1.2) / base_prev_late.max(1e-6);
+                if e > 0.55 || pv_e > 0.65 {
+                    return Err(format!("Fade out not applied: export late ratio {e:.2}, preview {pv_e:.2}."));
+                }
+            }
+            4 => {
+                if r_exp > 0.01 || r_prev > 0.002 {
+                    return Err(format!("Mute did not silence the audio: export {r_exp:.4}, preview {r_prev:.4}."));
+                }
+            }
+            _ => {
+                if wd_exp < 0.002 {
+                    return Err(format!("Audio effect '{tag}' did not change the exported audio (diff {wd_exp:.5})."));
+                }
+                if wd_prev < 0.0015 {
+                    return Err(format!("Audio effect '{tag}' did not change preview playback (diff {wd_prev:.5})."));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&out);
+    }
+
+    Ok((true, true, true, true))
+}
+
+
 fn test_project_library(
     cache_dir: &Path,
     work_dir: &Path,
@@ -1474,6 +2129,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let empty_flow_ok = test_empty_flow(tools, cache_dir, work_dir, &audio_asset)?;
     let (text_styles_ok, text_keyframes_ok) = test_text_export_checks(tools, cache_dir, work_dir)?;
     let (anim_video_ok, anim_text_ok, anim_controls_ok) = test_animation_export_checks(tools, cache_dir, work_dir)?;
+    let (video_tools_ok, speed_tools_ok, audio_tools_ok, adjust_tools_ok) =
+        test_video_tools_checks(tools, cache_dir, work_dir)?;
     let library_ok = test_project_library(cache_dir, work_dir, &asset)?;
 
     Ok(SelfTestReport {
@@ -1512,6 +2169,10 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         anim_video_ok: anim_video_ok,
         anim_text_ok: anim_text_ok,
         anim_controls_ok: anim_controls_ok,
+        video_tools_ok,
+        speed_tools_ok,
+        audio_tools_ok,
+        adjust_tools_ok,
         library_ok,
         no_console_ok: true,
         no_console_error: None,
@@ -1528,7 +2189,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nvideo animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\ntext animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\nanimation easing, duration and keyframe blend: {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nvideo animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\ntext animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\nanimation easing, duration and keyframe blend: {}\nvideo tools (basic, remove BG, 7 mask shapes, mask controls): {}\nspeed slider, curves, pitch toggle and audio sync: {}\naudio tab (volume, fades, mute, noise reduction, voice, bass, treble, reverb): {}\nadjust tab (11 sliders change exported pixels): {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -1563,6 +2224,10 @@ pub fn format_report(r: &SelfTestReport) -> String {
         if r.anim_video_ok { "ok" } else { "failed" },
         if r.anim_text_ok { "ok" } else { "failed" },
         if r.anim_controls_ok { "ok" } else { "failed" },
+        if r.video_tools_ok { "ok" } else { "failed" },
+        if r.speed_tools_ok { "ok" } else { "failed" },
+        if r.audio_tools_ok { "ok" } else { "failed" },
+        if r.adjust_tools_ok { "ok" } else { "failed" },
         if r.library_ok { "ok" } else { "failed" },
         if r.no_console_ok {
             "ok".to_string()

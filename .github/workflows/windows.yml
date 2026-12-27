@@ -117,14 +117,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.3.1-selftest-report
+          name: DogCut-0.3.2-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.3.1-windows-x64.zip"
+          $zip = "dist/DogCut-0.3.2-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -132,23 +132,24 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.3.1-windows-x64
-          path: dist/DogCut-0.3.1-windows-x64.zip
+          name: DogCut-0.3.2-windows-x64
+          path: dist/DogCut-0.3.2-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.1
-          name: DogCut 0.3.1 - Text and video animations
+          tag_name: v0.3.2
+          name: DogCut 0.3.2 - Video tools
           body: |
-            DogCut 0.3.1 for Windows x64.
+            DogCut 0.3.2 for Windows x64.
 
-            - Text clip Animation tab: pinned In | Out | Loop sub-tabs, 24 named presets in each (Fade in/out, Zoom in/out, Pop up, Bounce, Slide in/out from each side, Wipe each side, Typewriter, Erase, Blur in/out, Spin, Flip, Skew, Shake, Pulse, Breathing, Blink loop, Rainbow loop, Float loop, Scroll loop, Swing loop, Wobble loop, Bounce loop, Pulse loop and more). Every tile has its own animated "Aa" preview on hover and applies on click.
-            - Video clip Animation tab: pinned In | Out | Loop | Mix sub-tabs, 24 presets in each (Fade in/out, Zoom in/out, Pop up, Bounce, Slide each side, Wipe each side, Blur in/out, Spin, Flip, Shake, Pulse, Flash, Tilt, Roll and more) plus the Combination (Mix) section with 17 In + Out pairs as tiles. Every tile shows a small animated video scene on hover.
-            - Duration slider + number (seconds) and easing choice (Linear, Ease in, Ease out, Ease in-out) for every animation. In starts at the clip start, Out ends at the clip end. Loops have a loop period. Animations blend with keyframes and with the old Fade to black sliders: preview and export share the same math in dogcut-core/src/anim.rs.
-            - All 0.3.0 features stay: CapCut-style home cards, right sidebar, full text panel with styles/bubbles/effects, Transform and keyframes, text to speech, avatars, vector icons. DogCut stays native Rust, no Electron, no web view, no AI models, no console window ever, black/white/gray theme, dog logo, under 100 MB.
-            - Windows CI checks every video and text animation preset changes the exported frames (start, middle and end sample frames), easing and duration change the result, keyframes blend with animations, the Animation panels fit at 1366x768, plus all 0.0 to 0.3.0 checks (no console window, PE subsystem 2, text styles, keyframes, removal tools, logo cutout, library).
+            - Video tab with Basic | Remove BG | Mask | Retouch sub-panels. Basic: scale, position, rotation, opacity and blend (Normal / Screen / Multiply). Remove BG: colour key with a colour picker and eyedropper on the preview, tolerance, edge smoothing, shrink edge and spill, with a live checkerboard behind keyed clips. No AI model: plain math only. Mask: Linear, Mirror, Circle, Rectangle, Heart, Star and Triangle shapes with position X/Y, width, height, feather, rotation and invert, drawn into preview and export (cached alpha matte).
+            - Speed tab: speed slider and number box from 0.1x to 10x, preset chips (0.25x, 0.5x, 1x, 1.5x, 2x, 4x), drive-style curve presets (Montage, Hero, Bullet time, Jump cut, Custom ramp) with a small curve graph drawn in code, and a Pitch toggle (follows speed or keeps the voice pitch). Video remap and audio ramp really change the exported timing and stay in sync in preview and export.
+            - Audio tab: volume slider with number box, Mute, fade in and fade out in seconds, noise reduction on/off with amount, voice boost, bass, treble and reverb. All effects are applied to the exported audio and used in preview playback (light-weight plain-math filters in audio.rs).
+            - Adjust tab: brightness, contrast, saturation, exposure, highlights, shadows, temperature, tint, sharpen, blur and vignette, each with a slider, a number box and a Reset button. Live in the preview and baked into the export with the same values.
+            - All 0.3.1 features stay: text and video animation tabs, hover tiles, durations, easing, keyframes, full text panel, project cards, removal tools, TTS, avatars. Native Rust, no Electron, no web view, no AI models, no console window ever, black/white/gray theme, dog logo, under 100 MB.
+            - Windows CI checks every new control changes exported pixels or audio, masks and colour key really cut pixels, speed changes the exported duration and keeps audio in sync, preview playback uses the audio effects, Video/Speed/Audio/Adjust panels fit at 1366x768 with nothing clipped, no console window, PE subsystem 2, plus all 0.0 to 0.3.1 checks.
             - Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
             - DogCut stays native Rust, no Electron, no web view, no AI models, no terminal or console window ever, black/white/gray theme, dog logo, under 100 MB.
@@ -156,5 +157,5 @@ jobs:
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.3.1-windows-x64.zip
+          files: dist/DogCut-0.3.2-windows-x64.zip
           fail_on_unmatched_files: true

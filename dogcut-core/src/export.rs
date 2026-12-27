@@ -1,4 +1,4 @@
-use crate::keyer::{apply_keyer_rgba, apply_look_rgba, clone_source_rect, watermark_rect};
+use crate::keyer::{apply_keyer_full, clone_source_rect, watermark_rect};
 use crate::media::MediaTools;
 use crate::model::{KeyMode, OverlayKind, Project, TrackKind, WatermarkMode};
 use crate::process::hidden_command;
@@ -35,6 +35,7 @@ struct InputClip<'a> {
     video_input: usize,
     audio_input: Option<usize>,
     is_video: bool,
+    mask_input: Option<usize>,
 }
 
 struct OverlayInput<'a> {
@@ -169,7 +170,6 @@ fn render_keyed_clip(
     let mut e_in = encoder.stdin.take().ok_or("No encoder input.")?;
     let frame_bytes = (dw as usize) * (dh as usize) * 4;
     let mut buf = vec![0u8; frame_bytes];
-    let speed = clip.speed.clamp(0.1, 8.0) as f64;
     let mut frame_idx = 0u64;
     let mut io_error: Option<String> = None;
     loop {
@@ -187,7 +187,7 @@ fn render_keyed_clip(
         if io_error.is_some() || filled < frame_bytes {
             break;
         }
-        apply_keyer_rgba(
+        apply_keyer_full(
             &mut buf,
             dw,
             dh,
@@ -196,17 +196,10 @@ fn render_keyed_clip(
             clip.key_tolerance,
             clip.key_feather,
             clip.key_spill,
+            clip.key_shrink,
         );
-        apply_look_rgba(
-            &mut buf,
-            dw,
-            dh,
-            clip.brightness,
-            clip.contrast,
-            clip.saturation,
-            clip.blur,
-        );
-        let t_line = clip.start + (frame_idx as f64 / fps as f64) / speed;
+        crate::tools::apply_adjust_rgba(&mut buf, dw, dh, clip);
+        let t_line = clip.start + crate::tools::local_for_source_offset(clip, frame_idx as f64 / fps as f64);
         let ff = fade_at(clip, t_line);
         if ff < 0.999 {
             for px in buf.chunks_exact_mut(4) {
@@ -323,7 +316,7 @@ pub fn build_export_command(
                     ai = Some(next_input);
                     next_input += 1;
                 }
-                clips.push(InputClip { clip, asset, video_input: vi, audio_input: ai, is_video: true });
+                clips.push(InputClip { clip, asset, video_input: vi, audio_input: ai, is_video: true, mask_input: None });
             } else {
                 if asset.is_image {
                     args.push("-loop".into());
@@ -350,6 +343,7 @@ pub fn build_export_command(
                     video_input: vi,
                     audio_input: if asset.has_audio { Some(vi) } else { None },
                     is_video: true,
+                    mask_input: None,
                 });
             }
         }
@@ -376,8 +370,32 @@ pub fn build_export_command(
                 video_input: next_input,
                 audio_input: Some(next_input),
                 is_video: false,
+                mask_input: None,
             });
             next_input += 1;
+        }
+    }
+
+    // 0.3.2 mask mattes: one cached gray PNG per masked clip, built once.
+    for c in clips.iter_mut() {
+        if !c.is_video || c.clip.mask_shape == 0 {
+            continue;
+        }
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+        let name = format!("mask-{}.png", c.clip.id);
+        let ok = crate::tools::write_mask_png(c.clip, w, h, &tmp_dir.join(&name))?;
+        if ok {
+            args.push("-loop".into());
+            args.push("1".into());
+            args.push("-framerate".into());
+            args.push(fps.to_string());
+            args.push("-t".into());
+            args.push(fmt(c.clip.duration.max(0.04)));
+            args.push("-i".into());
+            args.push(name);
+            c.mask_input = Some(next_input);
+            next_input += 1;
+            need_temp_cwd = true;
         }
     }
 
@@ -434,18 +452,28 @@ pub fn build_export_command(
     for c in clips.iter().filter(|c| c.is_video) {
         let clip = c.clip;
         let asset = c.asset;
-        let speed = clip.speed.clamp(0.1, 8.0);
+        let speed = clip.speed.clamp(0.05, 10.0);
         let src_len = clip.source_span().max(0.02);
         let mut chain: Vec<String> = Vec::new();
         chain.push(format!("trim=duration={}", fmt(src_len)));
-        if (speed - 1.0).abs() > 1e-3 {
-            chain.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
-        } else {
+        let curve_on = clip.speed_curve != 0;
+        if curve_on {
             chain.push("setpts=PTS-STARTPTS".into());
-        }
-        // Only resample when the source rate does not match the target rate.
-        if asset.fps > 0.0 && (asset.fps - fps as f64).abs() > 0.05 {
+            if let Some(expr) = crate::tools::video_remap_expr(clip, src_len) {
+                chain.push(format!("setpts='({expr})/TB'"));
+            }
+            // A curve needs frame resampling to the timeline rate.
             chain.push(format!("fps={fps}"));
+        } else {
+            if (speed - 1.0).abs() > 1e-3 {
+                chain.push(format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
+            } else {
+                chain.push("setpts=PTS-STARTPTS".into());
+            }
+            // Only resample when the source rate does not match the target rate.
+            if asset.fps > 0.0 && (asset.fps - fps as f64).abs() > 0.05 {
+                chain.push(format!("fps={fps}"));
+            }
         }
         // Only scale when the source size does not match the target size.
         let dims_match = asset.width == w && asset.height == h;
@@ -454,22 +482,27 @@ pub fn build_export_command(
                 "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2"
             ));
         }
+        // 0.3.2 mask: multiply the clip alpha by the cached matte.
+        let input_prefix = format!("[{}:v]", c.video_input);
+        let mut cur_label = String::new();
+        if let Some(mi) = c.mask_input {
+            filters.push(format!("{input_prefix}{}[mbase{vn}]", chain.join(",")));
+            chain.clear();
+            let mat = format!("mask{vn}");
+            filters.push(format!(
+                "[{mi}:v]format=gray,trim=duration={},setpts=PTS-STARTPTS[{mat}]",
+                fmt(clip.duration.max(0.04))
+            ));
+            filters.push(format!("[mbase{vn}][{mat}]alphamerge[msk{vn}]"));
+            cur_label = format!("msk{vn}");
+        }
         let scale = clip.scale.clamp(0.05, 4.0);
         if (scale - 1.0).abs() > 0.001 {
             chain.push(format!("scale=iw*{scale:.6}:ih*{scale:.6}:flags=lanczos"));
         }
         let keyed = clip.key_mode != KeyMode::None;
         if !keyed {
-            let b = clip.brightness.clamp(-0.5, 0.5);
-            let ct = clip.contrast.clamp(0.1, 3.0);
-            let sat = clip.saturation.clamp(0.0, 3.0);
-            if b.abs() > 0.001 || (ct - 1.0).abs() > 0.001 || (sat - 1.0).abs() > 0.001 {
-                chain.push(format!("eq=brightness={b:.4}:contrast={ct:.4}:saturation={sat:.4}"));
-            }
-            if clip.blur > 0.05 {
-                let r = clip.blur.clamp(0.1, 40.0);
-                chain.push(format!("boxblur={r:.3}:1"));
-            }
+            chain.extend(crate::tools::adjust_filters(clip));
         }
         // --- 0.3.1 clip animations (same engine as the preview) ---
         let anim_on = crate::anim::clip_has_anim(clip);
@@ -488,21 +521,27 @@ pub fn build_export_command(
             }
         }
         let has_wipe = !at.wipes.is_empty();
+        let static_rot = clip.rotation;
         let rot_deg = at.sum(&at.rot);
-        if has_wipe || rot_deg.is_some() {
+        if has_wipe || rot_deg.is_some() || static_rot.abs() > 0.01 {
             chain.push("format=rgba".into());
         }
         // Split the chain around the wipe masks (each wipe needs its own
         // black/white mask stream at the canvas size).
-        let mut cur_label = format!("{}", c.video_input);
-        let input_prefix = format!("[{}:v]", c.video_input);
         let mut pending_chain: Vec<String> = std::mem::take(&mut chain);
         let mut stage = 0usize;
         if has_wipe {
-            filters.push(format!(
-                "{input_prefix}{}[an{vn}a]",
-                pending_chain.join(",")
-            ));
+            if cur_label.is_empty() {
+                filters.push(format!(
+                    "{input_prefix}{}[an{vn}a]",
+                    pending_chain.join(",")
+                ));
+            } else {
+                filters.push(format!(
+                    "[{cur_label}]{}[an{vn}a]",
+                    pending_chain.join(",")
+                ));
+            }
             pending_chain.clear();
             cur_label = format!("an{vn}a");
             for (k, (dir, s_expr)) in at.wipes.iter().enumerate() {
@@ -554,6 +593,7 @@ pub fn build_export_command(
                 clip,
                 keyed,
                 &at,
+                static_rot,
                 h,
                 fps,
                 &tmp_dir,
@@ -566,16 +606,24 @@ pub fn build_export_command(
                 clip,
                 keyed,
                 &at,
+                static_rot,
                 h,
                 fps,
                 &tmp_dir,
                 vn,
                 &mut need_temp_cwd,
             )?);
-            filters.push(format!(
-                "{input_prefix}{}[v{vn}]",
-                pending_chain.join(",")
-            ));
+            if cur_label.is_empty() {
+                filters.push(format!(
+                    "{input_prefix}{}[v{vn}]",
+                    pending_chain.join(",")
+                ));
+            } else {
+                filters.push(format!(
+                    "[{cur_label}]{}[v{vn}]",
+                    pending_chain.join(",")
+                ));
+            }
         }
         let next_bg = format!("bg{}", vn + 1);
         let pos_x = match at_ov.sum(&at_ov.dx) {
@@ -586,9 +634,33 @@ pub fn build_export_command(
             Some(dy) => format!("(main_h-overlay_h)/2+{:.6}*main_h+({dy})*main_h", clip.pos_y),
             None => format!("(main_h-overlay_h)/2+{:.6}*main_h", clip.pos_y),
         };
-        filters.push(format!(
-            "[{bg}][v{vn}]overlay=x='{pos_x}':y='{pos_y}':eof_action=pass:shortest=0:format=yuv444[{next_bg}]"
-        ));
+        if clip.blend == 1 || clip.blend == 2 {
+            // Blend modes: put the placed clip on a neutral full canvas, then
+            // blend that canvas with the layer below. Outside the clip the
+            // canvas is neutral (black for screen, white for multiply).
+            let base_col = if clip.blend == 2 { "white" } else { "black" };
+            let mode = if clip.blend == 2 { "multiply" } else { "screen" };
+            let bb = format!("bb{vn}");
+            let bt = format!("bt{vn}");
+            let cn0 = format!("bcn0{vn}");
+            let cn = format!("bcn{vn}");
+            filters.push(format!("[{bg}]format=yuva444p,split[{bb}][{bt}]"));
+            filters.push(format!("[{bt}]nullsink"));
+            filters.push(format!(
+                "color=c={base_col}:s={w}x{h}:r={fps}:d={:.4},format=rgba,setpts=PTS-STARTPTS[{cn0}]",
+                total.max(clip.duration)
+            ));
+            filters.push(format!(
+                "[{cn0}][v{vn}]overlay=x='{pos_x}':y='{pos_y}':eof_action=pass:shortest=0:format=yuv444[{cn}]"
+            ));
+            filters.push(format!(
+                "[{bb}][{cn}]blend=all_mode={mode}:all_opacity=1:shortest=0[{next_bg}]"
+            ));
+        } else {
+            filters.push(format!(
+                "[{bg}][v{vn}]overlay=x='{pos_x}':y='{pos_y}':eof_action=pass:shortest=0:format=yuv444[{next_bg}]"
+            ));
+        }
         bg = next_bg;
         vn += 1;
     }
@@ -668,30 +740,77 @@ pub fn build_export_command(
 
     // --- Audio mix ---
     let mut an = 0usize;
-    for c in clips.iter().filter(|c| c.asset.has_audio && c.clip.volume > 0.0001) {
+    for c in clips.iter().filter(|c| c.asset.has_audio && !c.clip.muted && c.clip.volume > 0.0001) {
         let clip = c.clip;
-        let speed = clip.speed.clamp(0.1, 8.0);
         let src_len = clip.source_span().max(0.02);
-        let mut chain: Vec<String> = Vec::new();
-        chain.push(format!("atrim=duration={},asetpts=PTS-STARTPTS", fmt(src_len)));
-        if (speed - 1.0).abs() > 1e-3 {
-            chain.extend(atempo_filters(speed));
+        let aidx = c.audio_input.unwrap_or(c.video_input);
+        let curve_on = clip.speed_curve != 0;
+        let mut post: Vec<String> = Vec::new();
+        post.extend(crate::tools::audio_fx_filters(clip));
+        post.push(format!("volume={:.4}", clip.volume.clamp(0.0, 2.0)));
+        let fi = clip.audio_fade_in.max(clip.fade_in);
+        let fo = clip.audio_fade_out.max(clip.fade_out);
+        if fi > 0.001 {
+            let d = fi.min(clip.duration as f32 * 0.45).max(0.01);
+            post.push(format!("afade=t=in:st=0:d={d:.4}"));
         }
-        chain.push(format!("volume={:.4}", clip.volume.clamp(0.0, 2.0)));
-        if clip.fade_in > 0.001 {
-            let d = clip.fade_in.min(clip.duration as f32 * 0.45).max(0.01);
-            chain.push(format!("afade=t=in:st=0:d={d:.4}"));
-        }
-        if clip.fade_out > 0.001 {
-            let d = clip.fade_out.min(clip.duration as f32 * 0.45).max(0.01);
+        if fo > 0.001 {
+            let d = fo.min(clip.duration as f32 * 0.45).max(0.01);
             let st = (clip.duration - d as f64).max(0.0);
-            chain.push(format!("afade=t=out:st={st:.4}:d={d:.4}"));
+            post.push(format!("afade=t=out:st={st:.4}:d={d:.4}"));
         }
+        post.push("aresample=48000".into());
+        post.push("aformat=sample_fmts=fltp:channel_layouts=stereo".into());
         let ms = (clip.start * 1000.0).round().max(0.0) as u64;
-        chain.push("aresample=48000".into());
-        chain.push("aformat=sample_fmts=fltp:channel_layouts=stereo".into());
-        chain.push(format!("adelay={ms}:all=1"));
-        filters.push(format!("[{}:a]{}[a{an}]", c.audio_input.unwrap_or(c.video_input), chain.join(",")));
+        post.push(format!("adelay={ms}:all=1"));
+        if curve_on {
+            // Speed ramp: split the source into eight slices, change each
+            // slice speed, then join them. Audio stays in sync with the
+            // matching video remap.
+            let segs = crate::tools::audio_curve_segments(clip);
+            let mut labels = String::new();
+            // One explicit split: each slice needs its own copy of the stream.
+            let split_labels: String = (0..segs.len()).map(|k| format!("[as{an}_{k}]")).collect();
+            filters.push(format!("[{aidx}:a]asplit={}{}", segs.len(), split_labels));
+            for (k, (so, sl, sp)) in segs.iter().enumerate() {
+                let lbl = format!("ac{an}_{k}");
+                let mut sc: Vec<String> = vec![format!(
+                    "atrim=start={}:end={},asetpts=PTS-STARTPTS",
+                    fmt(*so),
+                    fmt(so + sl)
+                )];
+                // Each slice is resampled at its own speed: the slice length
+                // always matches its timeline slice, so audio stays in sync.
+                if (sp - 1.0).abs() > 1e-3 {
+                    sc.push("aresample=48000".into());
+                    sc.push(format!("asetrate={:.2}", 48000.0 * *sp));
+                    sc.push("aresample=48000".into());
+                }
+                filters.push(format!("[as{an}_{k}]{}[{}]", sc.join(","), lbl));
+                labels.push_str(&format!("[{lbl}]"));
+            }
+            filters.push(format!(
+                "{}concat=n={}:v=0:a=1[acat{an}]",
+                labels,
+                segs.len()
+            ));
+            filters.push(format!("[acat{an}]{}[a{an}]", post.join(",")));
+        } else {
+            let speed = clip.speed.clamp(0.05, 10.0);
+            let mut chain: Vec<String> = Vec::new();
+            chain.push(format!("atrim=duration={},asetpts=PTS-STARTPTS", fmt(src_len)));
+            if (speed - 1.0).abs() > 1e-3 {
+                if clip.pitch_speed {
+                    chain.push("aresample=48000".into());
+                    chain.push(format!("asetrate={:.2}", 48000.0 * speed));
+                    chain.push("aresample=48000".into());
+                } else {
+                    chain.extend(atempo_filters(speed));
+                }
+            }
+            chain.extend(post);
+            filters.push(format!("[{aidx}:a]{}[a{an}]", chain.join(",")));
+        }
         an += 1;
     }
     let has_audio_clips = an > 0;
@@ -951,6 +1070,7 @@ fn tail_build(
     clip: &crate::model::Clip,
     keyed: bool,
     at: &AnimTerms,
+    static_rot: f32,
     h: u32,
     fps: u32,
     tmp_dir: &std::path::Path,
@@ -958,10 +1078,30 @@ fn tail_build(
     need_temp_cwd: &mut bool,
 ) -> Result<Vec<String>, String> {
     let mut tail: Vec<String> = Vec::new();
-    if let Some(deg) = at.sum(&at.rot) {
-        tail.push(format!("rotate=angle='({deg})*PI/180':fillcolor=black@0"));
+    let rot_expr = match at.sum(&at.rot) {
+        Some(expr) => {
+            if static_rot.abs() > 0.01 {
+                format!("({expr}+{static_rot:.4})")
+            } else {
+                expr
+            }
+        }
+        None => {
+            if static_rot.abs() > 0.01 {
+                format!("{static_rot:.4}")
+            } else {
+                String::new()
+            }
+        }
+    };
+    if !rot_expr.is_empty() {
+        tail.push(format!("rotate=angle='({rot_expr})*PI/180':fillcolor=black@0"));
     }
     tail.push("format=yuva444p".into());
+    let opacity = clip.opacity.clamp(0.0, 1.0);
+    if opacity < 0.999 {
+        tail.push(format!("colorchannelmixer=aa={opacity:.4}"));
+    }
     if at.sum(&at.blur).is_some() {
         std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
         let name = format!("anim{vn}.sched");

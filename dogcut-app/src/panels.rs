@@ -963,6 +963,57 @@ impl DogCutApp {
             None
         }
     }
+
+    /// Slider with a type-in number box (0.3.2). The box sits on the label
+    /// row on the right; drag or type to change. Returns the new value.
+    pub(crate) fn num_slider_row(
+        &mut self,
+        ui: &mut Ui,
+        label: &str,
+        value: f32,
+        range: RangeInclusive<f32>,
+        step: f32,
+        decimals: usize,
+        suffix: &str,
+    ) -> Option<f32> {
+        let lo = *range.start();
+        let hi = *range.end();
+        let mut v = value.clamp(lo, hi);
+        let mut num = v;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(label).size(11.5).color(TEXT_2));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let dv = ui.add(
+                    egui::DragValue::new(&mut num)
+                        .range(lo..=hi)
+                        .speed(step)
+                        .max_decimals(decimals)
+                        .suffix(suffix),
+                );
+                if dv.changed() && (num - v).abs() > 1e-6 {
+                    v = num.clamp(lo, hi);
+                    changed = true;
+                }
+            });
+        });
+        let resp = ui.add(
+            egui::Slider::new(&mut v, range)
+                .show_value(false)
+                .trailing_fill(true),
+        );
+        if resp.drag_started() || (resp.changed() && !resp.dragged()) {
+            self.push_undo();
+        }
+        if resp.changed() {
+            changed = true;
+        }
+        if changed {
+            Some(v)
+        } else {
+            None
+        }
+    }
 }
 
 /// A calm note with a vector icon for tools that are planned for a later

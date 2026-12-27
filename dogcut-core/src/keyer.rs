@@ -33,6 +33,22 @@ pub fn apply_keyer_rgba(
     feather: f32,
     spill: f32,
 ) {
+    apply_keyer_full(buf, w, h, mode, key_color, tolerance, feather, spill, 0.0);
+}
+
+/// Full keyer with the 0.3.2 edge shrink control. `shrink` (0..1) erodes the
+/// alpha matte with a small separable min filter to trim the halo.
+pub fn apply_keyer_full(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    mode: KeyMode,
+    key_color: [u8; 3],
+    tolerance: f32,
+    feather: f32,
+    spill: f32,
+    shrink: f32,
+) {
     if mode == KeyMode::None || w == 0 || h == 0 {
         return;
     }
@@ -48,6 +64,52 @@ pub fn apply_keyer_rgba(
             apply_chroma(buf, w, h, key_color, tol, feather, spill);
         }
     }
+    let radius = (shrink.clamp(0.0, 1.0) * 4.0).round() as usize;
+    if radius > 0 {
+        erode_alpha(buf, w as usize, h as usize, radius);
+    }
+}
+
+/// Separable min filter on the alpha channel only.
+fn erode_alpha(buf: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let n = w * h;
+    let mut tmp = vec![255u8; n];
+    for y in 0..h {
+        for x in 0..w {
+            let a = x.saturating_sub(radius);
+            let b = (x + radius).min(w - 1);
+            let mut m = 255u8;
+            for k in a..=b {
+                let v = buf[(y * w + k) * 4 + 3];
+                if v < m {
+                    m = v;
+                }
+            }
+            tmp[y * w + x] = m;
+        }
+    }
+    for y in 0..h {
+        let a = y.saturating_sub(radius);
+        let b = (y + radius).min(h - 1);
+        for x in 0..w {
+            let mut m = 255u8;
+            for k in a..=b {
+                let v = tmp[k * w + x];
+                if v < m {
+                    m = v;
+                }
+            }
+            buf[(y * w + x) * 4 + 3] = m;
+        }
+    }
+}
+
+/// Public blur helper shared with the picture adjust code.
+pub fn blur_rgba_pub(buf: &mut [u8], w: usize, h: usize, radius: usize) {
+    box_blur_rgba(buf, w, h, radius);
 }
 
 fn apply_chroma(

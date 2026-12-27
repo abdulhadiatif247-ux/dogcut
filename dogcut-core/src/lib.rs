@@ -16,6 +16,7 @@ pub mod model;
 pub mod preview;
 pub mod process;
 pub mod selftest;
+pub mod tools;
 
 pub use media::MediaTools;
 pub use model::*;

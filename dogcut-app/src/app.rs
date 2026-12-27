@@ -111,6 +111,23 @@ pub(crate) enum InspectorTab {
     Avatar,
 }
 
+impl InspectorTab {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            InspectorTab::Video => "Video",
+            InspectorTab::Audio => "Audio",
+            InspectorTab::Speed => "Speed",
+            InspectorTab::Animation => "Animation",
+            InspectorTab::Adjust => "Adjust",
+            InspectorTab::Ai => "AI",
+            InspectorTab::Text => "Text",
+            InspectorTab::Tracking => "Tracking",
+            InspectorTab::Tts => "Text to speech",
+            InspectorTab::Avatar => "AI avatar",
+        }
+    }
+}
+
 pub(crate) struct ImportResult {
     pub result: Result<Asset, String>,
 }
@@ -327,6 +344,8 @@ pub struct DogCutApp {
     pub(crate) fonts_def: Option<egui::FontDefinitions>,
     /// 0.3.1 animation panel: active sub-tab (0 In, 1 Out, 2 Loop, 3 Mix).
     pub(crate) anim_sub: u8,
+    /// 0.3.2 Video tab sub-panel: 0 Basic, 1 Remove BG, 2 Mask, 3 Retouch.
+    pub(crate) video_sub: u8,
     /// Cached preview textures for the animation tiles.
     pub(crate) anim_tex: std::collections::HashMap<String, egui::TextureHandle>,
     // 0.3.0: offline text to speech.
@@ -463,6 +482,7 @@ impl DogCutApp {
             font_list: None,
             fonts_def: None,
             anim_sub: 0,
+            video_sub: 0,
             anim_tex: std::collections::HashMap::new(),
             tts_voices: None,
             tts_voice: 0,
@@ -1500,7 +1520,7 @@ impl DogCutApp {
     /// Change clip speed and keep the source span. The clip length changes so
     /// the same source frames are played faster or slower.
     pub(crate) fn apply_speed(&mut self, clip_id: u64, new_speed: f32) {
-        let new_speed = new_speed.clamp(0.25, 4.0);
+        let new_speed = new_speed.clamp(0.1, 10.0);
         let Some(clip) = self.project.clip(clip_id).cloned() else { return };
         if (clip.speed - new_speed).abs() < 0.001 {
             return;
@@ -2476,6 +2496,13 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
                     app.anim_sub = sub;
                     run_frame(ctx, &mut app);
                 }
+            } else if tab == InspectorTab::Video {
+                for sub in 0..=3u8 {
+                    app.video_sub = sub;
+                    let t = Instant::now();
+                    run_frame(ctx, &mut app);
+                    out.push((format!("video sub-tab {sub}"), t.elapsed().as_secs_f64() * 1000.0));
+                }
             } else {
                 run_frame(ctx, &mut app);
             }
@@ -2699,6 +2726,38 @@ pub fn check_sidebar_layout(ctx: &egui::Context, app: &mut DogCutApp) -> Result<
             run_frame_size(ctx, app, 1366.0, 768.0);
             if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
                 return Err(format!("clip animation sub-tab {sub} is clipped at 1366x768"));
+            }
+        }
+        // 0.3.2: video, speed, audio and adjust panels at 1366x768. Force
+        // controls visible (mask on, key on, speed curve custom) so nothing
+        // is hidden during the fit check.
+        if let Some(cid) = app.selected_clip {
+            if let Some(c) = app.project.clip_mut(cid) {
+                c.mask_shape = 3;
+                c.key_mode = dogcut_core::model::KeyMode::Color;
+                c.speed_curve = 5;
+            }
+        }
+        app.inspector_tab = InspectorTab::Video;
+        for sub in 0..=3u8 {
+            app.video_sub = sub;
+            run_frame_size(ctx, app, 1366.0, 768.0);
+            if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+                return Err(format!("video sub-tab {sub} is clipped at 1366x768"));
+            }
+        }
+        for tab in [InspectorTab::Audio, InspectorTab::Speed, InspectorTab::Adjust] {
+            app.inspector_tab = tab;
+            run_frame_size(ctx, app, 1366.0, 768.0);
+            if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+                return Err(format!("clip {} tab is clipped at 1366x768", tab.label()));
+            }
+        }
+        if let Some(cid) = app.selected_clip {
+            if let Some(c) = app.project.clip_mut(cid) {
+                c.mask_shape = 0;
+                c.key_mode = dogcut_core::model::KeyMode::None;
+                c.speed_curve = 0;
             }
         }
     }

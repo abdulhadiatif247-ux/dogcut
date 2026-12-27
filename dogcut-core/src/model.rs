@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 5;
+pub const PROJECT_VERSION: u32 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -95,6 +95,14 @@ fn default_loop_dur() -> f32 {
     2.0
 }
 
+fn default_half() -> f32 {
+    0.5
+}
+
+fn default_pitch_speed() -> bool {
+    false
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -148,6 +156,77 @@ pub struct Clip {
     pub key_feather: f32,
     #[serde(default = "default_key_spill")]
     pub key_spill: f32,
+    /// 0.3.2 video tools: rotation in degrees, opacity and blend mode.
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "one")]
+    pub opacity: f32,
+    /// 0 normal, 1 screen, 2 multiply.
+    #[serde(default)]
+    pub blend: u8,
+    /// Edge shrink for the colour keyer (0..1).
+    #[serde(default)]
+    pub key_shrink: f32,
+    /// Mask shape: 0 none, 1 linear, 2 mirror, 3 circle, 4 rectangle,
+    /// 5 heart, 6 star, 7 triangle.
+    #[serde(default)]
+    pub mask_shape: u8,
+    #[serde(default = "default_half")]
+    pub mask_x: f32,
+    #[serde(default = "default_half")]
+    pub mask_y: f32,
+    #[serde(default = "default_half")]
+    pub mask_w: f32,
+    #[serde(default = "default_half")]
+    pub mask_h: f32,
+    #[serde(default)]
+    pub mask_feather: f32,
+    #[serde(default)]
+    pub mask_rot: f32,
+    #[serde(default)]
+    pub mask_invert: bool,
+    /// 0.3.2 adjust tools.
+    #[serde(default)]
+    pub adjust_exposure: f32,
+    #[serde(default)]
+    pub adjust_highlights: f32,
+    #[serde(default)]
+    pub adjust_shadows: f32,
+    #[serde(default)]
+    pub adjust_temp: f32,
+    #[serde(default)]
+    pub adjust_tint: f32,
+    #[serde(default)]
+    pub adjust_sharpen: f32,
+    #[serde(default)]
+    pub adjust_vignette: f32,
+    /// 0.3.2 speed curve: 0 constant, 1 montage, 2 hero, 3 bullet time,
+    /// 4 jump cut, 5 custom ramp.
+    #[serde(default)]
+    pub speed_curve: u8,
+    #[serde(default)]
+    pub speed_ramp: f32,
+    /// True: pitch follows speed (resample). False: pitch stays constant.
+    #[serde(default = "default_pitch_speed")]
+    pub pitch_speed: bool,
+    /// 0.3.2 audio tab: own audio fade in/out seconds.
+    #[serde(default)]
+    pub audio_fade_in: f32,
+    #[serde(default)]
+    pub audio_fade_out: f32,
+    /// Noise reduction amount 0..1 (0 = off).
+    #[serde(default)]
+    pub nr_amount: f32,
+    #[serde(default)]
+    pub voice_boost: f32,
+    #[serde(default)]
+    pub bass: f32,
+    #[serde(default)]
+    pub treble: f32,
+    #[serde(default)]
+    pub reverb: f32,
+    #[serde(default)]
+    pub muted: bool,
     /// 0.3.1 animations: preset ids per slot (0 = none, 1..24 = preset).
     #[serde(default)]
     pub anim_in: u32,
@@ -665,6 +744,36 @@ impl Project {
             anim_ease_in: 0,
             anim_ease_out: 0,
             anim_ease_loop: 0,
+            rotation: 0.0,
+            opacity: 1.0,
+            blend: 0,
+            key_shrink: 0.0,
+            mask_shape: 0,
+            mask_x: default_half(),
+            mask_y: default_half(),
+            mask_w: default_half(),
+            mask_h: default_half(),
+            mask_feather: 0.0,
+            mask_rot: 0.0,
+            mask_invert: false,
+            adjust_exposure: 0.0,
+            adjust_highlights: 0.0,
+            adjust_shadows: 0.0,
+            adjust_temp: 0.0,
+            adjust_tint: 0.0,
+            adjust_sharpen: 0.0,
+            adjust_vignette: 0.0,
+            speed_curve: 0,
+            speed_ramp: 0.0,
+            pitch_speed: false,
+            audio_fade_in: 0.0,
+            audio_fade_out: 0.0,
+            nr_amount: 0.0,
+            voice_boost: 0.0,
+            bass: 0.0,
+            treble: 0.0,
+            reverb: 0.0,
+            muted: false,
         });
         Some(id)
     }

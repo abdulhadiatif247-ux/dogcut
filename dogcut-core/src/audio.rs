@@ -79,6 +79,32 @@ impl PcmWav {
 
 pub type AudioBank = HashMap<u64, Arc<PcmWav>>;
 
+/// Per-clip preview audio effect state (plain one-pole filters + delay).
+#[derive(Clone)]
+pub struct AudioFx {
+    lp_nr: [f32; 2],
+    lp_bass: [f32; 2],
+    lp_tr: [f32; 2],
+    lp_vlo: [f32; 2],
+    lp_vhi: [f32; 2],
+    delay: Vec<[f32; 2]>,
+    dpos: usize,
+}
+
+impl Default for AudioFx {
+    fn default() -> Self {
+        Self {
+            lp_nr: [0.0; 2],
+            lp_bass: [0.0; 2],
+            lp_tr: [0.0; 2],
+            lp_vlo: [0.0; 2],
+            lp_vhi: [0.0; 2],
+            delay: vec![[0.0; 2]; 2880],
+            dpos: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct MixClip {
     pub wav: Arc<PcmWav>,
@@ -87,6 +113,127 @@ pub struct MixClip {
     pub duration: f64,
     pub volume: f32,
     pub speed: f32,
+    // 0.3.2 speed curve + audio effects.
+    pub curve: u8,
+    pub ramp: f32,
+    pub span: f64,
+    pub pitch_speed: bool,
+    pub audio_fade_in: f32,
+    pub audio_fade_out: f32,
+    pub nr: f32,
+    pub voice: f32,
+    pub bass: f32,
+    pub treble: f32,
+    pub reverb: f32,
+    pub fx: AudioFx,
+}
+
+impl MixClip {
+    /// Source offset in seconds for a local timeline time.
+    fn source_offset(&self, local: f64) -> f64 {
+        if self.curve == 0 {
+            return local * self.speed as f64;
+        }
+        let u = (local / self.duration.max(0.0001)).clamp(0.0, 1.0) as f32;
+        let frac = crate::tools::source_fraction_at(self.curve, self.ramp, u);
+        frac as f64 * self.span
+    }
+
+    /// Pitch-preserving preview read: overlapping Hann grains read the source
+    /// at 1x around the speed-mapped position (cheap granular stretch).
+    fn granular_sample(&self, local: f64) -> (f32, f32) {
+        let n = (local.max(0.0) * MIX_RATE as f64) as i64;
+        const H: i64 = 1024;
+        const N: f64 = 2048.0;
+        let g = n / H;
+        let rate = self.wav.sample_rate as f64;
+        let mut out = (0.0f32, 0.0f32);
+        for k in [g, g - 1] {
+            if k < 0 {
+                continue;
+            }
+            let start_out = k * H;
+            let center_local = (start_out as f64 + N * 0.5) / MIX_RATE as f64;
+            if center_local > self.duration {
+                continue;
+            }
+            let center_src = (self.in_point + self.source_offset(center_local)) * rate;
+            let src_start = center_src.round() as i64 - (N as i64) / 2 + H - H;
+            let age = n - start_out;
+            if age < 0 || age >= N as i64 {
+                continue;
+            }
+            let win = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * age as f64 / N).cos());
+            let f = (src_start + age) as f64;
+            let l = self.wav.sample(f.floor() as i64, 0) as f32;
+            let r = self.wav.sample(f.floor() as i64, 1) as f32;
+            out.0 += l * win as f32;
+            out.1 += r * win as f32;
+        }
+        out
+    }
+
+    fn apply_fx(&mut self, mut l: f32, mut r: f32, local: f64) -> (f32, f32) {
+        let rate = MIX_RATE as f32;
+        let coef = |fc: f32| 1.0 - (-2.0 * std::f32::consts::PI * fc / rate).exp();
+        let nr = self.nr.clamp(0.0, 1.0);
+        if nr > 0.001 {
+            let a = coef(4200.0);
+            for (i, v) in [l, r].iter().enumerate() {
+                self.fx.lp_nr[i] += a * (*v - self.fx.lp_nr[i]);
+            }
+            l = l * (1.0 - nr) + self.fx.lp_nr[0] * nr;
+            r = r * (1.0 - nr) + self.fx.lp_nr[1] * nr;
+        }
+        let voice = self.voice.clamp(0.0, 1.0);
+        if voice > 0.001 {
+            let a_lo = coef(300.0);
+            let a_hi = coef(4200.0);
+            for (i, v) in [l, r].iter().enumerate() {
+                self.fx.lp_vlo[i] += a_lo * (*v - self.fx.lp_vlo[i]);
+                self.fx.lp_vhi[i] += a_hi * (*v - self.fx.lp_vhi[i]);
+            }
+            l += voice * (self.fx.lp_vhi[0] - self.fx.lp_vlo[0]) * 2.4;
+            r += voice * (self.fx.lp_vhi[1] - self.fx.lp_vlo[1]) * 2.4;
+        }
+        let bass = self.bass.clamp(0.0, 1.0);
+        if bass > 0.001 {
+            let a = coef(180.0);
+            for (i, v) in [l, r].iter().enumerate() {
+                self.fx.lp_bass[i] += a * (*v - self.fx.lp_bass[i]);
+            }
+            l += bass * self.fx.lp_bass[0] * 2.6;
+            r += bass * self.fx.lp_bass[1] * 2.6;
+        }
+        let treble = self.treble.clamp(0.0, 1.0);
+        if treble > 0.001 {
+            let a = coef(3000.0);
+            for (i, v) in [l, r].iter().enumerate() {
+                self.fx.lp_tr[i] += a * (*v - self.fx.lp_tr[i]);
+            }
+            l += treble * (l - self.fx.lp_tr[0]) * 2.0;
+            r += treble * (r - self.fx.lp_tr[1]) * 2.0;
+        }
+        let rev = self.reverb.clamp(0.0, 1.0);
+        if rev > 0.001 {
+            let len = self.fx.delay.len();
+            let wet = self.fx.delay[self.fx.dpos];
+            let fb = 0.25 + rev * 0.45;
+            self.fx.delay[self.fx.dpos] = [l + wet[0] * fb, r + wet[1] * fb];
+            self.fx.dpos = (self.fx.dpos + 1) % len;
+            l += wet[0] * rev * 0.9;
+            r += wet[1] * rev * 0.9;
+        }
+        let mut gain = self.volume;
+        let remaining = self.duration - local;
+        if self.audio_fade_in > 0.001 && local < self.audio_fade_in as f64 {
+            gain *= (local / self.audio_fade_in as f64).clamp(0.0, 1.0) as f32;
+        }
+        if self.audio_fade_out > 0.001 && remaining < self.audio_fade_out as f64 {
+            gain *= (remaining / self.audio_fade_out as f64).clamp(0.0, 1.0) as f32;
+        }
+        (l * gain, r * gain)
+    }
 }
 
 /// Streaming timeline mixer. It produces 48 kHz stereo samples on demand.
@@ -104,17 +251,32 @@ impl TimelineAudio {
                 continue;
             }
             for clip in &track.clips {
-                if clip.volume <= 0.0001 {
+                if clip.muted || clip.volume <= 0.0001 {
                     continue;
                 }
                 if let Some(wav) = bank.get(&clip.asset_id) {
+                    let speed = clip.speed.clamp(0.05, 10.0);
+                    let mut fx = AudioFx::default();
+                    fx.delay = vec![[0.0; 2]; 2880];
                     clips.push(MixClip {
                         wav: wav.clone(),
                         start: clip.start,
                         in_point: clip.in_point,
                         duration: clip.duration,
                         volume: clip.volume.clamp(0.0, 2.0),
-                        speed: clip.speed.clamp(0.1, 8.0),
+                        speed,
+                        curve: clip.speed_curve,
+                        ramp: clip.speed_ramp,
+                        span: clip.source_span(),
+                        pitch_speed: clip.pitch_speed,
+                        audio_fade_in: clip.audio_fade_in.max(clip.fade_in),
+                        audio_fade_out: clip.audio_fade_out.max(clip.fade_out),
+                        nr: clip.nr_amount,
+                        voice: clip.voice_boost,
+                        bass: clip.bass,
+                        treble: clip.treble,
+                        reverb: clip.reverb,
+                        fx,
                     });
                 }
             }
@@ -143,14 +305,23 @@ impl TimelineAudio {
         let t = frame as f64 / MIX_RATE as f64;
         let mut left = 0.0f32;
         let mut right = 0.0f32;
-        for c in &self.clips {
+        for c in &mut self.clips {
             if t < c.start || t >= c.start + c.duration {
                 continue;
             }
-            let local = c.in_point + (t - c.start) * c.speed as f64;
-            let src_frame = (local * c.wav.sample_rate as f64) as i64;
-            left += c.wav.sample(src_frame, 0) * c.volume;
-            right += c.wav.sample(src_frame, 1) * c.volume;
+            let local = t - c.start;
+            let (mut l, mut r) = if (!c.pitch_speed && (c.speed - 1.0).abs() > 0.001) || (c.curve != 0 && !c.pitch_speed) {
+                c.granular_sample(local)
+            } else {
+                let src_local = c.source_offset(local);
+                let sf = ((c.in_point + src_local) * c.wav.sample_rate as f64) as i64;
+                (c.wav.sample(sf, 0), c.wav.sample(sf, 1))
+            };
+            let (l2, r2) = c.apply_fx(l, r, local);
+            l = l2;
+            r = r2;
+            left += l;
+            right += r;
         }
         self.sample_pos += 2;
         // A soft limiter keeps a busy mix from clipping harshly.
@@ -311,6 +482,18 @@ mod tests {
                 duration: 0.1,
                 volume: 0.5,
                 speed: 1.0,
+                curve: 0,
+                ramp: 0.0,
+                span: 0.1,
+                pitch_speed: true,
+                audio_fade_in: 0.0,
+                audio_fade_out: 0.0,
+                nr: 0.0,
+                voice: 0.0,
+                bass: 0.0,
+                treble: 0.0,
+                reverb: 0.0,
+                fx: AudioFx::default(),
             }],
             total_frames: 4800,
             sample_pos: 0,

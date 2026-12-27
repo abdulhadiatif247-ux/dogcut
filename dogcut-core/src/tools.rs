@@ -1,0 +1,530 @@
+//! DogCut 0.3.2 video tools: speed curves, masks, picture adjust and audio
+//! effect filters. All plain math, no models. The preview and the exporter
+//! use the same parameter tables from this module.
+
+use crate::model::Clip;
+
+// ---------------------------------------------------------------------------
+// Speed curves
+// ---------------------------------------------------------------------------
+
+pub const CURVE_NAMES: [&str; 6] = ["None", "Montage", "Hero", "Bullet time", "Jump cut", "Custom"];
+
+/// Eight equal timeline slices. Values are speed multipliers, normalized so
+/// the average is 1.0. That keeps the clip length unchanged while the timing
+/// inside the clip really changes.
+pub fn curve_weights(curve: u8, ramp: f32) -> [f32; 8] {
+    let mut w = match curve {
+        1 => [2.4, 0.55, 2.8, 0.55, 2.4, 0.55, 2.8, 0.55],
+        2 => [0.4, 0.4, 1.2, 2.4, 2.8, 2.0, 0.6, 0.4],
+        3 => [2.2, 1.6, 0.5, 0.2, 0.2, 0.5, 1.8, 2.4],
+        4 => [1.0, 6.0, 1.0, 8.0, 1.0, 6.0, 1.0, 8.0],
+        5 => {
+            let r = ramp.clamp(-1.0, 1.0);
+            let mut a = [1.0f32; 8];
+            for (i, v) in a.iter_mut().enumerate() {
+                let u = (i as f32 + 0.5) / 8.0;
+                *v = 2.0f32.powf(r * (2.0 * u - 1.0));
+            }
+            a
+        }
+        _ => [1.0; 8],
+    };
+    let sum: f32 = w.iter().sum();
+    if sum > 0.0 {
+        for v in w.iter_mut() {
+            *v *= 8.0 / sum;
+        }
+    }
+    w
+}
+
+/// Source fraction (0..1) used at timeline fraction u (0..1).
+pub fn source_fraction_at(curve: u8, ramp: f32, u: f32) -> f32 {
+    let w = curve_weights(curve, ramp);
+    let u = u.clamp(0.0, 1.0);
+    let pos = u * 8.0;
+    let k = (pos.floor() as usize).min(7);
+    let frac = pos - k as f32;
+    let mut cum = 0.0f32;
+    for v in w.iter().take(k) {
+        cum += *v;
+    }
+    (cum + frac * w[k]) / 8.0
+}
+
+/// Timeline fraction (0..1) for a source fraction (0..1).
+pub fn timeline_fraction_for_source(curve: u8, ramp: f32, v: f32) -> f32 {
+    let w = curve_weights(curve, ramp);
+    let v = v.clamp(0.0, 1.0) * 8.0;
+    let mut cum = 0.0f32;
+    for (k, wk) in w.iter().enumerate() {
+        if v <= cum + *wk || k == 7 {
+            let frac = ((v - cum) / wk.max(0.0001)).clamp(0.0, 1.0);
+            return ((k as f32 + frac) / 8.0).clamp(0.0, 1.0);
+        }
+        cum += *wk;
+    }
+    1.0
+}
+
+/// Source offset in seconds inside the clip for a local timeline time.
+pub fn source_offset_for_local(clip: &Clip, local: f64) -> f64 {
+    let dur = clip.duration.max(0.0001);
+    let speed = clip.speed.clamp(0.05, 10.0) as f64;
+    if clip.speed_curve == 0 {
+        return local * speed;
+    }
+    let u = (local / dur).clamp(0.0, 1.0) as f32;
+    let frac = source_fraction_at(clip.speed_curve, clip.speed_ramp, u);
+    frac as f64 * clip.source_span()
+}
+
+/// Local timeline time for a source offset in seconds. Used by the exporter.
+pub fn local_for_source_offset(clip: &Clip, src_off: f64) -> f64 {
+    let span = clip.source_span().max(0.0001);
+    if clip.speed_curve == 0 {
+        return src_off / clip.speed.clamp(0.05, 10.0) as f64;
+    }
+    let v = (src_off / span).clamp(0.0, 1.0) as f32;
+    let u = timeline_fraction_for_source(clip.speed_curve, clip.speed_ramp, v);
+    u as f64 * clip.duration
+}
+
+/// FFmpeg `setpts` value (without the trailing /TB) that remaps source time T
+/// (seconds, after PTS-STARTPTS) onto the clip timeline.
+pub fn video_remap_expr(clip: &Clip, src_len: f64) -> Option<String> {
+    if clip.speed_curve == 0 {
+        return None;
+    }
+    let dur = clip.duration.max(0.0001);
+    let src_len = src_len.max(0.0001);
+    let w = curve_weights(clip.speed_curve, clip.speed_ramp);
+    let mut cum = 0.0f32;
+    let mut parts: Vec<(f64, String)> = Vec::new();
+    for k in 0..8usize {
+        let v_k = cum / 8.0;
+        cum += w[k];
+        let t_k = v_k as f64 * src_len;
+        let u_k = k as f32 / 8.0;
+        // out = dur * (k/8 + (T/src_len - v_k) / w_k)
+        let a = 1.0 / (w[k] as f64 * src_len);
+        let b = dur * (u_k as f64 - v_k as f64 / w[k] as f64);
+        parts.push((t_k, format!("({a:.6}*T+{b:.6})")));
+    }
+    let mut expr = parts[7].1.clone();
+    for k in (0..7).rev() {
+        expr = format!("if(lt(T,{:.6}),{},{})", parts[k + 1].0, parts[k].1, expr);
+    }
+    Some(expr)
+}
+
+/// Audio timeline segments: (source offset, source length, playback speed).
+pub fn audio_curve_segments(clip: &Clip) -> Vec<(f64, f64, f32)> {
+    let span = clip.source_span().max(0.0001);
+    let speed = clip.speed.clamp(0.05, 10.0);
+    if clip.speed_curve == 0 {
+        return vec![(0.0, span, speed)];
+    }
+    let w = curve_weights(clip.speed_curve, clip.speed_ramp);
+    let mut cum = 0.0f32;
+    let mut out = Vec::with_capacity(8);
+    for wk in w.iter() {
+        let start = cum as f64 / 8.0 * span;
+        let len = *wk as f64 / 8.0 * span;
+        cum += *wk;
+        out.push((start, len.max(0.001), (speed * *wk).clamp(0.05, 40.0)));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Masks
+// ---------------------------------------------------------------------------
+
+pub const MASK_NAMES: [&str; 8] = [
+    "None", "Linear", "Mirror", "Circle", "Rectangle", "Heart", "Star", "Triangle",
+];
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge1 <= edge0 + 1e-5 {
+        if edge0 > edge1 + 1e-5 {
+            // Reversed edges: 1 inside, 0 outside.
+            let t = ((x - edge1) / (edge0 - edge1)).clamp(0.0, 1.0);
+            return 1.0 - t * t * (3.0 - 2.0 * t);
+        }
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Alpha (0..1) of the clip mask at a normalized frame point (nx, ny).
+/// `aspect` is frame width / height so circles and stars stay round.
+pub fn mask_alpha_at(clip: &Clip, aspect: f32, nx: f32, ny: f32) -> f32 {
+    let shape = clip.mask_shape;
+    if shape == 0 {
+        return 1.0;
+    }
+    let theta = clip.mask_rot.to_radians();
+    let (sn, cs) = theta.sin_cos();
+    // Rotate in frame-height units so circles stay round in pixels.
+    let dx = (nx - clip.mask_x) * aspect;
+    let dy = ny - clip.mask_y;
+    let x = dx * cs + dy * sn;
+    let y = -dx * sn + dy * cs;
+    let hw = (clip.mask_w.clamp(0.02, 2.0) * aspect * 0.5).max(0.005);
+    let hh = (clip.mask_h.clamp(0.02, 2.0) * 0.5).max(0.005);
+    let feather = clip.mask_feather.clamp(0.0, 1.0);
+    let soft = (feather * 0.30 * hh.min(hw) + 0.0008).max(0.0008);
+    let mut a;
+    match shape {
+        1 => {
+            // Linear: half plane left of the centre point, softness from
+            // feather and width.
+            let s = (0.015 + feather * 0.35) * (0.35 + clip.mask_w.clamp(0.0, 1.0) * 0.65);
+            a = smoothstep(s, -s, x);
+        }
+        2 => {
+            // Mirror: symmetric superellipse (two mirrored lobes).
+            let ax = x.abs() / hw;
+            let ay = y.abs() / hh;
+            let r = (ax.powf(2.4) + ay.powf(2.4)).powf(1.0 / 2.4);
+            a = smoothstep(soft, -soft, (r - 1.0) * hh.min(hw));
+        }
+        3 => {
+            let r = ((x / hw).powi(2) + (y / hh).powi(2)).sqrt();
+            a = smoothstep(soft, -soft, (r - 1.0) * hh.min(hw));
+        }
+        4 => {
+            let d = (x.abs() - hw).max(y.abs() - hh);
+            a = smoothstep(soft, -soft, d);
+        }
+        5 => {
+            // Heart curve: (x^2 + y^2 - 1)^3 - x^2 y^3 = 0.
+            let px = x / hw;
+            let py = -(y / hh);
+            let f = (px * px + py * py - 1.0).powi(3) - px * px * py * py * py;
+            let eps = 0.02 + feather * 0.7;
+            a = smoothstep(eps, -eps, f);
+        }
+        6 => {
+            // Five point star.
+            let px = x / hw;
+            let py = y / hh;
+            let rt = (px * px + py * py).sqrt();
+            let ang = py.atan2(px) + std::f32::consts::FRAC_PI_2;
+            let rad = 0.62 + 0.38 * (5.0 * ang).cos();
+            a = smoothstep(soft, -soft, (rt - rad) * hh.min(hw));
+        }
+        _ => {
+            // Triangle pointing up.
+            let px = x / hw;
+            let py = y / hh;
+            let d = (px.abs() - 0.85 * (py + 1.0) / 1.7)
+                .max(py - 0.75)
+                .max(-py - 1.0);
+            a = smoothstep(soft, -soft, d * hh.min(hw));
+        }
+    }
+    if clip.mask_invert {
+        a = 1.0 - a;
+    }
+    a.clamp(0.0, 1.0)
+}
+
+/// Full mask matte for a w x h frame, as 8-bit gray values. None when off.
+pub fn mask_matte(clip: &Clip, w: u32, h: u32) -> Option<Vec<u8>> {
+    if clip.mask_shape == 0 || w == 0 || h == 0 {
+        return None;
+    }
+    let aspect = w as f32 / h as f32;
+    let mut out = vec![0u8; (w as usize) * (h as usize)];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            let a = mask_alpha_at(clip, aspect, nx, ny);
+            out[(y * w + x) as usize] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Some(out)
+}
+
+/// Write the mask matte as a gray PNG for FFmpeg alphamerge.
+pub fn write_mask_png(clip: &Clip, w: u32, h: u32, path: &std::path::Path) -> Result<bool, String> {
+    let Some(bytes) = mask_matte(clip, w, h) else {
+        return Ok(false);
+    };
+    let img = image::GrayImage::from_raw(w, h, bytes).ok_or("Could not build mask image.")?;
+    img.save(path).map_err(|e| format!("Could not write mask image: {e}"))?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------
+// Picture adjust
+// ---------------------------------------------------------------------------
+
+fn curve_points(clip: &Clip) -> (f32, f32) {
+    let sh = clip.adjust_shadows.clamp(-1.0, 1.0);
+    let hi = clip.adjust_highlights.clamp(-1.0, 1.0);
+    let y1 = (0.25 + sh * 0.20).clamp(0.03, 0.97);
+    let y2 = (0.75 + hi * 0.20).clamp(0.03, 0.97);
+    (y1, y2)
+}
+
+#[inline]
+fn curve_eval(v: f32, y1: f32, y2: f32) -> f32 {
+    let x = v.clamp(0.0, 1.0);
+    if x < 0.25 {
+        x / 0.25 * y1
+    } else if x < 0.75 {
+        y1 + (x - 0.25) / 0.5 * (y2 - y1)
+    } else {
+        y2 + (x - 0.75) / 0.25 * (1.0 - y2)
+    }
+}
+
+/// Full picture adjust on RGBA bytes. Preview and keyed export use this same
+/// function so the values match.
+pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
+    let n = (w as usize) * (h as usize);
+    if n == 0 || buf.len() < n * 4 {
+        return;
+    }
+    let exposure = clip.adjust_exposure.clamp(-2.0, 2.0);
+    let temp = clip.adjust_temp.clamp(-1.0, 1.0);
+    let tint = clip.adjust_tint.clamp(-1.0, 1.0);
+    let brightness = clip.brightness.clamp(-0.5, 0.5);
+    let contrast = clip.contrast.clamp(0.1, 3.0);
+    let saturation = clip.saturation.clamp(0.0, 3.0);
+    let (y1, y2) = curve_points(clip);
+    let curve_on = (y1 - 0.25).abs() > 0.002 || (y2 - 0.75).abs() > 0.002;
+    let vig = clip.adjust_vignette.clamp(0.0, 1.0);
+    let color_on = exposure.abs() > 0.001
+        || temp.abs() > 0.001
+        || tint.abs() > 0.001
+        || brightness.abs() > 0.001
+        || (contrast - 1.0).abs() > 0.001
+        || (saturation - 1.0).abs() > 0.001
+        || curve_on;
+    if color_on {
+        let gain = 2.0f32.powf(exposure);
+        let lr = 1.0 + temp * 0.25 + tint * 0.10;
+        let lg = 1.0 - tint * 0.25;
+        let lb = 1.0 - temp * 0.25 + tint * 0.10;
+        let b = brightness * 255.0;
+        let wf = w as f32;
+        let hf = h as f32;
+        for y in 0..h {
+            for x in 0..w {
+                let o = ((y as usize) * (w as usize) + x as usize) * 4;
+                let mut r = buf[o] as f32;
+                let mut g = buf[o + 1] as f32;
+                let mut bl = buf[o + 2] as f32;
+                if exposure.abs() > 0.001 {
+                    r *= gain;
+                    g *= gain;
+                    bl *= gain;
+                }
+                if temp.abs() > 0.001 || tint.abs() > 0.001 {
+                    r *= lr;
+                    g *= lg;
+                    bl *= lb;
+                }
+                if brightness.abs() > 0.001 || (contrast - 1.0).abs() > 0.0001 {
+                    r = (r - 128.0) * contrast + 128.0 + b;
+                    g = (g - 128.0) * contrast + 128.0 + b;
+                    bl = (bl - 128.0) * contrast + 128.0 + b;
+                }
+                if curve_on {
+                    r = curve_eval(r / 255.0, y1, y2) * 255.0;
+                    g = curve_eval(g / 255.0, y1, y2) * 255.0;
+                    bl = curve_eval(bl / 255.0, y1, y2) * 255.0;
+                }
+                if (saturation - 1.0).abs() > 0.0001 {
+                    let luma = 0.299 * r + 0.587 * g + 0.114 * bl;
+                    r = luma + (r - luma) * saturation;
+                    g = luma + (g - luma) * saturation;
+                    bl = luma + (bl - luma) * saturation;
+                }
+                if vig > 0.001 {
+                    let dx = (x as f32 + 0.5) / wf - 0.5;
+                    let dy = (y as f32 + 0.5) / hf - 0.5;
+                    let rr = (dx * dx + dy * dy).sqrt() / 0.7071;
+                    let k = 1.0 - vig * 0.90 * smoothstep(0.30, 0.80, rr);
+                    r *= k;
+                    g *= k;
+                    bl *= k;
+                }
+                buf[o] = r.round().clamp(0.0, 255.0) as u8;
+                buf[o + 1] = g.round().clamp(0.0, 255.0) as u8;
+                buf[o + 2] = bl.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    if clip.adjust_sharpen > 0.01 {
+        let a = clip.adjust_sharpen.clamp(0.0, 1.0) * 1.4;
+        let src = buf.to_vec();
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let o = ((y as usize) * (w as usize) + x as usize) * 4;
+                for c in 0..3 {
+                    let at = |xx: i32, yy: i32| -> f32 {
+                        let xx = xx.clamp(0, w as i32 - 1) as usize;
+                        let yy = yy.clamp(0, h as i32 - 1) as usize;
+                        src[(yy * w as usize + xx) * 4 + c] as f32
+                    };
+                    let center = at(x, y);
+                    let nb = (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) * 0.25;
+                    buf[o + c] = (center + a * (center - nb)).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+    if clip.blur > 0.05 {
+        let radius = ((clip.blur * h as f32 / 1080.0).round() as i32).clamp(1, 24) as usize;
+        crate::keyer::blur_rgba_pub(buf, w as usize, h as usize, radius);
+    }
+}
+
+/// FFmpeg filters that match `apply_adjust_rgba` for normal (non-keyed) clips.
+pub fn adjust_filters(clip: &Clip) -> Vec<String> {
+    let mut out = Vec::new();
+    let exposure = clip.adjust_exposure.clamp(-2.0, 2.0);
+    if exposure.abs() > 0.001 {
+        out.push(format!("exposure=exposure={exposure:.4}:black=0"));
+    }
+    let temp = clip.adjust_temp.clamp(-1.0, 1.0);
+    let tint = clip.adjust_tint.clamp(-1.0, 1.0);
+    if temp.abs() > 0.001 || tint.abs() > 0.001 {
+        out.push(format!(
+            "colorbalance=rs={:.4}:gs={:.4}:bs={:.4}:rm={:.4}:gm={:.4}:bm={:.4}:rh={:.4}:gh={:.4}:bh={:.4}",
+            temp * 0.32 + tint * 0.12,
+            -tint * 0.36,
+            -temp * 0.32 + tint * 0.12,
+            temp * 0.26 + tint * 0.10,
+            -tint * 0.30,
+            -temp * 0.26 + tint * 0.10,
+            temp * 0.14 + tint * 0.05,
+            -tint * 0.16,
+            -temp * 0.14 + tint * 0.05
+        ));
+    }
+    let b = clip.brightness.clamp(-0.5, 0.5);
+    let ct = clip.contrast.clamp(0.1, 3.0);
+    if b.abs() > 0.001 || (ct - 1.0).abs() > 0.001 {
+        out.push(format!("eq=brightness={b:.4}:contrast={ct:.4}"));
+    }
+    let (y1, y2) = curve_points(clip);
+    if (y1 - 0.25).abs() > 0.002 || (y2 - 0.75).abs() > 0.002 {
+        out.push(format!(
+            "curves=all='0/0 0.25/{y1:.4} 0.75/{y2:.4} 1/1'"
+        ));
+    }
+    let sat = clip.saturation.clamp(0.0, 3.0);
+    if (sat - 1.0).abs() > 0.001 {
+        out.push(format!("eq=saturation={sat:.4}"));
+    }
+    let vig = clip.adjust_vignette.clamp(0.0, 1.0);
+    if vig > 0.01 {
+        out.push(format!("vignette=angle='{:.4}*PI/3'", vig));
+    }
+    let sharp = clip.adjust_sharpen.clamp(0.0, 1.0);
+    if sharp > 0.01 {
+        out.push(format!("unsharp=5:5:{:.4}:3:3:0", sharp * 1.4));
+    }
+    if clip.blur > 0.05 {
+        let r = clip.blur.clamp(0.1, 40.0);
+        out.push(format!("boxblur={r:.3}:1"));
+    }
+    out
+}
+
+/// Extra audio filters for the Audio tab (export). Preview playback mirrors
+/// these effects with light-weight Rust filters in audio.rs.
+pub fn audio_fx_filters(clip: &Clip) -> Vec<String> {
+    let mut out = Vec::new();
+    let nr = clip.nr_amount.clamp(0.0, 1.0);
+    if nr > 0.01 {
+        out.push(format!("afftdn=nr={:.2}:nf=-40", nr * 30.0));
+    }
+    let voice = clip.voice_boost.clamp(0.0, 1.0);
+    if voice > 0.01 {
+        out.push(format!("equalizer=f=2600:t=q:w=1.4:g={:.2}", voice * 9.0));
+    }
+    let bass = clip.bass.clamp(0.0, 1.0);
+    if bass > 0.01 {
+        out.push(format!("bass=g={:.2}", bass * 12.0));
+    }
+    let treble = clip.treble.clamp(0.0, 1.0);
+    if treble > 0.01 {
+        out.push(format!("treble=g={:.2}", treble * 12.0));
+    }
+    let rev = clip.reverb.clamp(0.0, 1.0);
+    if rev > 0.01 {
+        out.push(format!(
+            "aecho=0.8:{:.3}:{:.1}:{:.3}",
+            0.55 + rev * 0.35,
+            45.0 + rev * 35.0,
+            0.12 + rev * 0.40
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curve_weights_average_one_and_change_timing() {
+        for c in 0..6 {
+            let w = curve_weights(c, 0.5);
+            let sum: f32 = w.iter().sum();
+            assert!((sum - 8.0).abs() < 0.01, "curve {c} not normalized");
+        }
+        let a = source_fraction_at(2, 0.0, 0.25);
+        let b = source_fraction_at(0, 0.0, 0.25);
+        assert!((b - 0.25).abs() < 1e-4);
+        assert!((a - b).abs() > 0.02, "hero curve should change timing");
+        let inv = timeline_fraction_for_source(2, 0.0, a);
+        assert!((inv - 0.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn masks_cut_pixels_and_invert() {
+        let mut p = crate::model::Project::new();
+        let aid = p.add_asset(crate::model::Asset {
+            id: 0,
+            name: "a".into(),
+            path: "a.mp4".into(),
+            kind: crate::model::TrackKind::Video,
+            duration: 2.0,
+            width: 16,
+            height: 9,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "a".into(),
+            is_image: false,
+        });
+        let cid = p.add_clip(0, aid, 0.0, 0.0, 1.0, 1.0).unwrap();
+        let clip = p.clip_mut(cid).unwrap();
+        clip.mask_shape = 3;
+        clip.mask_w = 0.5;
+        clip.mask_h = 0.5;
+        clip.mask_feather = 0.0;
+        let center = mask_alpha_at(clip, 16.0 / 9.0, 0.5, 0.5);
+        let corner = mask_alpha_at(clip, 16.0 / 9.0, 0.02, 0.02);
+        assert!(center > 0.9, "center should stay: {center}");
+        assert!(corner < 0.1, "corner should be cut: {corner}");
+        clip.mask_invert = true;
+        assert!(mask_alpha_at(clip, 16.0 / 9.0, 0.5, 0.5) < 0.1);
+        assert!(mask_alpha_at(clip, 16.0 / 9.0, 0.02, 0.02) > 0.9);
+        let matte = mask_matte(clip, 64, 36).unwrap();
+        assert_eq!(matte.len(), 64 * 36);
+        assert!(matte.iter().any(|v| *v < 20));
+        assert!(matte.iter().any(|v| *v > 200));
+    }
+}
