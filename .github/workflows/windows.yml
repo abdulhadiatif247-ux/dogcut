@@ -117,14 +117,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.3.2-selftest-report
+          name: DogCut-0.4.0-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.3.2-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.0-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -132,30 +132,29 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.3.2-windows-x64
-          path: dist/DogCut-0.3.2-windows-x64.zip
+          name: DogCut-0.4.0-windows-x64
+          path: dist/DogCut-0.4.0-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.3.2
-          name: DogCut 0.3.2 - Video tools
+          tag_name: v0.4.0
+          name: DogCut 0.4.0 - Text presets, icons and themes
           body: |
-            DogCut 0.3.2 for Windows x64.
+            DogCut 0.4.0 for Windows x64: CapCut-style text presets, a softer icon UI, and four full app themes.
 
-            - Video tab with Basic | Remove BG | Mask | Retouch sub-panels. Basic: scale, position, rotation, opacity and blend (Normal / Screen / Multiply). Remove BG: colour key with a colour picker and eyedropper on the preview, tolerance, edge smoothing, shrink edge and spill, with a live checkerboard behind keyed clips. No AI model: plain math only. Mask: Linear, Mirror, Circle, Rectangle, Heart, Star and Triangle shapes with position X/Y, width, height, feather, rotation and invert, drawn into preview and export (cached alpha matte).
-            - Speed tab: speed slider and number box from 0.1x to 10x, preset chips (0.25x, 0.5x, 1x, 1.5x, 2x, 4x), drive-style curve presets (Montage, Hero, Bullet time, Jump cut, Custom ramp) with a small curve graph drawn in code, and a Pitch toggle (follows speed or keeps the voice pitch). Video remap and audio ramp really change the exported timing and stay in sync in preview and export.
-            - Audio tab: volume slider with number box, Mute, fade in and fade out in seconds, noise reduction on/off with amount, voice boost, bass, treble and reverb. All effects are applied to the exported audio and used in preview playback (light-weight plain-math filters in audio.rs).
-            - Adjust tab: brightness, contrast, saturation, exposure, highlights, shadows, temperature, tint, sharpen, blur and vignette, each with a slider, a number box and a Reset button. Live in the preview and baked into the export with the same values.
-            - All 0.3.1 features stay: text and video animation tabs, hover tiles, durations, easing, keyframes, full text panel, project cards, removal tools, TTS, avatars. Native Rust, no Electron, no web view, no AI models, no console window ever, black/white/gray theme, dog logo, under 100 MB.
-            - Windows CI checks every new control changes exported pixels or audio, masks and colour key really cut pixels, speed changes the exported duration and keeps audio in sync, preview playback uses the audio effects, Video/Speed/Audio/Adjust panels fit at 1366x768 with nothing clipped, no console window, PE subsystem 2, plus all 0.0 to 0.3.1 checks.
-            - Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
-            This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-            - DogCut stays native Rust, no Electron, no web view, no AI models, no terminal or console window ever, black/white/gray theme, dog logo, under 100 MB.
-            - Windows CI checks project card thumbnails, rename/duplicate/delete/cover frame picking, sidebar bounds at 1366x768, text styles/bubbles/effects changing exported pixels, keyframe animation changing frames, plus all 0.2.x checks (no console window, PE subsystem 2, hidden child processes, removal tools, logo cutout).
+            - Text presets: 26 real CapCut-style styles on dark tiles with real "Aa" previews drawn by the shared renderer used for the preview and the exported MP4. Looks include plain white, heavy outline, bold italic, yellow outline, red neon, orange and cyan outlines, neon green, sunset gradient, chrome, fire, retro, rounded white/black/yellow/purple/pink/mint/blue plates, red box, green outline, gold glow, 3D extrude, outline only and script pink. Each preset has its own fill, outline width, drop shadow, glow, plate corner radius, contrast, letter spacing, weight, italic and typeface look (uses Windows fonts such as Impact, Arial Bold, Segoe UI Bold and Segoe Script when present, with built-in condensed, wide and script fallbacks). Switching presets clears stale outline, plate, glow, shadow and effect settings.
+            - Text panel: Text / Animation / Tracking / Text to speech / AI avatar tabs on the top right; Basic / Bubble / Effects sub-tabs; font, font size slider, B / U / I pattern row, case, colour, character and line spacing, alignment icons, then the Preset style grid with real previews.
+            - Content panels kept from 0.3.3 and made more CapCut-like: Effects, Transitions and Filters tiles now show code-drawn sample scenes with different palettes and horizons instead of recoloured gradients; Caption style tiles show real rendered "Aa" previews of each caption template; Stickers stay vector tiles.
+            - Icons instead of words: timeline Split, Delete, Undo, Redo, Add video, Add audio and Snap are icon buttons with tooltips. Timeline and preview zoom use - and + icon buttons, Fit and Fit-to-window are icon buttons.
+            - Softer look: larger rounded corners on buttons, chips, sliders, tiles, menus and windows; gentler borders and spacing.
+            - Four full app themes: Black (default dark, original black/white/gray gradient look), White (light), Light Azure (light blue) and Light Rose (light pink). One palette drives the top bar, tool column, panels, preview area, timeline, right sidebar, dialogs, menus, icons and text. Pick a theme with the palette icon in the top bar (editor and home). The choice is saved and restored on the next start.
+            - All 0.3.3 and earlier features stay. Native Rust, no Electron, no web view, no AI in DogCut, no console window ever (PE subsystem 2), dog logo, under 100 MB.
+
+            Windows CI runs all unit tests (including new checks that the 26 presets are distinct, cover plate/outline/glow/shadow/effect/font shape, draw non-empty real previews, and clear stale settings), the full self-test with preview/export checks, UI action timing, sidebar fit at 1366x768, rounded-corner checks, no console window, and publishes the release zip.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.3.2-windows-x64.zip
+          files: dist/DogCut-0.4.0-windows-x64.zip
           fail_on_unmatched_files: true
