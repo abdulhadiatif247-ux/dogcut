@@ -92,6 +92,10 @@ pub enum Icon {
     FlipH,
     FlipV,
     LockOpen,
+    Snap,
+    Palette,
+    VideoPlus,
+    AudioPlus,
 }
 
 /// Draw one vector icon centered at `c`, about `s` pixels wide and tall.
@@ -646,7 +650,47 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             poly(&[(-0.22, -0.12), (0.24, -0.36), (0.24, -0.12)]);
             poly(&[(-0.22, 0.12), (0.24, 0.36), (0.24, 0.12)]);
         }
+        Icon::Snap => {
+            // Magnet: a soft U shape with two poles.
+            line((-0.26, -0.28), (-0.26, 0.06));
+            line((0.26, -0.28), (0.26, 0.06));
+            line((-0.26, 0.06), (-0.20, 0.22));
+            line((-0.20, 0.22), (-0.08, 0.32));
+            line((-0.08, 0.32), (0.08, 0.32));
+            line((0.08, 0.32), (0.20, 0.22));
+            line((0.20, 0.22), (0.26, 0.06));
+            line((-0.26, -0.14), (-0.12, -0.14));
+            line((0.12, -0.14), (0.26, -0.14));
+        }
+        Icon::Palette => {
+            // Painter palette with four dots.
+            circle(0.0, 0.0, 0.34);
+            disc(-0.16, -0.10, 0.062);
+            disc(0.02, -0.20, 0.062);
+            disc(0.18, -0.06, 0.062);
+            disc(0.08, 0.16, 0.062);
+            p.circle_filled(pt(-0.20, 0.14), 0.09 * s, bg_dot(color));
+        }
+        Icon::VideoPlus => {
+            rect(-0.40, -0.22, 0.10, 0.28, 0.08);
+            fill_poly(&[(0.12, 0.03), (0.34, -0.10), (0.34, 0.22), (0.12, 0.10)]);
+            line((0.26, -0.28), (0.26, -0.10));
+            line((0.18, -0.19), (0.34, -0.19));
+        }
+        Icon::AudioPlus => {
+            disc(-0.24, 0.22, 0.11);
+            line((-0.13, 0.22), (-0.13, -0.24));
+            line((-0.13, -0.24), (0.10, -0.18));
+            line((0.10, -0.18), (0.10, -0.02));
+            line((0.18, -0.28), (0.34, -0.28));
+            line((0.26, -0.36), (0.26, -0.20));
+        }
     }
+}
+
+/// Dot colour for detail icons: a soft hole in the palette icon.
+fn bg_dot(_c: Color32) -> Color32 {
+    panel()
 }
 
 /// Small square icon button with a tooltip. Active buttons show a light fill.
@@ -654,18 +698,18 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: Vec2, active: bool, tip: &str)
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter_at(rect);
     let fill = if resp.is_pointer_button_down_on() {
-        Color32::from_rgb(205, 205, 205)
+        shade(205, 205, 205)
     } else if active {
-        Color32::from_rgb(232, 232, 232)
+        shade(232, 232, 232)
     } else if resp.hovered() {
-        HOVER
+        hover()
     } else {
         Color32::TRANSPARENT
     };
     if fill != Color32::TRANSPARENT {
         rr_fill(&p, rect, 5.0, fill);
     }
-    let col = if active { BLACK } else if resp.hovered() { Color32::WHITE } else { TEXT_2 };
+    let col = if active { on_primary() } else if resp.hovered() { bright() } else { text_2() };
     draw_icon(&p, rect.center(), icon, size.x.min(size.y) * 0.62, col);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -682,13 +726,13 @@ pub fn icon_tab(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 40.0), Sense::click());
     let p = ui.painter_at(rect);
     if resp.hovered() && !active {
-        rr_fill(&p, rect, 5.0, Color32::from_rgb(30, 30, 31));
+        rr_fill(&p, rect, 5.0, shade(30, 30, 31));
     }
     if active {
         let bar = Rect::from_min_size(Pos2::new(rect.left() + width * 0.22, rect.bottom() - 2.0), Vec2::new(width * 0.56, 2.0));
-        rr_fill(&p, bar, 1.0, TEXT);
+        rr_fill(&p, bar, 1.0, text());
     }
-    let col = if active { Color32::WHITE } else if resp.hovered() { TEXT } else { TEXT_2 };
+    let col = if active { bright() } else if resp.hovered() { text() } else { text_2() };
     draw_icon(&p, Pos2::new(rect.center().x, rect.top() + 15.0), icon, 17.0, col);
     let mut fs = 9.5f32;
     let mut gal = p.layout_no_wrap(label.to_owned(), FontId::new(fs, egui::FontFamily::Proportional), col);
@@ -713,10 +757,10 @@ pub fn icon_menu_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
     let p = ui.painter_at(rect);
     if resp.hovered() {
-        rr_fill(&p, rect, 5.0, HOVER);
+        rr_fill(&p, rect, 5.0, hover());
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let col = if resp.hovered() { Color32::WHITE } else { TEXT };
+    let col = if resp.hovered() { bright() } else { text() };
     draw_icon(&p, Pos2::new(rect.left() + 16.0, rect.center().y), icon, 15.0, col);
     p.text(
         rect.left_center() + Vec2::new(32.0, 0.0),
@@ -731,7 +775,7 @@ pub fn icon_menu_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
             Align2::RIGHT_CENTER,
             hint,
             FontId::new(10.5, egui::FontFamily::Proportional),
-            TEXT_3,
+            text_3(),
         );
     }
     resp.clicked()
@@ -739,7 +783,7 @@ pub fn icon_menu_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
 
 /// Segmented chip with a small icon and a label (text sub-tabs, etc.).
 pub fn icon_segment(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    let text_color = if active { BLACK } else { TEXT_2 };
+    let text_color = if active { on_primary() } else { text_2() };
     let gal = ui
         .painter()
         .layout_no_wrap(label.to_owned(), FontId::new(11.5, egui::FontFamily::Proportional), text_color);
@@ -747,14 +791,14 @@ pub fn icon_segment(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Respo
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
     let p = ui.painter_at(rect);
     let fill = if active {
-        Color32::from_rgb(228, 228, 228)
+        shade(228, 228, 228)
     } else if resp.hovered() {
-        HOVER
+        hover()
     } else {
-        RAISED
+        raised()
     };
     rr_fill(&p, rect, 6.0, fill);
-    let ic = if active { BLACK } else { TEXT_2 };
+    let ic = if active { on_primary() } else { text_2() };
     draw_icon(&p, Pos2::new(rect.left() + 14.0, rect.center().y), icon, 13.0, ic);
     p.text(
         Pos2::new(rect.left() + 26.0, rect.center().y),

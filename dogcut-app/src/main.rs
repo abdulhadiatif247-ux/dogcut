@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod content_panels;
 mod dialogs;
 mod editor;
 mod home;

@@ -118,7 +118,49 @@ impl PreviewEngine {
         self.open_index(asset).map(|i| i.frame_count()).unwrap_or(0)
     }
 
+    /// Render the full preview frame at `timeline_time`. Joins with a
+    /// transition blend the picture just before and just after the cut through
+    /// the shared transition math; overlays are drawn on top after that.
     pub fn render(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {
+        let joins = crate::transitions::active_joins(project, timeline_time);
+        let mut canvas = if let Some(j) = joins.first() {
+            let half = j.dur as f64 / 2.0;
+            let p = ((timeline_time - (j.time - half)) / (2.0 * half)).clamp(0.0, 1.0) as f32;
+            let a = self.render_clips(project, timeline_time - half, width, height);
+            let b = self.render_clips(project, timeline_time + half, width, height);
+            crate::transitions::mix(j.kind, &a, &b, p)
+        } else {
+            self.render_clips(project, timeline_time, width, height)
+        };
+        // Text, captions, stickers and avatars. Drawn with the shared art
+        // renderer (styles, bubbles, effects, keyframes), the same code the
+        // exporter uses, so the preview matches the exported MP4.
+        let ids: Vec<u64> = project.overlays.iter().map(|o| o.id).collect();
+        self.overlay_layers.retain(|id, _| ids.contains(id));
+        for ov in &project.overlays {
+            if timeline_time < ov.start || timeline_time >= ov.end() {
+                continue;
+            }
+            if ov.kind != OverlayKind::Sticker && ov.text.trim().is_empty() {
+                continue;
+            }
+            let key = layer_key(ov, width, height);
+            let needs_build = match self.overlay_layers.get(&ov.id) {
+                Some((k, _)) => *k != key,
+                None => true,
+            };
+            if needs_build {
+                let layer = build_layer(ov, width, height);
+                self.overlay_layers.insert(ov.id, (key, layer));
+            }
+            if let Some((_, layer)) = self.overlay_layers.get(&ov.id) {
+                draw_layer(&mut canvas, layer, ov, timeline_time - ov.start);
+            }
+        }
+        canvas
+    }
+
+    fn render_clips(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {
         // Live checkerboard when a keyed clip (Remove BG) is on screen.
         let keyed_active = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).any(|t| {
             t.clips.iter().any(|c| {
@@ -176,6 +218,13 @@ impl PreviewEngine {
             }
 
             crate::tools::apply_adjust_rgba(frame.as_mut(), iw, ih, clip);
+            // 0.3.3 colour look filter, then video effect (same Rust code as export).
+            if clip.filter_id != 0 && clip.filter_strength > 0.001 {
+                crate::filters::apply_filter_rgba(frame.as_mut(), clip.filter_id, clip.filter_strength);
+            }
+            if clip.effect_id != 0 && clip.effect_intensity > 0.001 {
+                crate::effects::apply_effect(&mut frame, clip.effect_id, local as f32, clip.effect_intensity, clip.effect_speed);
+            }
 
             // 0.3.1 clip animations (same engine as the exporter).
             let fx = crate::anim::clip_fx(clip, local);
@@ -268,31 +317,6 @@ impl PreviewEngine {
             self.last_asset = Some(asset.id);
         }
 
-        // Text, captions, stickers and avatars. Drawn with the shared art
-        // renderer (styles, bubbles, effects, keyframes), the same code the
-        // exporter uses, so the preview matches the exported MP4.
-        let ids: Vec<u64> = project.overlays.iter().map(|o| o.id).collect();
-        self.overlay_layers.retain(|id, _| ids.contains(id));
-        for ov in &project.overlays {
-            if timeline_time < ov.start || timeline_time >= ov.end() {
-                continue;
-            }
-            if ov.kind != OverlayKind::Sticker && ov.text.trim().is_empty() {
-                continue;
-            }
-            let key = layer_key(ov, width, height);
-            let needs_build = match self.overlay_layers.get(&ov.id) {
-                Some((k, _)) => *k != key,
-                None => true,
-            };
-            if needs_build {
-                let layer = build_layer(ov, width, height);
-                self.overlay_layers.insert(ov.id, (key, layer));
-            }
-            if let Some((_, layer)) = self.overlay_layers.get(&ov.id) {
-                draw_layer(&mut canvas, layer, ov, timeline_time - ov.start);
-            }
-        }
         canvas
     }
 }

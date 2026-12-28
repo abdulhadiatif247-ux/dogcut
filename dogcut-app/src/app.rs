@@ -1,4 +1,5 @@
 use crate::audio::AudioEngine;
+use crate::icons::{draw_icon, Icon};
 use crate::theme::{self, *};
 use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_video, ExportOptions};
@@ -10,7 +11,8 @@ use dogcut_core::model::{Asset, KeyMode, OverlayKind, Project, StickerShape, Tra
 use dogcut_core::preview::{synthetic_frame, Mjpeg, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
-    self, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions,
+    self, Align2, Color32, ColorImage, FontId, Frame, Margin, Pos2, Rect, Rounding, Sense, Stroke,
+    TextureHandle, TextureOptions, Vec2,
 };
 #[cfg(not(windows))]
 use crate::rfd;
@@ -367,6 +369,20 @@ pub struct DogCutApp {
     pub(crate) overlay_drag: Option<OverlayDrag>,
     pub(crate) canvas_overlay_drag: Option<CanvasOverlayDrag>,
     pub(crate) overlay_hits: Vec<(u64, Rect)>,
+    // 0.3.3 content panels.
+    pub(crate) sticker_search: String,
+    pub(crate) sticker_cat: usize,
+    pub(crate) sticker_tint: [u8; 3],
+    pub(crate) sticker_tint_amt: f32,
+    pub(crate) effect_cat: usize,
+    pub(crate) transition_cat: usize,
+    pub(crate) filter_cat: usize,
+    pub(crate) selected_join: Option<u64>,
+    pub(crate) caption_input: String,
+    pub(crate) content_tex: HashMap<String, TextureHandle>,
+    // 0.4.0: full app themes (Black, White, Light Azure, Light Rose).
+    pub(crate) theme_kind: ThemeKind,
+    pub(crate) theme_menu_open: bool,
 }
 
 impl DogCutApp {
@@ -396,6 +412,12 @@ impl DogCutApp {
         if !tools.available() {
             status = "ffmpeg was not found. Keep ffmpeg.exe and ffprobe.exe next to DogCut.exe.".into();
         }
+        let saved_theme = std::fs::read_to_string(cache_dir.join("theme.txt"))
+            .ok()
+            .and_then(|t| t.trim().parse::<u8>().ok())
+            .map(ThemeKind::from_id)
+            .unwrap_or(ThemeKind::Black);
+        theme::apply(ctx, saved_theme);
         let mut app = Self {
             screen: Screen::Home,
             project: Project::new(),
@@ -500,10 +522,98 @@ impl DogCutApp {
             overlay_drag: None,
             canvas_overlay_drag: None,
             overlay_hits: Vec::new(),
+            sticker_search: String::new(),
+            sticker_cat: 0,
+            sticker_tint: [255, 255, 255],
+            sticker_tint_amt: 0.0,
+            effect_cat: 0,
+            transition_cat: 0,
+            filter_cat: 0,
+            selected_join: None,
+            caption_input: String::new(),
+            content_tex: HashMap::new(),
+            theme_kind: saved_theme,
+            theme_menu_open: false,
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
         app
+    }
+
+    // ------------------------------------------------------------------
+    // 0.4.0 Theme picker (whole app: Black, White, Light Azure, Light Rose)
+    // ------------------------------------------------------------------
+
+    pub(crate) fn theme_button(&mut self, ui: &mut egui::Ui) {
+        let tip = format!("Theme: {}", self.theme_kind.label());
+        if crate::icons::icon_button(ui, Icon::Palette, egui::vec2(30.0, 28.0), self.theme_menu_open, &tip).clicked() {
+            self.theme_menu_open = !self.theme_menu_open;
+        }
+    }
+
+    pub(crate) fn set_theme(&mut self, ctx: &egui::Context, kind: ThemeKind) {
+        self.theme_kind = kind;
+        self.theme_menu_open = false;
+        theme::apply(ctx, kind);
+        let _ = std::fs::write(self.cache_dir.join("theme.txt"), kind.id().to_string());
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = format!("Theme: {}", kind.label());
+    }
+
+    pub(crate) fn theme_menu(&mut self, ctx: &egui::Context) {
+        if !self.theme_menu_open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let pos = Pos2::new((screen.right() - 214.0).max(8.0), 48.0);
+        let mut pick: Option<ThemeKind> = None;
+        egui::Area::new(egui::Id::new("dogcut_theme_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(panel_2())
+                    .stroke(Stroke::new(1.0, border_soft()))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.set_width(196.0);
+                        ui.label(egui::RichText::new("THEME").size(10.0).color(text_3()).strong());
+                        ui.add_space(4.0);
+                        for k in ThemeKind::ALL {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(196.0, 34.0), Sense::click());
+                            let p = ui.painter_at(rect);
+                            let is_active = self.theme_kind == k;
+                            if is_active {
+                                rr_fill(&p, rect, 8.0, active());
+                            } else if resp.hovered() {
+                                rr_fill(&p, rect, 8.0, hover());
+                            }
+                            let dot_c = Pos2::new(rect.left() + 16.0, rect.center().y);
+                            p.circle_filled(dot_c, 7.0, k.dot());
+                            p.circle_stroke(dot_c, 7.0, Stroke::new(1.0, border()));
+                            p.text(
+                                Pos2::new(rect.left() + 32.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                k.label(),
+                                FontId::new(12.5, egui::FontFamily::Proportional),
+                                if is_active { text() } else { text_2() },
+                            );
+                            if is_active {
+                                draw_icon(&p, Pos2::new(rect.right() - 16.0, rect.center().y), Icon::Check, 13.0, text());
+                            }
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                pick = Some(k);
+                            }
+                        }
+                    });
+            });
+        if let Some(k) = pick {
+            self.set_theme(ctx, k);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1220,11 +1330,11 @@ impl DogCutApp {
         let Some(asset) = self.project.asset(drag.asset_id) else { return };
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("asset_drag_ghost")));
         let label = truncate_name(&asset.name, 22);
-        let galley = painter.layout_no_wrap(label, FontId::new(12.0, egui::FontFamily::Proportional), TEXT);
+        let galley = painter.layout_no_wrap(label, FontId::new(12.0, egui::FontFamily::Proportional), text());
         let rect = Rect::from_min_size(drag.pos + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(20.0, 12.0));
-        rr_fill(&painter, rect, 6.0, Color32::from_rgb(34, 34, 36));
-        rr_stroke(&painter, rect, 6.0, egui::Stroke::new(1.0, Color32::from_rgb(120, 120, 122)));
-        painter.galley(rect.min + egui::vec2(10.0, 6.0), galley, TEXT);
+        rr_fill(&painter, rect, 6.0, shade(34, 34, 36));
+        rr_stroke(&painter, rect, 6.0, egui::Stroke::new(1.0, shade(120, 120, 122)));
+        painter.galley(rect.min + egui::vec2(10.0, 6.0), galley, text());
     }
 
     pub(crate) fn add_existing_asset(&mut self, asset_id: u64) {
@@ -1605,11 +1715,126 @@ impl DogCutApp {
         self.auto_save();
     }
 
+    /// 0.3.3: add one vector sticker at the playhead as an overlay clip. It
+    /// behaves like a text clip (drag, scale, rotate, opacity, keyframes,
+    /// animation presets). New stickers take the current tint.
+    pub(crate) fn add_sticker_id(&mut self, sticker_id: u16) {
+        self.pause();
+        let Some(def) = dogcut_core::stickers::sticker(sticker_id) else { return };
+        let start = self.playhead.min(self.total_duration());
+        let remaining = (self.total_duration() - start).max(0.0);
+        let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
+        self.push_undo();
+        let oid = self
+            .project
+            .add_overlay(OverlayKind::Sticker, "", StickerShape::Circle, start, duration, 0.5, 0.42, 0.26);
+        let (tint, amt) = (self.sticker_tint, self.sticker_tint_amt);
+        if let Some(o) = self.project.overlay_mut(oid) {
+            o.sticker = sticker_id;
+            o.tint = tint;
+            o.tint_amount = amt;
+        }
+        self.selected_overlay = Some(oid);
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.status = format!("Added sticker: {}", def.name);
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
+    /// 0.3.3: add a manual caption at the playhead. It copies the style of the
+    /// last caption so all captions stay consistent.
+    pub(crate) fn add_caption_overlay(&mut self, text: String) {
+        self.pause();
+        let start = self.playhead.min(self.total_duration());
+        let remaining = (self.total_duration() - start).max(0.0);
+        let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
+        let style_src = self
+            .project
+            .overlays
+            .iter()
+            .filter(|o| o.kind == OverlayKind::Caption)
+            .max_by(|a, b| a.start.total_cmp(&b.start))
+            .cloned();
+        self.push_undo();
+        let oid = self
+            .project
+            .add_overlay(OverlayKind::Caption, text, StickerShape::Circle, start, duration, 0.5, 0.88, 0.055);
+        if let Some(src) = style_src {
+            if let Some(o) = self.project.overlay_mut(oid) {
+                o.font_path = src.font_path;
+                o.font_name = src.font_name;
+                o.size = src.size;
+                o.color = src.color;
+                o.bold = src.bold;
+                o.italic = src.italic;
+                o.underline = src.underline;
+                o.case_mode = src.case_mode;
+                o.align = src.align;
+                o.stroke_enabled = src.stroke_enabled;
+                o.stroke_width = src.stroke_width;
+                o.stroke_color = src.stroke_color;
+                o.bg_enabled = src.bg_enabled;
+                o.bg_color = src.bg_color;
+                o.bg_opacity = src.bg_opacity;
+                o.bg_padding = src.bg_padding;
+                o.bg_radius = src.bg_radius;
+                o.glow_enabled = src.glow_enabled;
+                o.glow_color = src.glow_color;
+                o.glow_radius = src.glow_radius;
+                o.x = src.x;
+                o.y = src.y;
+                o.caption_style = src.caption_style;
+                o.caption_two_lines = src.caption_two_lines;
+            }
+        } else if let Some(o) = self.project.overlay_mut(oid) {
+            dogcut_core::captions::apply_template(o, 1);
+            // Templates reset position; keep the new caption at the chosen y.
+            o.y = 0.88;
+        }
+        self.selected_overlay = Some(oid);
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.status = "Added caption".into();
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
+    /// 0.3.3: delete every caption on the overlay track as one undo step.
+    pub(crate) fn delete_all_captions(&mut self) {
+        let ids: Vec<u64> = self
+            .project
+            .overlays
+            .iter()
+            .filter(|o| o.kind == OverlayKind::Caption)
+            .map(|o| o.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for id in &ids {
+            self.project.remove_overlay(*id);
+            if self.selected_overlay == Some(*id) {
+                self.selected_overlay = None;
+            }
+        }
+        self.status = format!("Deleted {} caption(s)", ids.len());
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+    }
+
     pub(crate) fn remove_overlay(&mut self, id: u64) {
         self.push_undo();
         if self.project.remove_overlay(id).is_some() {
             if self.selected_overlay == Some(id) {
                 self.selected_overlay = None;
+            }
+            if self.selected_join == Some(id) {
+                self.selected_join = None;
             }
             let total = self.total_duration();
             if self.playhead > total {
@@ -2146,6 +2371,7 @@ impl DogCutApp {
             }
         }
         self.drop_overlay(ctx);
+        self.theme_menu(ctx);
 
         if self.playing
             || self.export_rx.is_some()
@@ -2306,10 +2532,10 @@ pub(crate) fn draw_drop_overlay(ctx: &egui::Context) {
     let screen = ctx.screen_rect();
     painter.rect_filled(screen, egui::Rounding::ZERO, Color32::from_black_alpha(170));
     let card = Rect::from_center_size(screen.center(), egui::vec2(420.0, 130.0));
-    rr_fill(&painter, card, 10.0, Color32::from_rgb(22, 22, 23));
-    rr_stroke(&painter, card, 10.0, egui::Stroke::new(1.5, Color32::from_rgb(150, 150, 150)));
-    painter.text(card.center() + egui::vec2(0.0, -12.0), egui::Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), TEXT);
-    painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Photos, videos and audio files", FontId::new(12.5, egui::FontFamily::Proportional), TEXT_2);
+    rr_fill(&painter, card, 10.0, shade(22, 22, 23));
+    rr_stroke(&painter, card, 10.0, egui::Stroke::new(1.5, shade(150, 150, 150)));
+    painter.text(card.center() + egui::vec2(0.0, -12.0), egui::Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), text());
+    painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Photos, videos and audio files", FontId::new(12.5, egui::FontFamily::Proportional), text_2());
 }
 
 /// Headless timing of the main clicks. It runs the real UI code and one
@@ -2512,6 +2738,53 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
     match check_sidebar_layout(ctx, &mut app) {
         Ok(()) => out.push(("sidebar layout 1366x768".into(), 0.0)),
         Err(e) => out.push((format!("sidebar layout check FAILED: {e}"), 999.0)),
+    }
+    // 0.3.3: content panels (stickers, effects, transitions, filters,
+    // captions) through the real UI code at 1366x768.
+    {
+        app.selected_overlay = None;
+        app.playhead = 0.2;
+        let t = Instant::now();
+        app.add_sticker_id(dogcut_core::stickers::STICKERS[10].id);
+        run_frame(ctx, &mut app);
+        out.push(("add sticker".into(), t.elapsed().as_secs_f64() * 1000.0));
+        let t = Instant::now();
+        app.active_tab = ToolTab::Stickers;
+        app.inspector_tab = InspectorTab::Video;
+        run_frame(ctx, &mut app);
+        out.push(("stickers panel".into(), t.elapsed().as_secs_f64() * 1000.0));
+        if let Some(cid) = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next() {
+            app.selected_overlay = None;
+            app.selected_clip = Some(cid);
+            app.selected_join = Some(cid);
+            let t = Instant::now();
+            app.active_tab = ToolTab::Effects;
+            run_frame(ctx, &mut app);
+            out.push(("effects panel".into(), t.elapsed().as_secs_f64() * 1000.0));
+            let t = Instant::now();
+            app.active_tab = ToolTab::Transitions;
+            run_frame(ctx, &mut app);
+            out.push(("transitions panel".into(), t.elapsed().as_secs_f64() * 1000.0));
+            let t = Instant::now();
+            app.active_tab = ToolTab::Filters;
+            run_frame(ctx, &mut app);
+            out.push(("filters panel".into(), t.elapsed().as_secs_f64() * 1000.0));
+        }
+        let t = Instant::now();
+        app.active_tab = ToolTab::Captions;
+        app.caption_input = "Bench caption".into();
+        app.add_caption_overlay("Bench caption".into());
+        run_frame(ctx, &mut app);
+        out.push(("add caption".into(), t.elapsed().as_secs_f64() * 1000.0));
+        app.delete_all_captions();
+        run_frame(ctx, &mut app);
+        app.add_caption_overlay("Bench caption".into());
+        run_frame(ctx, &mut app);
+        app.active_tab = ToolTab::Media;
+        app.inspector_tab = InspectorTab::Text;
+        app.selected_overlay = None;
+        app.selected_clip = None;
+        app.selected_join = None;
     }
     // 0.3.0: text presets, bubbles and effects through the real UI code.
     app.selected_clip = None;
@@ -2761,12 +3034,303 @@ pub fn check_sidebar_layout(ctx: &egui::Context, app: &mut DogCutApp) -> Result<
             }
         }
     }
+    // 0.3.3: content panels (stickers, effects, transitions, filters and
+    // captions) at 1366x768 with a clip, a sticker and a caption present.
+    app.add_sticker_id(dogcut_core::stickers::STICKERS[6].id);
+    let sticker_oid = app.selected_overlay;
+    app.playhead = 0.2;
+    app.add_caption_overlay("Panel fit check".into());
+    let caption_oid = app.selected_overlay;
+    app.selected_clip = app.project.tracks.iter().flat_map(|t| t.clips.iter()).map(|c| c.id).next();
+    if app.selected_clip.is_some() {
+        app.selected_join = app.selected_clip;
+    }
+    for (tab, name) in [
+        (ToolTab::Stickers, "Stickers"),
+        (ToolTab::Effects, "Effects"),
+        (ToolTab::Transitions, "Transitions"),
+        (ToolTab::Filters, "Filters"),
+        (ToolTab::Captions, "Captions"),
+    ] {
+        app.active_tab = tab;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+        if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+            return Err(format!("{name} panel is clipped at 1366x768"));
+        }
+    }
+    if let Some(id) = sticker_oid {
+        app.select_overlay(Some(id));
+        app.inspector_tab = InspectorTab::Video;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+        if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+            return Err("sticker inspector is clipped at 1366x768".into());
+        }
+        app.inspector_tab = InspectorTab::Animation;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+        if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+            return Err("sticker animation tab is clipped at 1366x768".into());
+        }
+    }
+    if let Some(id) = caption_oid {
+        app.select_overlay(Some(id));
+        app.active_tab = ToolTab::Captions;
+        app.inspector_tab = InspectorTab::Video;
+        run_frame_size(ctx, app, 1366.0, 768.0);
+        if app.inspector_content_right > app.inspector_rect.right() + 0.5 {
+            return Err("caption inspector is clipped at 1366x768".into());
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+    use dogcut_core::art;
+    use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex};
+    use eframe::egui::{TextureId, FullOutput};
+    use std::collections::HashMap;
 
+    struct Tex {
+        w: usize,
+        h: usize,
+        px: Vec<Color32>,
+    }
+
+    fn apply_textures(texes: &mut HashMap<TextureId, Tex>, out: &FullOutput) {
+        for (id, delta) in &out.textures_delta.set {
+            let (w, h, px): (usize, usize, Vec<Color32>) = match &delta.image {
+                ImageData::Color(img) => (img.size[0], img.size[1], img.pixels.clone()),
+                ImageData::Font(f) => {
+                    let mut v = Vec::with_capacity(f.size[0] * f.size[1]);
+                    for c in &f.pixels {
+                        let a = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        v.push(Color32::from_rgba_premultiplied(a, a, a, a));
+                    }
+                    (f.size[0], f.size[1], v)
+                }
+            };
+            let entry = texes.entry(*id).or_insert(Tex { w, h, px: Vec::new() });
+            if let Some([ox, oy]) = delta.pos {
+                for y in 0..h {
+                    for x in 0..w {
+                        let (tx, ty) = (ox + x, oy + y);
+                        if tx < entry.w && ty < entry.h {
+                            entry.px[ty * entry.w + tx] = px[y * w + x];
+                        }
+                    }
+                }
+            } else {
+                entry.w = w;
+                entry.h = h;
+                entry.px = px;
+            }
+        }
+        for id in &out.textures_delta.free {
+            texes.remove(id);
+        }
+    }
+
+    fn rasterize(
+        prims: Vec<ClippedPrimitive>,
+        texes: &HashMap<TextureId, Tex>,
+        fb: &mut [u8],
+        w: usize,
+        h: usize,
+        ppp: f32,
+        bg: Color32,
+    ) {
+        for (i, p) in fb.chunks_exact_mut(4).enumerate() {
+            let _ = i;
+            p[0] = bg.r();
+            p[1] = bg.g();
+            p[2] = bg.b();
+            p[3] = 255;
+        }
+        for cp in prims {
+            let Primitive::Mesh(mesh) = cp.primitive else { continue };
+            let Some(tex) = texes.get(&mesh.texture_id) else { continue };
+            let clip = cp.clip_rect;
+            let cx0 = (clip.min.x * ppp).floor().max(0.0) as i32;
+            let cy0 = (clip.min.y * ppp).floor().max(0.0) as i32;
+            let cx1 = (clip.max.x * ppp).ceil().min(w as f32) as i32;
+            let cy1 = (clip.max.y * ppp).ceil().min(h as f32) as i32;
+            for tri in mesh.indices.chunks_exact(3) {
+                let v: [Vertex; 3] = [
+                    mesh.vertices[tri[0] as usize],
+                    mesh.vertices[tri[1] as usize],
+                    mesh.vertices[tri[2] as usize],
+                ];
+                let p0 = [v[0].pos.x * ppp, v[0].pos.y * ppp];
+                let p1 = [v[1].pos.x * ppp, v[1].pos.y * ppp];
+                let p2 = [v[2].pos.x * ppp, v[2].pos.y * ppp];
+                let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+                if area.abs() < 1e-6 {
+                    continue;
+                }
+                let minx = p0[0].min(p1[0]).min(p2[0]).floor().max(cx0 as f32) as i32;
+                let maxx = p0[0].max(p1[0]).max(p2[0]).ceil().min((cx1 - 1) as f32) as i32;
+                let miny = p0[1].min(p1[1]).min(p2[1]).floor().max(cy0 as f32) as i32;
+                let maxy = p0[1].max(p1[1]).max(p2[1]).ceil().min((cy1 - 1) as f32) as i32;
+                if maxx < minx || maxy < miny {
+                    continue;
+                }
+                for y in miny..=maxy {
+                    for x in minx..=maxx {
+                        let qx = x as f32 + 0.5;
+                        let qy = y as f32 + 0.5;
+                        let w0 = ((p1[0] - qx) * (p2[1] - qy) - (p2[0] - qx) * (p1[1] - qy)) / area;
+                        let w1 = ((p2[0] - qx) * (p0[1] - qy) - (p0[0] - qx) * (p2[1] - qy)) / area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < -0.001 || w1 < -0.001 || w2 < -0.001 {
+                            continue;
+                        }
+                        let u = w0 * v[0].uv.x + w1 * v[1].uv.x + w2 * v[2].uv.x;
+                        let vv = w0 * v[0].uv.y + w1 * v[1].uv.y + w2 * v[2].uv.y;
+                        let tx = ((u * tex.w as f32).floor() as i32).clamp(0, tex.w as i32 - 1) as usize;
+                        let ty = ((vv * tex.h as f32).floor() as i32).clamp(0, tex.h as i32 - 1) as usize;
+                        let tc = tex.px[ty * tex.w + tx];
+                        let mix = |k: usize| -> f32 {
+                            w0 * v[0].color[k] as f32 + w1 * v[1].color[k] as f32 + w2 * v[2].color[k] as f32
+                        };
+                        let (cr, cg, cb, ca) = (mix(0), mix(1), mix(2), mix(3));
+                        let sa = ca / 255.0 * (tc.a() as f32 / 255.0);
+                        if sa <= 0.001 {
+                            continue;
+                        }
+                        let sr = (tc.r() as f32 * cr / 255.0) * sa / 255.0 * 255.0;
+                        let sg = (tc.g() as f32 * cg / 255.0) * sa / 255.0 * 255.0;
+                        let sb = (tc.b() as f32 * cb / 255.0) * sa / 255.0 * 255.0;
+                        let dst = &mut fb[(y as usize * w + x as usize) * 4..][..4];
+                        dst[0] = (sr + dst[0] as f32 * (1.0 - sa)).clamp(0.0, 255.0) as u8;
+                        dst[1] = (sg + dst[1] as f32 * (1.0 - sa)).clamp(0.0, 255.0) as u8;
+                        dst[2] = (sb + dst[2] as f32 * (1.0 - sa)).clamp(0.0, 255.0) as u8;
+                        dst[3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    fn shot_frame(
+        ctx: &egui::Context,
+        app: &mut DogCutApp,
+        texes: &mut HashMap<TextureId, Tex>,
+        w: usize,
+        h: usize,
+    ) -> image::RgbaImage {
+        let mut input = egui::RawInput::default();
+        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32)));
+        let out = ctx.run(input, |c| app.ui_root(c));
+        apply_textures(texes, &out);
+        let prims = ctx.tessellate(out.shapes, 1.0);
+        let mut fb = vec![0u8; w * h * 4];
+        let bg = theme::bg();
+        rasterize(prims, texes, &mut fb, w, h, 1.0, bg);
+        image::RgbaImage::from_raw(w as u32, h as u32, fb).unwrap_or_else(|| image::RgbaImage::new(w as u32, h as u32))
+    }
+
+    #[test]
+    fn four_themes_are_distinct_and_style_every_surface() {
+        let kinds = ThemeKind::ALL;
+        assert_eq!(kinds.len(), 4);
+        assert_eq!(ThemeKind::default(), ThemeKind::Black);
+        let mut seen: Vec<(u8, u8, u8, u8, u8, u8, u8, u8, u8)> = Vec::new();
+        let lum = |c: Color32| c.r() as f32 * 0.299 + c.g() as f32 * 0.587 + c.b() as f32 * 0.114;
+        for k in kinds {
+            assert_eq!(ThemeKind::from_id(k.id()), k);
+            theme::set_current(k);
+            // Text stays readable on its background on every theme.
+            let (bg, tx) = (theme::bg(), theme::text());
+            assert!((lum(bg) - lum(tx)).abs() > 80.0, "theme {:?} has low text contrast", k);
+            // All surfaces move together with the theme.
+            assert_ne!(theme::panel(), theme::border_soft());
+            assert_ne!(theme::raised(), theme::hover());
+            if k != ThemeKind::Black {
+                assert_ne!(
+                    theme::shade(30, 30, 32),
+                    Color32::from_rgb(30, 30, 32),
+                    "shade must follow the active theme"
+                );
+            }
+            seen.push((
+                k.id(), bg.r(), bg.g(), bg.b(), theme::panel().r(), theme::text().r(),
+                theme::border().r(), theme::raised().r(), theme::shade(228, 228, 228).r(),
+            ));
+        }
+        for i in 0..seen.len() {
+            for j in i + 1..seen.len() {
+                assert_ne!(seen[i].1..=seen[i].8, seen[j].1..=seen[j].8, "themes {} and {} are identical", i, j);
+            }
+        }
+        theme::set_current(ThemeKind::Black);
+        assert!(lum(theme::bg()) < 40.0, "Black is the dark default");
+        theme::set_current(ThemeKind::White);
+        assert!(lum(theme::bg()) > 200.0, "White is light");
+        theme::set_current(ThemeKind::LightAzure);
+        let a = theme::bg();
+        assert!(a.b() > a.r(), "Light Azure must be blue-tinted");
+        theme::set_current(ThemeKind::LightRose);
+        let r = theme::bg();
+        assert!(r.r() > r.b() && r.r() > r.g(), "Light Rose must be pink-tinted");
+        theme::set_current(ThemeKind::Black);
+    }
+
+    /// Offline CPU screenshots of the real app UI for each theme and the text
+    /// preset grid. Ignored by default; run with:
+    /// DOGCUT_SHOT_DIR=docs/shots cargo test -p dogcut-app theme_screenshots -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn theme_screenshots() {
+        let dir = std::env::var("DOGCUT_SHOT_DIR").unwrap_or_else(|_| "target/shots".into());
+        let dir = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let work = std::env::temp_dir().join("dogcut-shots");
+        let _ = std::fs::create_dir_all(&work);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        app.screen = Screen::Editor;
+        app.add_text_overlay(OverlayKind::Text);
+        if let Some(oid) = app.selected_overlay {
+            app.edit_overlay(oid, false, |o| {
+                o.text = "Your text".into();
+                o.size = 0.09;
+                art::apply_style_preset(o, 5);
+            });
+            app.selected_overlay = Some(oid);
+        }
+        app.inspector_tab = InspectorTab::Text;
+        app.text_subtab = 0;
+        app.active_tab = ToolTab::Text;
+        app.tool_panel_visible = true;
+        let (w, h) = (1600usize, 900usize);
+        let mut texes: HashMap<TextureId, Tex> = HashMap::new();
+        for kind in ThemeKind::ALL {
+            app.set_theme(&ctx, kind);
+            let mut img = image::RgbaImage::new(w as u32, h as u32);
+            for _ in 0..4 {
+                img = shot_frame(&ctx, &mut app, &mut texes, w, h);
+            }
+            let name = format!("theme-{}.png", kind.label().to_lowercase().replace(' ', "-"));
+            let path = dir.join(&name);
+            img.save(&path).expect("save theme screenshot");
+            println!("wrote {}", path.display());
+        }
+        // Content panel shots in the default theme.
+        app.set_theme(&ctx, ThemeKind::Black);
+        app.selected_overlay = None;
+        for (tab, name) in [(ToolTab::Stickers, "panel-stickers"), (ToolTab::Captions, "panel-captions")] {
+            app.active_tab = tab;
+            let mut img = image::RgbaImage::new(w as u32, h as u32);
+            for _ in 0..3 {
+                img = shot_frame(&ctx, &mut app, &mut texes, w, h);
+            }
+            let path = dir.join(format!("{name}.png"));
+            img.save(&path).expect("save panel screenshot");
+            println!("wrote {}", path.display());
+        }
+    }
 }
 

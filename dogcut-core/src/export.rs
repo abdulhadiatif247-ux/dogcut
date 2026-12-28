@@ -240,6 +240,156 @@ fn render_keyed_clip(
     Ok(out_path)
 }
 
+/// 0.3.3: apply colour filters and video effects to every frame of one clip
+/// with the same Rust code the preview uses, and write a temporary QuickTime
+/// Animation (qtrle) file with alpha. Streaming keeps memory low: one frame
+/// in RAM at a time. Speed and speed curves are remapped in the decode step.
+fn render_fx_clip(
+    tools: &MediaTools,
+    clip: &crate::model::Clip,
+    asset: &crate::model::Asset,
+    fps: u32,
+    tmp_dir: &Path,
+    index: usize,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+    let out_path = tmp_dir.join(format!("fx-{index}.mov"));
+    let src_len = clip.source_span().max(0.02);
+    let src_w = asset.width.max(2);
+    let src_h = asset.height.max(2);
+    let dw = (src_w & !1).max(2);
+    let dh = (src_h & !1).max(2);
+    let speed = clip.speed.clamp(0.05, 10.0);
+    let mut vf = String::new();
+    if clip.speed_curve != 0 {
+        vf.push_str("setpts=PTS-STARTPTS");
+        if let Some(expr) = crate::tools::video_remap_expr(clip, src_len) {
+            vf.push_str(&format!(",setpts='({expr})/TB'"));
+        }
+        vf.push_str(&format!(",fps={fps}"));
+    } else {
+        if (speed - 1.0).abs() > 1e-3 {
+            vf.push_str(&format!("setpts=(PTS-STARTPTS)/{speed:.6}"));
+        } else {
+            vf.push_str("setpts=PTS-STARTPTS");
+        }
+        vf.push_str(&format!(",fps={fps}"));
+    }
+    if dw != src_w || dh != src_h {
+        vf.push_str(&format!(",scale={dw}:{dh}:flags=bicubic"));
+    }
+    let mut dcmd = hidden_command(&tools.ffmpeg);
+    dcmd.args(["-y", "-v", "error"]);
+    if asset.is_image {
+        dcmd.args(["-loop", "1", "-framerate", &fps.to_string(), "-t", &fmt(src_len)]);
+    } else {
+        dcmd.args(["-ss", &fmt(clip.in_point), "-t", &fmt(src_len)]);
+    }
+    dcmd.arg("-i")
+        .arg(&asset.path)
+        .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut decoder = dcmd
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg for the effect pass: {e}"))?;
+
+    let mut ecmd = hidden_command(&tools.ffmpeg);
+    ecmd.args([
+        "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s",
+        &format!("{dw}x{dh}"), "-r", &fps.to_string(), "-i", "pipe:0", "-an", "-c:v", "qtrle",
+        "-pix_fmt", "argb",
+    ])
+    .arg(&out_path)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    let mut encoder = match ecmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = decoder.kill();
+            let _ = decoder.wait();
+            return Err(format!("Could not start the export writer: {e}"));
+        }
+    };
+    let mut d_out = decoder.stdout.take().ok_or("No decoder output.")?;
+    let mut e_in = encoder.stdin.take().ok_or("No encoder input.")?;
+    let frame_bytes = (dw as usize) * (dh as usize) * 4;
+    let mut buf = vec![0u8; frame_bytes];
+    let mut frame_idx = 0u64;
+    let mut io_error: Option<String> = None;
+    loop {
+        let mut filled = 0usize;
+        while filled < frame_bytes {
+            match d_out.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) => {
+                    io_error = Some(format!("Could not read frame for the effect pass: {e}"));
+                    break;
+                }
+            }
+        }
+        if io_error.is_some() || filled < frame_bytes {
+            break;
+        }
+        if clip.key_mode != KeyMode::None {
+            apply_keyer_full(
+                &mut buf,
+                dw,
+                dh,
+                clip.key_mode,
+                clip.key_color,
+                clip.key_tolerance,
+                clip.key_feather,
+                clip.key_spill,
+                clip.key_shrink,
+            );
+        }
+        crate::tools::apply_adjust_rgba(&mut buf, dw, dh, clip);
+        if clip.filter_id != 0 && clip.filter_strength > 0.001 {
+            crate::filters::apply_filter_rgba(&mut buf, clip.filter_id, clip.filter_strength);
+        }
+        if clip.effect_id != 0 && clip.effect_intensity > 0.001 {
+            let mut img = image::RgbaImage::from_raw(dw, dh, buf).ok_or("Bad effect frame.")?;
+            let t_local = (crate::tools::local_for_source_offset(clip, 0.0) + frame_idx as f64 / fps as f64) as f32;
+            crate::effects::apply_effect(&mut img, clip.effect_id, t_local, clip.effect_intensity, clip.effect_speed);
+            buf = img.into_raw();
+        }
+        if let Err(e) = e_in.write_all(&buf) {
+            io_error = Some(format!("Could not write frame for the effect pass: {e}"));
+            break;
+        }
+        frame_idx += 1;
+    }
+    drop(e_in);
+    drop(d_out);
+    let d_out_res = decoder.wait_with_output();
+    let e_res = encoder.wait_with_output();
+    if let Some(e) = io_error {
+        return Err(e);
+    }
+    match d_out_res {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let tail: String = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+            return Err(format!("Effect pass could not read the clip: {tail}"));
+        }
+        Err(e) => return Err(format!("Effect pass decoder failed: {e}")),
+    }
+    match e_res {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let tail: String = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" ");
+            return Err(format!("Effect pass could not write the clip: {tail}"));
+        }
+        Err(e) => return Err(format!("Effect pass writer failed: {e}")),
+    }
+    Ok(out_path)
+}
+
 /// Build the ffmpeg command for the current timeline. Video tracks are layered
 /// from bottom to top; all audio tracks are mixed together. The original files
 /// are read at full quality and the output keeps the source resolution and
@@ -250,6 +400,16 @@ pub fn build_export_command(
     project: &Project,
     opts: ExportOptions,
     output: &Path,
+) -> Result<Command, String> {
+    build_export_command_inner(tools, project, opts, output, false)
+}
+
+fn build_export_command_inner(
+    tools: &MediaTools,
+    project: &Project,
+    opts: ExportOptions,
+    output: &Path,
+    intermediate: bool,
 ) -> Result<Command, String> {
     let total = project.total_duration();
     if total <= 0.05 {
@@ -296,7 +456,29 @@ pub fn build_export_command(
                 continue;
             }
             let src_len = clip.source_span().max(0.02);
-            if clip.key_mode != KeyMode::None {
+            if clip.has_panel_fx() {
+                // 0.3.3 filters and effects: a Rust picture pass (with the
+                // keyer and adjust tools when on) makes a temporary clip with
+                // alpha, then FFmpeg composites it. Audio stays original.
+                let mov = render_fx_clip(tools, clip, asset, fps, &tmp_dir, keyed_index)?;
+                keyed_index += 1;
+                args.push("-i".into());
+                args.push(mov.to_string_lossy().to_string());
+                let vi = next_input;
+                next_input += 1;
+                let mut ai = None;
+                if asset.has_audio {
+                    args.push("-ss".into());
+                    args.push(fmt(clip.in_point));
+                    args.push("-t".into());
+                    args.push(fmt(src_len));
+                    args.push("-i".into());
+                    args.push(asset.path.to_string_lossy().to_string());
+                    ai = Some(next_input);
+                    next_input += 1;
+                }
+                clips.push(InputClip { clip, asset, video_input: vi, audio_input: ai, is_video: true, mask_input: None });
+            } else if clip.key_mode != KeyMode::None {
                 // Pure-Rust keyer: make a temporary clip with alpha, then let
                 // FFmpeg composite it. Audio stays in the original file.
                 let mov = render_keyed_clip(tools, clip, asset, fps, &tmp_dir, keyed_index)?;
@@ -500,7 +682,7 @@ pub fn build_export_command(
         if (scale - 1.0).abs() > 0.001 {
             chain.push(format!("scale=iw*{scale:.6}:ih*{scale:.6}:flags=lanczos"));
         }
-        let keyed = clip.key_mode != KeyMode::None;
+        let keyed = clip.key_mode != KeyMode::None || clip.has_panel_fx();
         if !keyed {
             chain.extend(crate::tools::adjust_filters(clip));
         }
@@ -845,22 +1027,34 @@ pub fn build_export_command(
     args.push(fmt(total));
     args.push("-r".into());
     args.push(fps.to_string());
-    args.push("-c:v".into());
-    args.push("libx264".into());
-    args.push("-preset".into());
-    args.push("medium".into());
-    args.push("-crf".into());
-    args.push(opts.crf.clamp(0, 51).to_string());
-    args.push("-profile:v".into());
-    args.push("high".into());
-    args.push("-pix_fmt".into());
-    args.push("yuv420p".into());
-    args.push("-c:a".into());
-    args.push("aac".into());
-    args.push("-b:a".into());
-    args.push("192k".into());
-    args.push("-movflags".into());
-    args.push("+faststart".into());
+    if intermediate {
+        // Lossless intermediate for the transition pass.
+        args.push("-c:v".into());
+        args.push("ffv1".into());
+        args.push("-level".into());
+        args.push("3".into());
+        args.push("-pix_fmt".into());
+        args.push("yuv420p".into());
+        args.push("-c:a".into());
+        args.push("pcm_s16le".into());
+    } else {
+        args.push("-c:v".into());
+        args.push("libx264".into());
+        args.push("-preset".into());
+        args.push("medium".into());
+        args.push("-crf".into());
+        args.push(opts.crf.clamp(0, 51).to_string());
+        args.push("-profile:v".into());
+        args.push("high".into());
+        args.push("-pix_fmt".into());
+        args.push("yuv420p".into());
+        args.push("-c:a".into());
+        args.push("aac".into());
+        args.push("-b:a".into());
+        args.push("192k".into());
+        args.push("-movflags".into());
+        args.push("+faststart".into());
+    }
     args.push("-map_metadata".into());
     args.push("-1".into());
     args.push(output_abs.to_string_lossy().to_string());
@@ -873,6 +1067,245 @@ pub fn build_export_command(
     Ok(cmd)
 }
 
+/// Run one ffmpeg command to the end, reporting timeline progress.
+fn run_export_cmd(
+    mut cmd: Command,
+    total: f64,
+    on_progress: &mut dyn FnMut(f32, String),
+) -> Result<(), String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(format!("Could not start ffmpeg ({e})")),
+    };
+    let mut stderr = child.stderr.take().ok_or("No ffmpeg output.")?;
+    let mut buf = [0u8; 1024];
+    let mut line = Vec::<u8>::new();
+    let mut tail: VecDeque<String> = VecDeque::new();
+    loop {
+        let n = stderr.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if b == b'\r' || b == b'\n' {
+                if !line.is_empty() {
+                    let text = String::from_utf8_lossy(&line).trim().to_string();
+                    line.clear();
+                    if let Some(t) = parse_time(&text) {
+                        let p = (t / total.max(0.01)).clamp(0.0, 1.0) as f32;
+                        on_progress(p, text.clone());
+                    } else if !text.is_empty() {
+                        tail.push_back(text);
+                        if tail.len() > 25 {
+                            tail.pop_front();
+                        }
+                    }
+                }
+            } else {
+                line.push(b);
+            }
+        }
+    }
+    if !line.is_empty() {
+        let text = String::from_utf8_lossy(&line).trim().to_string();
+        if !text.is_empty() {
+            tail.push_back(text);
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        let msg = tail.into_iter().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+        return Err(format!("Export failed: {msg}"));
+    }
+    Ok(())
+}
+
+/// Decode the lossless timeline intermediate, mix every transition join in
+/// Rust with the same `transitions::mix` the preview uses, and encode the
+/// final MP4 with the original audio from the intermediate.
+#[allow(clippy::too_many_arguments)]
+fn run_transition_pass(
+    tools: &MediaTools,
+    project: &Project,
+    opts: ExportOptions,
+    inter: &Path,
+    out: &Path,
+    total: f64,
+    on_progress: &mut dyn FnMut(f32, String),
+) -> Result<(), String> {
+    let w = opts.width.max(16);
+    let h = opts.height.max(16);
+    let fps = opts.fps.max(1);
+    let dt = 1.0 / fps as f64;
+    let joins = crate::transitions::joins(project);
+    let h_max = joins
+        .iter()
+        .map(|j| (((j.dur as f64 / 2.0) / dt).round() as usize).max(1))
+        .max()
+        .unwrap_or(1);
+    let frame_bytes = (w as usize) * (h as usize) * 3;
+
+    let mut dcmd = hidden_command(&tools.ffmpeg);
+    dcmd.args(["-v", "error", "-i"])
+        .arg(inter)
+        .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut decoder = dcmd
+        .spawn()
+        .map_err(|e| format!("Could not start the transition reader: {e}"))?;
+    let mut d_out = decoder.stdout.take().ok_or("No transition reader output.")?;
+
+    let output_abs = if out.is_absolute() {
+        out.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(out)
+    };
+    let mut ecmd = hidden_command(&tools.ffmpeg);
+    ecmd.args([
+        "-y", "-hide_banner", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s",
+        &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "pipe:0", "-i",
+    ])
+    .arg(inter)
+    .args([
+        "-map", "0:v", "-map", "1:a?", "-t", &fmt(total), "-r", &fps.to_string(), "-c:v",
+        "libx264", "-preset", "medium", "-crf", &opts.crf.clamp(0, 51).to_string(), "-profile:v",
+        "high", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+        "-map_metadata", "-1",
+    ])
+    .arg(&output_abs)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+    let mut encoder = match ecmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = decoder.kill();
+            let _ = decoder.wait();
+            return Err(format!("Could not start the export writer: {e}"));
+        }
+    };
+    let mut e_in = encoder.stdin.take().ok_or("No export writer input.")?;
+
+    // Ring of recent input frames with their absolute indexes. The ring holds
+    // at most 2 * h_max + 1 frames, so memory stays small.
+    let mut ring: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut next_idx: usize = 0;
+    let mut mix_out: Vec<u8> = vec![0u8; frame_bytes];
+
+    let emit = |c: usize,
+                ring: &VecDeque<(usize, Vec<u8>)>,
+                out_buf: &mut Vec<u8>,
+                e_in: &mut dyn Write|
+     -> Result<(), String> {
+        let front = ring.front().map(|f| f.0).unwrap_or(0);
+        let back = ring.back().map(|f| f.0).unwrap_or(0);
+        let getf = |i: usize| -> &[u8] {
+            let i = i.clamp(front, back);
+            &ring[i - front].1
+        };
+        let t = c as f64 * dt;
+        let mut done = false;
+        for j in &joins {
+            let half = j.dur as f64 / 2.0;
+            if t >= j.time - half && t < j.time + half {
+                let hd = (((half) / dt).round() as usize).max(1);
+                let ai = (c as i64 - hd as i64).max(0) as usize;
+                let bi = c + hd;
+                let a = getf(ai);
+                let b = getf(bi);
+                let a_img = image::RgbaImage::from_fn(w, h, |x, y| {
+                    let i = ((y * w + x) * 3) as usize;
+                    image::Rgba([a[i], a[i + 1], a[i + 2], 255])
+                });
+                let b_img = image::RgbaImage::from_fn(w, h, |x, y| {
+                    let i = ((y * w + x) * 3) as usize;
+                    image::Rgba([b[i], b[i + 1], b[i + 2], 255])
+                });
+                let p = ((t - (j.time - half)) / (2.0 * half)).clamp(0.0, 1.0) as f32;
+                let mixed = crate::transitions::mix(j.kind, &a_img, &b_img, p);
+                let raw = mixed.as_raw();
+                for o in 0..out_buf.len() / 3 {
+                    out_buf[o * 3] = raw[o * 4];
+                    out_buf[o * 3 + 1] = raw[o * 4 + 1];
+                    out_buf[o * 3 + 2] = raw[o * 4 + 2];
+                }
+                done = true;
+                break;
+            }
+        }
+        if !done {
+            out_buf.copy_from_slice(getf(c));
+        }
+        e_in
+            .write_all(out_buf)
+            .map_err(|e| format!("Could not write transition frame: {e}"))?;
+        Ok(())
+    };
+
+    let mut eof = false;
+    loop {
+        // Fill the ring up to the window the oldest centre needs.
+        while !eof && ring.len() <= h_max * 2 {
+            let mut frame = vec![0u8; frame_bytes];
+            let mut filled = 0usize;
+            while filled < frame_bytes {
+                match d_out.read(&mut frame[filled..]) {
+                    Ok(0) => break,
+                    Ok(n) => filled += n,
+                    Err(e) => return Err(format!("Could not read timeline frame: {e}")),
+                }
+            }
+            if filled == frame_bytes {
+                ring.push_back((next_idx, frame));
+                next_idx += 1;
+            } else {
+                eof = true;
+                break;
+            }
+        }
+        // Emit the oldest centre once the ring is long enough for it, or when
+        // the input has ended (then the window clamps to the last frame).
+        if eof {
+            if ring.is_empty() {
+                break;
+            }
+        } else if ring.len() <= h_max * 2 {
+            continue;
+        }
+        let c = ring.front().map(|f| f.0).unwrap_or(0);
+        emit(c, &ring, &mut mix_out, &mut e_in)?;
+        ring.pop_front();
+        if c % fps as usize == 0 {
+            on_progress((c as f64 * dt / total.max(0.01)).clamp(0.0, 1.0) as f32, String::new());
+        }
+    }
+    drop(e_in);
+    drop(d_out);
+    let _ = decoder.wait();
+    let e_out = encoder
+        .wait_with_output()
+        .map_err(|e| format!("Export writer failed: {e}"))?;
+    if !e_out.status.success() {
+        let err = String::from_utf8_lossy(&e_out.stderr);
+        let tail: String = err
+            .lines()
+            .rev()
+            .take(6)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return Err(format!("Export failed: {tail}"));
+    }
+    Ok(())
+}
+
 /// Run an export and report progress from 0 to 1.
 pub fn export_video(
     tools: &MediaTools,
@@ -883,7 +1316,42 @@ pub fn export_video(
 ) -> Result<PathBuf, String> {
     let total = project.total_duration();
     let tmp_dir = export_temp_dir(output);
-    let mut cmd = build_export_command(tools, project, opts, output)?;
+    let need_trans = crate::transitions::has_transitions(project);
+    // White-box helper values for the transition pass use the requested size.
+    let final_out = Path::new(output);
+    if need_trans {
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+        let inter = tmp_dir.join("intermediate.mkv");
+        let out_abs = if final_out.is_absolute() { final_out.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(final_out) };
+        let _ = std::fs::remove_file(&inter);
+        let cmd1 = match build_export_command_inner(tools, project, opts, &inter, true) {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                return Err(e);
+            }
+        };
+        let r1 = run_export_cmd(cmd1, total, &mut |p, s| on_progress(p * 0.6, s));
+        if let Err(e) = r1 {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(e);
+        }
+        let r2 = run_transition_pass(tools, project, opts, &inter, final_out, total, &mut |p, s| on_progress(0.6 + p * 0.4, s));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        r2?;
+        if !final_out.is_file() || std::fs::metadata(final_out).map(|m| m.len() < 100).unwrap_or(true) {
+            return Err("Export finished but no file was written.".into());
+        }
+        on_progress(1.0, "Done".into());
+        return Ok(final_out.to_path_buf());
+    }
+    let mut cmd = match build_export_command(tools, project, opts, output) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(e);
+        }
+    };
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

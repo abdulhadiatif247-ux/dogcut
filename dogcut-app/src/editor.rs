@@ -44,14 +44,14 @@ impl DogCutApp {
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top_bar")
             .exact_height(46.0)
-            .frame(Frame::none().fill(PANEL_2).inner_margin(Margin::symmetric(12.0, 0.0)))
+            .frame(Frame::none().fill(panel_2()).inner_margin(Margin::symmetric(12.0, 0.0)))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 gradient_rect(
                     ui.painter(),
                     rect,
-                    Color32::from_rgb(30, 30, 31),
-                    Color32::from_rgb(18, 18, 19),
+                    shade(30, 30, 31),
+                    shade(18, 18, 19),
                     Rounding::ZERO,
                 );
                 ui.horizontal_centered(|ui| {
@@ -73,7 +73,7 @@ impl DogCutApp {
                         );
                     }
                     ui.add_space(1.0);
-                    ui.label(egui::RichText::new("DogCut").size(15.5).strong().color(TEXT));
+                    ui.label(egui::RichText::new("DogCut").size(15.5).strong().color(text()));
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if primary_button(ui, "Export").clicked() {
@@ -82,10 +82,12 @@ impl DogCutApp {
                             self.menu_open = false;
                         }
                         ui.add_space(4.0);
+                        self.theme_button(ui);
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new(format!("{:.0} MB", self.mem_now as f64 / 1048576.0))
                                 .size(10.5)
-                                .color(TEXT_3),
+                                .color(text_3()),
                         );
                     });
                 });
@@ -97,13 +99,13 @@ impl DogCutApp {
                     Align2::CENTER_CENTER,
                     name,
                     FontId::new(13.5, egui::FontFamily::Proportional),
-                    TEXT,
+                    text(),
                 );
                 if self.dirty {
                     ui.painter().circle_filled(
                         Pos2::new(rect.center().x + 0.0, rect.center().y + 13.0),
                         2.0,
-                        Color32::from_rgb(150, 150, 150),
+                        shade(150, 150, 150),
                     );
                 }
             });
@@ -119,8 +121,8 @@ impl DogCutApp {
             .fixed_pos(Pos2::new(10.0, 44.0))
             .show(ctx, |ui| {
                 Frame::none()
-                    .fill(Color32::from_rgb(25, 25, 26))
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0, border()))
                     .rounding(Rounding::same(7.0))
                     .inner_margin(Margin::same(6.0))
                     .show(ui, |ui| {
@@ -188,7 +190,7 @@ impl DogCutApp {
         egui::SidePanel::left("tool_column")
             .exact_width(66.0)
             .resizable(false)
-            .frame(Frame::none().fill(Color32::from_rgb(21, 21, 22)).inner_margin(Margin::symmetric(4.0, 4.0)))
+            .frame(Frame::none().fill(shade(21, 21, 22)).inner_margin(Margin::symmetric(4.0, 4.0)))
             .show(ctx, |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -201,13 +203,13 @@ impl DogCutApp {
                             let hovered = resp.hovered();
                             let p = ui.painter_at(rect);
                             if selected {
-                                rr_fill(&p, rect, 5.0, Color32::from_rgb(40, 40, 42));
+                                rr_fill(&p, rect, 5.0, shade(40, 40, 42));
                                 let bar = Rect::from_min_size(rect.left_top() + Vec2::new(0.0, 10.0), Vec2::new(2.5, rect.height() - 20.0));
-                                rr_fill(&p, bar, 1.0, TEXT);
+                                rr_fill(&p, bar, 1.0, text());
                             } else if hovered {
-                                rr_fill(&p, rect, 5.0, Color32::from_rgb(31, 31, 33));
+                                rr_fill(&p, rect, 5.0, shade(31, 31, 33));
                             }
-                            let color = if selected { TEXT } else if hovered { Color32::from_rgb(205, 205, 205) } else { TEXT_2 };
+                            let color = if selected { text() } else if hovered { shade(205, 205, 205) } else { text_2() };
                             let icon_center = Pos2::new(rect.center().x, rect.top() + 16.0);
                             draw_icon(&p, icon_center, tool_icon(tab), 19.0, color);
                             p.text(

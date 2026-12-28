@@ -3,28 +3,230 @@ use eframe::egui::{
     TextStyle, Ui,
 };
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
+use std::cell::Cell;
 
-// DogCut uses only black, white and gray. No accent color.
-pub const BLACK: Color32 = Color32::from_rgb(6, 6, 7);
-pub const BG: Color32 = Color32::from_rgb(11, 11, 12);
-pub const PANEL: Color32 = Color32::from_rgb(17, 17, 18);
-pub const PANEL_2: Color32 = Color32::from_rgb(23, 23, 24);
-pub const RAISED: Color32 = Color32::from_rgb(30, 30, 31);
-pub const HOVER: Color32 = Color32::from_rgb(42, 42, 43);
-pub const ACTIVE: Color32 = Color32::from_rgb(54, 54, 55);
-pub const BORDER: Color32 = Color32::from_rgb(46, 46, 47);
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(34, 34, 35);
-pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
-pub const TEXT_2: Color32 = Color32::from_rgb(164, 164, 164);
-pub const TEXT_3: Color32 = Color32::from_rgb(110, 110, 110);
+// ----------------------------------------------------------------------
+// 0.4.0 themes: black (default), white, light azure and light rose.
+//
+// Every surface, panel, timeline, dialog, icon and text colour in DogCut
+// reads from the active palette, so a theme styles the whole app. The dark
+// theme keeps the original black / white / gray gradient look.
+// ----------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeKind {
+    Black,
+    White,
+    LightAzure,
+    LightRose,
+}
+
+impl Default for ThemeKind {
+    fn default() -> Self {
+        ThemeKind::Black
+    }
+}
+
+impl ThemeKind {
+    pub const ALL: [ThemeKind; 4] = [
+        ThemeKind::Black,
+        ThemeKind::White,
+        ThemeKind::LightAzure,
+        ThemeKind::LightRose,
+    ];
+
+    pub fn id(self) -> u8 {
+        match self {
+            ThemeKind::Black => 0,
+            ThemeKind::White => 1,
+            ThemeKind::LightAzure => 2,
+            ThemeKind::LightRose => 3,
+        }
+    }
+
+    pub fn from_id(id: u8) -> Self {
+        match id {
+            1 => ThemeKind::White,
+            2 => ThemeKind::LightAzure,
+            3 => ThemeKind::LightRose,
+            _ => ThemeKind::Black,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeKind::Black => "Black",
+            ThemeKind::White => "White",
+            ThemeKind::LightAzure => "Light Azure",
+            ThemeKind::LightRose => "Light Rose",
+        }
+    }
+
+    /// Small colour dot shown in the theme picker.
+    pub fn dot(self) -> Color32 {
+        match self {
+            ThemeKind::Black => Color32::from_rgb(24, 24, 26),
+            ThemeKind::White => Color32::from_rgb(248, 248, 250),
+            ThemeKind::LightAzure => Color32::from_rgb(168, 210, 246),
+            ThemeKind::LightRose => Color32::from_rgb(246, 190, 210),
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        self != ThemeKind::Black
+    }
+}
+
+struct Palette {
+    bg: Color32,
+    panel: Color32,
+    panel_2: Color32,
+    raised: Color32,
+    hover: Color32,
+    active: Color32,
+    border: Color32,
+    border_soft: Color32,
+    text: Color32,
+    text_2: Color32,
+    text_3: Color32,
+    on_primary: Color32,
+    bright: Color32,
+}
+
+const BLACK_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(11, 11, 12),
+    panel: Color32::from_rgb(17, 17, 18),
+    panel_2: Color32::from_rgb(23, 23, 24),
+    raised: Color32::from_rgb(30, 30, 31),
+    hover: Color32::from_rgb(42, 42, 43),
+    active: Color32::from_rgb(54, 54, 55),
+    border: Color32::from_rgb(44, 44, 46),
+    border_soft: Color32::from_rgb(33, 33, 35),
+    text: Color32::from_rgb(242, 242, 242),
+    text_2: Color32::from_rgb(170, 170, 170),
+    text_3: Color32::from_rgb(118, 118, 118),
+    on_primary: Color32::from_rgb(6, 6, 7),
+    bright: Color32::WHITE,
+};
+
+const WHITE_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(243, 243, 246),
+    panel: Color32::from_rgb(250, 250, 252),
+    panel_2: Color32::from_rgb(254, 254, 255),
+    raised: Color32::from_rgb(238, 238, 242),
+    hover: Color32::from_rgb(230, 230, 235),
+    active: Color32::from_rgb(219, 219, 226),
+    border: Color32::from_rgb(214, 214, 220),
+    border_soft: Color32::from_rgb(229, 229, 234),
+    text: Color32::from_rgb(24, 24, 28),
+    text_2: Color32::from_rgb(92, 92, 102),
+    text_3: Color32::from_rgb(140, 140, 150),
+    on_primary: Color32::from_rgb(250, 250, 252),
+    bright: Color32::from_rgb(24, 24, 28),
+};
+
+const AZURE_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(231, 240, 250),
+    panel: Color32::from_rgb(240, 247, 254),
+    panel_2: Color32::from_rgb(247, 251, 255),
+    raised: Color32::from_rgb(223, 236, 249),
+    hover: Color32::from_rgb(212, 230, 247),
+    active: Color32::from_rgb(197, 221, 243),
+    border: Color32::from_rgb(194, 215, 236),
+    border_soft: Color32::from_rgb(213, 229, 244),
+    text: Color32::from_rgb(18, 32, 48),
+    text_2: Color32::from_rgb(72, 96, 122),
+    text_3: Color32::from_rgb(118, 141, 165),
+    on_primary: Color32::from_rgb(246, 251, 255),
+    bright: Color32::from_rgb(18, 32, 48),
+};
+
+const ROSE_PALETTE: Palette = Palette {
+    bg: Color32::from_rgb(250, 235, 240),
+    panel: Color32::from_rgb(254, 242, 246),
+    panel_2: Color32::from_rgb(255, 248, 251),
+    raised: Color32::from_rgb(245, 226, 233),
+    hover: Color32::from_rgb(240, 215, 225),
+    active: Color32::from_rgb(232, 202, 215),
+    border: Color32::from_rgb(233, 205, 216),
+    border_soft: Color32::from_rgb(243, 221, 230),
+    text: Color32::from_rgb(48, 24, 34),
+    text_2: Color32::from_rgb(112, 80, 94),
+    text_3: Color32::from_rgb(156, 122, 136),
+    on_primary: Color32::from_rgb(255, 246, 250),
+    bright: Color32::from_rgb(48, 24, 34),
+};
+
+thread_local! {
+    static CURRENT: Cell<ThemeKind> = Cell::new(ThemeKind::Black);
+}
+
+pub fn current() -> ThemeKind {
+    CURRENT.with(|c| c.get())
+}
+
+pub fn set_current(kind: ThemeKind) {
+    CURRENT.with(|c| c.set(kind));
+}
+
+fn pal() -> &'static Palette {
+    match current() {
+        ThemeKind::Black => &BLACK_PALETTE,
+        ThemeKind::White => &WHITE_PALETTE,
+        ThemeKind::LightAzure => &AZURE_PALETTE,
+        ThemeKind::LightRose => &ROSE_PALETTE,
+    }
+}
+
+pub fn bg() -> Color32 { pal().bg }
+pub fn panel() -> Color32 { pal().panel }
+pub fn panel_2() -> Color32 { pal().panel_2 }
+pub fn raised() -> Color32 { pal().raised }
+pub fn hover() -> Color32 { pal().hover }
+pub fn active() -> Color32 { pal().active }
+pub fn border() -> Color32 { pal().border }
+pub fn border_soft() -> Color32 { pal().border_soft }
+pub fn text() -> Color32 { pal().text }
+pub fn text_2() -> Color32 { pal().text_2 }
+pub fn text_3() -> Color32 { pal().text_3 }
+pub fn on_primary() -> Color32 { pal().on_primary }
+pub fn bright() -> Color32 { pal().bright }
+
+/// Map a gray tone written for the dark theme onto the active theme.
+/// Black returns the tone unchanged. Light themes fade the same tone between
+/// the theme background and the theme text colour, so dark surfaces become
+/// soft light surfaces and light text becomes dark text.
+pub fn shade(r: u8, g: u8, b: u8) -> Color32 {
+    match current() {
+        ThemeKind::Black => Color32::from_rgb(r, g, b),
+        _ => {
+            let p = pal();
+            let lum = (r as f32 * 0.299 + g as f32 * 0.587 + b as f32 * 0.114) / 255.0;
+            let t = ((lum - 0.04) / 0.91).clamp(0.0, 1.0);
+            let mixc = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8;
+            Color32::from_rgb(
+                mixc(p.bg.r(), p.text.r()),
+                mixc(p.bg.g(), p.text.g()),
+                mixc(p.bg.b(), p.text.b()),
+            )
+        }
+    }
+}
 
 pub fn setup(ctx: &egui::Context) {
     // Keep the built-in font set. It needs no system font and no font download.
     ctx.set_fonts(egui::FontDefinitions::default());
+    apply(ctx, current());
+}
+
+/// Apply one full theme to egui and all DogCut drawing helpers.
+pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
+    set_current(kind);
+    let p = pal();
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.window_margin = Margin::same(14.0);
     style.spacing.scroll.bar_width = 8.0;
     style.text_styles = [
@@ -36,44 +238,67 @@ pub fn setup(ctx: &egui::Context) {
     ]
     .into();
 
-    let mut v = egui::Visuals::dark();
-    v.override_text_color = Some(TEXT);
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL_2;
-    v.window_stroke = Stroke::new(1.0, BORDER);
-    v.window_rounding = Rounding::same(8.0);
-    v.window_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(120) };
-    v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 4.0), blur: 14.0, spread: 0.0, color: Color32::from_black_alpha(100) };
-    v.extreme_bg_color = BG;
-    v.faint_bg_color = PANEL_2;
-    v.selection.bg_fill = Color32::from_rgb(68, 68, 70);
-    v.selection.stroke = Stroke::new(1.0, TEXT);
-    v.hyperlink_color = TEXT;
-    v.widgets.noninteractive.bg_fill = PANEL_2;
-    v.widgets.noninteractive.weak_bg_fill = PANEL_2;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SOFT);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.noninteractive.rounding = Rounding::same(5.0);
-    v.widgets.inactive.bg_fill = RAISED;
-    v.widgets.inactive.weak_bg_fill = RAISED;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.inactive.rounding = Rounding::same(5.0);
-    v.widgets.hovered.bg_fill = HOVER;
-    v.widgets.hovered.weak_bg_fill = HOVER;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(80, 80, 82));
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.hovered.rounding = Rounding::same(5.0);
-    v.widgets.active.bg_fill = ACTIVE;
-    v.widgets.active.weak_bg_fill = ACTIVE;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(108, 108, 110));
-    v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.active.rounding = Rounding::same(5.0);
-    v.widgets.open.bg_fill = RAISED;
-    v.widgets.open.weak_bg_fill = RAISED;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.open.rounding = Rounding::same(5.0);
+    let mut v = if kind == ThemeKind::Black {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.override_text_color = Some(p.text);
+    v.panel_fill = p.panel;
+    v.window_fill = p.panel_2;
+    v.window_stroke = Stroke::new(1.0, p.border_soft);
+    v.window_rounding = Rounding::same(12.0);
+    v.menu_rounding = Rounding::same(10.0);
+    v.window_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 8.0),
+        blur: 28.0,
+        spread: 0.0,
+        color: if kind.is_light() {
+            Color32::from_black_alpha(36)
+        } else {
+            Color32::from_black_alpha(120)
+        },
+    };
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: egui::vec2(0.0, 4.0),
+        blur: 14.0,
+        spread: 0.0,
+        color: if kind.is_light() {
+            Color32::from_black_alpha(30)
+        } else {
+            Color32::from_black_alpha(100)
+        },
+    };
+    v.extreme_bg_color = p.bg;
+    v.faint_bg_color = p.panel_2;
+    v.selection.bg_fill = if kind.is_light() { p.active } else { shade(68, 68, 70) };
+    v.selection.stroke = Stroke::new(1.0, p.text);
+    v.hyperlink_color = p.text;
+    v.widgets.noninteractive.bg_fill = p.panel_2;
+    v.widgets.noninteractive.weak_bg_fill = p.panel_2;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_soft);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.noninteractive.rounding = Rounding::same(8.0);
+    v.widgets.inactive.bg_fill = p.raised;
+    v.widgets.inactive.weak_bg_fill = p.raised;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_soft);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.inactive.rounding = Rounding::same(8.0);
+    v.widgets.hovered.bg_fill = p.hover;
+    v.widgets.hovered.weak_bg_fill = p.hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.hovered.rounding = Rounding::same(8.0);
+    v.widgets.active.bg_fill = p.active;
+    v.widgets.active.weak_bg_fill = p.active;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.active.rounding = Rounding::same(8.0);
+    v.widgets.open.bg_fill = p.raised;
+    v.widgets.open.weak_bg_fill = p.raised;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, p.border_soft);
+    v.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.open.rounding = Rounding::same(8.0);
     style.visuals = v;
     ctx.set_style(style);
 }
@@ -396,75 +621,79 @@ pub fn gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: Color32, bo
 }
 
 pub fn panel_frame() -> Frame {
-    Frame::none().fill(PANEL).inner_margin(Margin::same(12.0))
+    Frame::none().fill(panel()).inner_margin(Margin::same(12.0))
 }
 
 pub fn section_label(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
-    ui.label(RichText::new(text.to_uppercase()).size(10.0).color(TEXT_3).strong());
+    ui.label(RichText::new(text.to_uppercase()).size(10.0).color(text_3()).strong());
     ui.add_space(1.0);
 }
 
-/// White primary button with black text. This is the only strong action style.
+/// Primary button: light pill with dark text in the dark theme, dark pill
+/// with light text in the light themes. Same role, full theme support.
 pub fn primary_button(ui: &mut Ui, label: &str) -> Response {
     let enabled = ui.is_enabled();
-    let text_color = if enabled { BLACK } else { TEXT_3 };
+    let text_color = if enabled { on_primary() } else { text_3() };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::new(12.5, FontFamily::Proportional), text_color);
-    let size = galley.size() + egui::vec2(24.0, 12.0);
+    let size = galley.size() + egui::vec2(26.0, 12.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if !enabled {
-        Color32::from_rgb(58, 58, 60)
+        shade(58, 58, 60)
     } else if response.is_pointer_button_down_on() {
-        Color32::from_rgb(205, 205, 205)
+        shade(205, 205, 205)
     } else if response.hovered() {
-        Color32::from_rgb(255, 255, 255)
+        shade(255, 255, 255)
     } else {
-        Color32::from_rgb(235, 235, 235)
+        shade(235, 235, 235)
     };
     let painter = ui.painter_at(rect);
-    rr_fill(&painter, rect, 5.0, fill);
+    rr_fill(&painter, rect, 8.0, fill);
     painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     response
 }
 
 /// Big home-screen primary button.
 pub fn big_primary_button(ui: &mut Ui, label: &str, width: f32) -> Response {
     let enabled = ui.is_enabled();
-    let text_color = if enabled { BLACK } else { TEXT_3 };
+    let text_color = if enabled { on_primary() } else { text_3() };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::new(15.0, FontFamily::Proportional), text_color);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), Sense::click());
     let fill = if !enabled {
-        Color32::from_rgb(58, 58, 60)
+        shade(58, 58, 60)
     } else if response.is_pointer_button_down_on() {
-        Color32::from_rgb(205, 205, 205)
+        shade(205, 205, 205)
     } else if response.hovered() {
-        Color32::WHITE
+        shade(255, 255, 255)
     } else {
-        Color32::from_rgb(238, 238, 238)
+        shade(238, 238, 238)
     };
     let painter = ui.painter_at(rect);
-    rr_fill(&painter, rect, 7.0, fill);
+    rr_fill(&painter, rect, 10.0, fill);
     painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     response
 }
 
 pub fn ghost_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let text_color = if selected { BLACK } else { TEXT };
+    let text_color = if selected { on_primary() } else { text() };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::new(12.5, FontFamily::Proportional), text_color);
     let size = galley.size() + egui::vec2(20.0, 11.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if selected {
-        Color32::from_rgb(228, 228, 228)
+        shade(228, 228, 228)
     } else if response.is_pointer_button_down_on() {
-        ACTIVE
+        active()
     } else if response.hovered() {
-        HOVER
+        hover()
     } else {
         Color32::TRANSPARENT
     };
     let painter = ui.painter_at(rect);
     if fill != Color32::TRANSPARENT {
-        rr_fill(&painter, rect, 5.0, fill);
+        rr_fill(&painter, rect, 8.0, fill);
     }
     painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     response
@@ -472,29 +701,32 @@ pub fn ghost_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
 
 /// Small bordered button, used on tool panels.
 pub fn chip_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let text_color = if selected { BLACK } else { TEXT };
+    let text_color = if selected { on_primary() } else { text() };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::new(12.0, FontFamily::Proportional), text_color);
-    let size = galley.size() + egui::vec2(18.0, 12.0);
+    let size = galley.size() + egui::vec2(20.0, 12.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if selected {
-        Color32::from_rgb(228, 228, 228)
+        shade(228, 228, 228)
     } else if response.is_pointer_button_down_on() {
-        ACTIVE
+        active()
     } else if response.hovered() {
-        HOVER
+        hover()
     } else {
-        RAISED
+        raised()
     };
     let painter = ui.painter_at(rect);
-    rr_fill(&painter, rect, 5.0, fill);
-    rr_stroke(&painter, rect, 5.0, Stroke::new(1.0, if selected { TEXT } else { BORDER }));
+    rr_fill(&painter, rect, 8.0, fill);
+    rr_stroke(&painter, rect, 8.0, Stroke::new(1.0, if selected { shade(228, 228, 228) } else { border_soft() }));
     painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     response
 }
 
 pub fn divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, Rounding::ZERO, BORDER_SOFT);
+    ui.painter().rect_filled(rect, Rounding::ZERO, border_soft());
 }
 
 pub fn format_time(seconds: f64) -> String {

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const PROJECT_VERSION: u32 = 6;
+pub const PROJECT_VERSION: u32 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -93,6 +93,10 @@ fn default_anim_dur() -> f32 {
 
 fn default_loop_dur() -> f32 {
     2.0
+}
+
+fn default_trans_dur() -> f32 {
+    0.5
 }
 
 fn default_half() -> f32 {
@@ -247,9 +251,33 @@ pub struct Clip {
     pub anim_ease_out: u8,
     #[serde(default)]
     pub anim_ease_loop: u8,
+    /// 0.3.3 content panels: video effect id (0 = none).
+    #[serde(default)]
+    pub effect_id: u16,
+    /// Effect intensity 0..1 (0 = off).
+    #[serde(default = "one")]
+    pub effect_intensity: f32,
+    /// Effect speed or size, 0.2..3.0 (1 = normal).
+    #[serde(default = "one")]
+    pub effect_speed: f32,
+    /// 0.3.3 colour filter look (0 = none) and strength 0..1.
+    #[serde(default)]
+    pub filter_id: u16,
+    #[serde(default)]
+    pub filter_strength: f32,
+    /// 0.3.3 transition at the join before this clip (0 = none) and seconds.
+    #[serde(default)]
+    pub transition_in: u16,
+    #[serde(default = "default_trans_dur")]
+    pub transition_dur: f32,
 }
 
 impl Clip {
+    /// True when the clip needs the Rust picture pass for filters or effects.
+    pub fn has_panel_fx(&self) -> bool {
+        self.effect_id != 0 || (self.filter_id != 0 && self.filter_strength > 0.001)
+    }
+
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -413,6 +441,10 @@ pub struct Overlay {
     /// Selected preset style tile (0 = none / custom).
     #[serde(default)]
     pub style_preset: u32,
+    /// Fallback typeface shape from a style preset: 0 normal, 1 condensed,
+    /// 2 wide, 3 script. Keeps preset looks distinct without extra font files.
+    #[serde(default)]
+    pub font_style: u8,
     /// Bubble shape id (0 = none).
     #[serde(default)]
     pub bubble: u32,
@@ -470,6 +502,20 @@ pub struct Overlay {
     pub anim_ease_out: u8,
     #[serde(default)]
     pub anim_ease_loop: u8,
+    /// 0.3.3 vector sticker id (0 = legacy StickerShape drawing).
+    #[serde(default)]
+    pub sticker: u16,
+    /// 0.3.3 sticker tint colour and amount 0..1.
+    #[serde(default)]
+    pub tint: [u8; 3],
+    #[serde(default)]
+    pub tint_amount: f32,
+    /// 0.3.3 caption template style id (0 = none).
+    #[serde(default)]
+    pub caption_style: u8,
+    /// 0.3.3 caption: split long text over two lines.
+    #[serde(default)]
+    pub caption_two_lines: bool,
 }
 
 impl Overlay {
@@ -774,6 +820,13 @@ impl Project {
             treble: 0.0,
             reverb: 0.0,
             muted: false,
+            effect_id: 0,
+            effect_intensity: 1.0,
+            effect_speed: 1.0,
+            filter_id: 0,
+            filter_strength: 0.0,
+            transition_in: 0,
+            transition_dur: default_trans_dur(),
         });
         Some(id)
     }
@@ -1023,6 +1076,7 @@ impl Project {
             opacity: 1.0,
             blend: false,
             style_preset: 0,
+            font_style: 0,
             bubble: 0,
             effect: 0,
             stroke_enabled: false,
@@ -1050,6 +1104,11 @@ impl Project {
             anim_ease_in: 0,
             anim_ease_out: 0,
             anim_ease_loop: 0,
+            sticker: 0,
+            tint: [255, 255, 255],
+            tint_amount: 0.0,
+            caption_style: 0,
+            caption_two_lines: false,
         });
         id
     }

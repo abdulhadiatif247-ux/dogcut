@@ -24,15 +24,15 @@ enum HomeAction {
 impl DogCutApp {
     pub(crate) fn home_ui(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(BG))
+            .frame(Frame::none().fill(bg()))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 let painter = ui.painter().clone();
                 gradient_rect(
                     &painter,
                     rect,
-                    Color32::from_rgb(18, 18, 19),
-                    Color32::from_rgb(7, 7, 8),
+                    shade(18, 18, 19),
+                    shade(7, 7, 8),
                     Rounding::ZERO,
                 );
 
@@ -63,17 +63,19 @@ impl DogCutApp {
                             ui.add_space(4.0);
                             ui.vertical(|ui| {
                                 ui.add_space(2.0);
-                                ui.label(egui::RichText::new("DogCut").size(23.0).strong().color(TEXT));
+                                ui.label(egui::RichText::new("DogCut").size(23.0).strong().color(text()));
                                 ui.label(
                                     egui::RichText::new("Free video editor. Fast, local and private.")
                                         .size(11.5)
-                                        .color(TEXT_3),
+                                        .color(text_3()),
                                 );
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if big_primary_button(ui, "New project", 170.0).clicked() {
                                     go_new = true;
                                 }
+                                ui.add_space(6.0);
+                                self.theme_button(ui);
                                 ui.add_space(8.0);
                                 if ghost_button(ui, "Open file...", false).clicked() {
                                     go_open = true;
@@ -98,22 +100,22 @@ impl DogCutApp {
                         if entries.is_empty() {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 150.0), Sense::hover());
                             let p = ui.painter_at(card);
-                            rr_fill(&p, card, 10.0, Color32::from_rgb(19, 19, 20));
-                            rr_stroke(&p, card, 10.0, Stroke::new(1.0, BORDER_SOFT));
-                            draw_icon(&p, Pos2::new(card.center().x, card.center().y - 26.0), Icon::Media, 34.0, TEXT_3);
+                            rr_fill(&p, card, 10.0, shade(19, 19, 20));
+                            rr_stroke(&p, card, 10.0, Stroke::new(1.0, border_soft()));
+                            draw_icon(&p, Pos2::new(card.center().x, card.center().y - 26.0), Icon::Media, 34.0, text_3());
                             p.text(
                                 card.center() + Vec2::new(0.0, 12.0),
                                 Align2::CENTER_CENTER,
                                 "No projects yet",
                                 FontId::new(15.0, egui::FontFamily::Proportional),
-                                TEXT_2,
+                                text_2(),
                             );
                             p.text(
                                 card.center() + Vec2::new(0.0, 34.0),
                                 Align2::CENTER_CENTER,
                                 "Click New project to start your first project.",
                                 FontId::new(11.5, egui::FontFamily::Proportional),
-                                TEXT_3,
+                                text_3(),
                             );
                         } else {
                             let gap = 16.0f32;
@@ -144,20 +146,20 @@ impl DogCutApp {
                                                 let border = if selected {
                                                     Color32::WHITE
                                                 } else if hovered {
-                                                    Color32::from_rgb(92, 92, 94)
+                                                    shade(92, 92, 94)
                                                 } else {
-                                                    BORDER_SOFT
+                                                    border_soft()
                                                 };
                                                 rr_fill(
                                                     &p,
                                                     card,
                                                     10.0,
                                                     if selected {
-                                                        Color32::from_rgb(34, 34, 36)
+                                                        shade(34, 34, 36)
                                                     } else if hovered {
-                                                        Color32::from_rgb(28, 28, 30)
+                                                        shade(28, 28, 30)
                                                     } else {
-                                                        Color32::from_rgb(20, 20, 21)
+                                                        shade(20, 20, 21)
                                                     },
                                                 );
                                                 let inner = card.shrink(6.0);
@@ -201,20 +203,20 @@ impl DogCutApp {
                                                         Color32::WHITE,
                                                     );
                                                 } else {
-                                                    rr_fill(&p, thumb_rect, 6.0, Color32::from_rgb(13, 13, 14));
+                                                    rr_fill(&p, thumb_rect, 6.0, shade(13, 13, 14));
                                                     draw_icon(
                                                         &p,
                                                         Pos2::new(thumb_rect.center().x, thumb_rect.center().y - 6.0),
                                                         Icon::Media,
                                                         30.0,
-                                                        Color32::from_rgb(96, 96, 98),
+                                                        shade(96, 96, 98),
                                                     );
                                                     p.text(
                                                         Pos2::new(thumb_rect.center().x, thumb_rect.center().y + 22.0),
                                                         Align2::CENTER_CENTER,
                                                         "No thumbnail yet",
                                                         FontId::new(10.0, egui::FontFamily::Proportional),
-                                                        TEXT_3,
+                                                        text_3(),
                                                     );
                                                 }
                                                 // Duration badge.
@@ -245,7 +247,7 @@ impl DogCutApp {
                                                     Align2::LEFT_CENTER,
                                                     truncate_name(&entry.name, 26),
                                                     FontId::new(13.0, egui::FontFamily::Proportional),
-                                                    TEXT,
+                                                    text(),
                                                 );
                                                 let meta = format!(
                                                     "{} · {}x{} · {}",
@@ -259,7 +261,7 @@ impl DogCutApp {
                                                     Align2::LEFT_CENTER,
                                                     truncate_name(&meta, 38),
                                                     FontId::new(10.0, egui::FontFamily::Proportional),
-                                                    TEXT_3,
+                                                    text_3(),
                                                 );
 
                                                 // Selected card: quick Cover and Export buttons
@@ -295,12 +297,12 @@ impl DogCutApp {
                                                             r,
                                                             5.0,
                                                             if resp.hovered() {
-                                                                Color32::from_rgb(48, 48, 50)
+                                                                shade(48, 48, 50)
                                                             } else {
                                                                 Color32::from_black_alpha(185)
                                                             },
                                                         );
-                                                        rr_stroke(&cp, r, 5.0, Stroke::new(1.0, Color32::from_rgb(90, 90, 92)));
+                                                        rr_stroke(&cp, r, 5.0, Stroke::new(1.0, shade(90, 90, 92)));
                                                         draw_icon(&cp, Pos2::new(r.left() + 14.0, r.center().y), icon, 12.0, Color32::WHITE);
                                                         cp.text(
                                                             Pos2::new(r.left() + 23.0, r.center().y),
@@ -353,7 +355,7 @@ impl DogCutApp {
                         ui.label(
                             egui::RichText::new("No account. No ads. No watermark. Everything stays on this computer.")
                                 .size(11.0)
-                                .color(TEXT_3),
+                                .color(text_3()),
                         );
                     });
                 });
@@ -456,8 +458,8 @@ impl DogCutApp {
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 Frame::none()
-                    .fill(Color32::from_rgb(25, 25, 26))
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0, border()))
                     .rounding(Rounding::same(7.0))
                     .inner_margin(Margin::same(5.0))
                     .show(ui, |ui| {
@@ -512,7 +514,7 @@ impl DogCutApp {
                 .default_width(340.0)
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("Project name").size(11.0).color(TEXT_3));
+                    ui.label(egui::RichText::new("Project name").size(11.0).color(text_3()));
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut name)
                             .desired_width(ui.available_width())
@@ -568,20 +570,20 @@ impl DogCutApp {
                 .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        draw_icon(ui.painter(), Pos2::new(ui.cursor().left() + 12.0, ui.cursor().top() + 12.0), Icon::Trash, 18.0, TEXT);
+                        draw_icon(ui.painter(), Pos2::new(ui.cursor().left() + 12.0, ui.cursor().top() + 12.0), Icon::Trash, 18.0, text());
                         ui.add_space(26.0);
                         ui.label(
                             egui::RichText::new(format!("Delete \"{}\"?", truncate_name(&name, 30)))
                                 .size(14.0)
                                 .strong()
-                                .color(TEXT),
+                                .color(text()),
                         );
                     });
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("This removes the project file. Imported videos and photos on disk are not touched.")
                             .size(11.0)
-                            .color(TEXT_2),
+                            .color(text_2()),
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -636,15 +638,15 @@ impl DogCutApp {
                 ui.label(
                     egui::RichText::new("Pick the frame that shows on the project card.")
                         .size(11.5)
-                        .color(TEXT_2),
+                        .color(text_2()),
                 );
                 ui.add_space(6.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(480.0, 270.0), Sense::hover());
                 if let Some(tex) = &picker.tex {
                     rr_image(ui.painter(), tex.id(), r, 8.0, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 } else {
-                    rr_fill(ui.painter(), r, 8.0, Color32::from_rgb(14, 14, 15));
-                    draw_icon(ui.painter(), r.center(), Icon::Cover, 40.0, TEXT_3);
+                    rr_fill(ui.painter(), r, 8.0, shade(14, 14, 15));
+                    draw_icon(ui.painter(), r.center(), Icon::Cover, 40.0, text_3());
                 }
                 ui.add_space(8.0);
                 let max_t = picker.duration.max(0.1);
@@ -657,7 +659,7 @@ impl DogCutApp {
                     ui.label(
                         egui::RichText::new(format!("Frame at {} / {}", format_time(picker.time), format_time(max_t)))
                             .size(11.5)
-                            .color(TEXT_2),
+                            .color(text_2()),
                     );
                 });
                 ui.add_space(8.0);
@@ -688,7 +690,7 @@ impl DogCutApp {
         // Same window, same top strip.
         egui::TopBottomPanel::top("home_top")
             .exact_height(48.0)
-            .frame(Frame::none().fill(Color32::from_rgb(20, 20, 21)).inner_margin(Margin::symmetric(14.0, 0.0)))
+            .frame(Frame::none().fill(shade(20, 20, 21)).inner_margin(Margin::symmetric(14.0, 0.0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     if icon_button(ui, Icon::ArrowLeft, Vec2::splat(30.0), false, "Back to projects").clicked() {
@@ -699,15 +701,15 @@ impl DogCutApp {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
                         ui.painter().image(logo.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
-                    ui.label(egui::RichText::new("DogCut").size(15.0).strong().color(TEXT));
+                    ui.label(egui::RichText::new("DogCut").size(15.0).strong().color(text()));
                 });
             });
 
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(BG))
+            .frame(Frame::none().fill(bg()))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                gradient_rect(ui.painter(), rect, Color32::from_rgb(17, 17, 18), Color32::from_rgb(8, 8, 9), Rounding::ZERO);
+                gradient_rect(ui.painter(), rect, shade(17, 17, 18), shade(8, 8, 9), Rounding::ZERO);
                 let col_w = 880.0f32.min((rect.width() - 64.0).max(320.0));
                 let pad = ((rect.width() - col_w) / 2.0).max(24.0);
                 let mut create: Option<PathBuf> = None;
@@ -720,11 +722,11 @@ impl DogCutApp {
                     ui.vertical(|ui| {
                         ui.set_width(col_w);
                         ui.add_space(20.0);
-                        ui.label(egui::RichText::new("New project").size(22.0).strong().color(TEXT));
+                        ui.label(egui::RichText::new("New project").size(22.0).strong().color(text()));
                         ui.label(
                             egui::RichText::new("Pick a video or photo from your computer and click New, or start an empty project and add media later.")
                                 .size(12.5)
-                                .color(TEXT_3),
+                                .color(text_3()),
                         );
                         ui.add_space(14.0);
 
@@ -734,10 +736,10 @@ impl DogCutApp {
                         if files.is_empty() {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 140.0), Sense::hover());
                             let p = ui.painter_at(card);
-                            rr_fill(&p, card, 9.0, Color32::from_rgb(19, 19, 20));
-                            rr_stroke(&p, card, 9.0, Stroke::new(1.0, BORDER_SOFT));
-                            p.text(card.center() + Vec2::new(0.0, -12.0), Align2::CENTER_CENTER, "No videos found", FontId::new(15.0, egui::FontFamily::Proportional), TEXT_2);
-                            p.text(card.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Use Browse files below to pick a video from anywhere on your computer.", FontId::new(12.0, egui::FontFamily::Proportional), TEXT_3);
+                            rr_fill(&p, card, 9.0, shade(19, 19, 20));
+                            rr_stroke(&p, card, 9.0, Stroke::new(1.0, border_soft()));
+                            p.text(card.center() + Vec2::new(0.0, -12.0), Align2::CENTER_CENTER, "No videos found", FontId::new(15.0, egui::FontFamily::Proportional), text_2());
+                            p.text(card.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Use Browse files below to pick a video from anywhere on your computer.", FontId::new(12.0, egui::FontFamily::Proportional), text_3());
                         } else {
                             ScrollArea::vertical()
                                 .auto_shrink([false, false])
@@ -750,26 +752,26 @@ impl DogCutApp {
                                         let hovered = resp.hovered();
                                         let p = ui.painter_at(row);
                                         let fill = if is_sel {
-                                            Color32::from_rgb(38, 38, 40)
+                                            shade(38, 38, 40)
                                         } else if hovered {
-                                            Color32::from_rgb(28, 28, 29)
+                                            shade(28, 28, 29)
                                         } else {
-                                            Color32::from_rgb(20, 20, 21)
+                                            shade(20, 20, 21)
                                         };
                                         rr_fill(&p, row, 8.0, fill);
                                         rr_stroke(
                                             &p,
                                             row,
                                             8.0,
-                                            Stroke::new(if is_sel { 1.6 } else { 1.0 }, if is_sel { TEXT } else if hovered { Color32::from_rgb(80, 80, 82) } else { BORDER_SOFT }),
+                                            Stroke::new(if is_sel { 1.6 } else { 1.0 }, if is_sel { text() } else if hovered { shade(80, 80, 82) } else { border_soft() }),
                                         );
                                         let mark = Rect::from_min_size(row.left_top() + Vec2::new(14.0, 13.0), Vec2::new(58.0, 36.0));
-                                        rr_fill(&p, mark, 5.0, Color32::from_rgb(36, 36, 38));
-                                        draw_icon(&p, mark.center(), Icon::Media, 20.0, if is_sel { Color32::WHITE } else { Color32::from_rgb(190, 190, 190) });
-                                        p.text(row.left_top() + Vec2::new(86.0, 22.0), Align2::LEFT_CENTER, truncate_name(&f.name, 52), FontId::new(14.0, egui::FontFamily::Proportional), TEXT);
+                                        rr_fill(&p, mark, 5.0, shade(36, 36, 38));
+                                        draw_icon(&p, mark.center(), Icon::Media, 20.0, if is_sel { Color32::WHITE } else { shade(190, 190, 190) });
+                                        p.text(row.left_top() + Vec2::new(86.0, 22.0), Align2::LEFT_CENTER, truncate_name(&f.name, 52), FontId::new(14.0, egui::FontFamily::Proportional), text());
                                         let folder = f.path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
                                         let meta = format!("{}  ·  {:.1} MB", truncate_name(&folder, 58), f.size as f64 / 1048576.0);
-                                        p.text(row.left_top() + Vec2::new(86.0, 42.0), Align2::LEFT_CENTER, meta, FontId::new(11.0, egui::FontFamily::Proportional), TEXT_3);
+                                        p.text(row.left_top() + Vec2::new(86.0, 42.0), Align2::LEFT_CENTER, meta, FontId::new(11.0, egui::FontFamily::Proportional), text_3());
                                         if hovered {
                                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         }
@@ -813,7 +815,7 @@ impl DogCutApp {
                         ui.label(
                             egui::RichText::new("Start empty project opens the editor with no media. You can import or drop photos, videos and music at any time.")
                                 .size(11.0)
-                                .color(TEXT_3),
+                                .color(text_3()),
                         );
                     });
                 });

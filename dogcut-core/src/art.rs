@@ -34,6 +34,7 @@ pub struct StylePreset {
     pub bg_color: [u8; 3],
     pub bg_opacity: f32,
     pub bg_radius: f32,
+    pub bg_padding: f32,
     pub glow: bool,
     pub glow_color: [u8; 3],
     pub glow_r: f32,
@@ -41,13 +42,23 @@ pub struct StylePreset {
     pub shadow_color: [u8; 3],
     pub shadow_off: f32,
     pub shadow_blur: f32,
+    /// Extra text effect from the shared renderer: 0 none, 1 neon, 2 gradient,
+    /// 3 fire, 6 3D extrude, 8 outline only, 12 chrome, 13 retro.
+    pub effect: u32,
+    /// Extra letter spacing in UI steps.
+    pub char_spacing: f32,
+    /// Fallback typeface shape: 0 normal, 1 condensed, 2 wide, 3 script.
+    pub font_style: u8,
+    /// Windows font name to use when it exists (real typeface look).
+    pub font_hint: &'static str,
 }
 
-const fn sp_plain(name: &'static str, fill: [u8; 3], bold: bool) -> StylePreset {
+/// Base preset: white, no extras. Every preset below overrides its own values.
+const fn sp_base(name: &'static str) -> StylePreset {
     StylePreset {
         name,
-        fill,
-        bold,
+        fill: [255, 255, 255],
+        bold: false,
         italic: false,
         uppercase: false,
         stroke: false,
@@ -56,201 +67,412 @@ const fn sp_plain(name: &'static str, fill: [u8; 3], bold: bool) -> StylePreset 
         bg: false,
         bg_color: [0, 0, 0],
         bg_opacity: 1.0,
-        bg_radius: 0.0,
+        bg_radius: 14.0,
+        bg_padding: 18.0,
         glow: false,
-        glow_color: fill,
-        glow_r: 18.0,
+        glow_color: [255, 255, 255],
+        glow_r: 20.0,
         shadow: false,
         shadow_color: [0, 0, 0],
-        shadow_off: 6.0,
-        shadow_blur: 6.0,
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        effect: 0,
+        char_spacing: 0.0,
+        font_style: 0,
+        font_hint: "",
     }
 }
 
-/// 26 preset style tiles, laid out like the CapCut grid. Clicking one applies
-/// its fill, outline, shadow, background pill or glow to the text.
+/// 26 CapCut-style preset styles. Every preset is a real look built from
+/// fill, stroke, drop shadow, glow, rounded background plate, 3D or gradient
+/// effect, its own weight, outline thickness, corner radius, contrast, letter
+/// spacing and typeface hint. The grid shows real "Aa" previews drawn by the
+/// same renderer that paints the preview and the exported MP4.
 pub const STYLE_PRESETS: [StylePreset; 26] = [
-    sp_plain("Classic", [242, 242, 242], false),
-    sp_plain("Bold White", [255, 255, 255], true),
+    // --- Row 1: plain and strong outline looks ---
+    StylePreset {
+        name: "Classic White",
+        bold: true,
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("Classic White")
+    },
     StylePreset {
         name: "Bold Outline",
         bold: true,
+        uppercase: true,
         stroke: true,
-        stroke_w: 7.0,
+        stroke_w: 8.0,
         stroke_color: [0, 0, 0],
-        ..sp_plain("Bold Outline", [255, 255, 255], true)
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 6.0,
+        shadow_blur: 4.0,
+        char_spacing: 1.0,
+        font_style: 2,
+        font_hint: "Impact",
+        ..sp_base("Bold Outline")
+    },
+    StylePreset {
+        name: "Heavy Stroke",
+        bold: true,
+        stroke: true,
+        stroke_w: 11.0,
+        stroke_color: [0, 0, 0],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 3.0,
+        shadow_blur: 2.0,
+        char_spacing: 0.5,
+        font_hint: "Arial Bold",
+        ..sp_base("Heavy Stroke")
     },
     StylePreset {
         name: "Bold Italic",
         bold: true,
         italic: true,
-        ..sp_plain("Bold Italic", [255, 255, 255], true)
+        stroke: true,
+        stroke_w: 5.0,
+        stroke_color: [12, 12, 14],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 4.0,
+        shadow_blur: 3.0,
+        char_spacing: 0.5,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("Bold Italic")
     },
-    sp_plain("Yellow", [255, 226, 60], true),
     StylePreset {
-        name: "Red",
+        name: "Yellow Outline",
+        fill: [255, 221, 45],
+        bold: true,
+        stroke: true,
+        stroke_w: 9.0,
+        stroke_color: [0, 0, 0],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 5.0,
+        shadow_blur: 3.0,
+        font_style: 1,
+        font_hint: "Impact",
+        ..sp_base("Yellow Outline")
+    },
+    StylePreset {
+        name: "Red Neon",
+        bold: true,
+        stroke: true,
+        stroke_w: 6.0,
+        stroke_color: [255, 44, 72],
+        glow: true,
+        glow_color: [255, 40, 70],
+        glow_r: 26.0,
+        shadow: true,
+        shadow_color: [60, 0, 10],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        ..sp_base("Red Neon")
+    },
+    // --- Row 2: bright outlines, gradients and boxed looks ---
+    StylePreset {
+        name: "Orange Outline",
+        bold: true,
+        stroke: true,
+        stroke_w: 8.0,
+        stroke_color: [255, 122, 20],
+        shadow: true,
+        shadow_color: [30, 10, 0],
+        shadow_off: 5.0,
+        shadow_blur: 4.0,
+        font_hint: "Arial Bold",
+        ..sp_base("Orange Outline")
+    },
+    StylePreset {
+        name: "Cyan Outline",
+        bold: true,
+        stroke: true,
+        stroke_w: 8.0,
+        stroke_color: [40, 200, 255],
+        glow: true,
+        glow_color: [30, 180, 255],
+        glow_r: 18.0,
+        shadow: true,
+        shadow_color: [0, 10, 30],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        font_hint: "Arial Bold",
+        ..sp_base("Cyan Outline")
+    },
+    StylePreset {
+        name: "Neon Green",
+        fill: [128, 255, 160],
+        bold: true,
+        glow: true,
+        glow_color: [60, 255, 120],
+        glow_r: 32.0,
+        stroke: true,
+        stroke_w: 3.0,
+        stroke_color: [20, 120, 60],
+        effect: 1,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("Neon Green")
+    },
+    StylePreset {
+        name: "Sunset Gradient",
+        fill: [255, 190, 60],
+        bold: true,
+        italic: true,
+        effect: 2,
+        stroke: true,
+        stroke_w: 5.0,
+        stroke_color: [40, 10, 50],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 5.0,
+        shadow_blur: 4.0,
+        ..sp_base("Sunset Gradient")
+    },
+    StylePreset {
+        name: "Chrome",
+        fill: [220, 232, 248],
+        bold: true,
+        effect: 12,
+        stroke: true,
+        stroke_w: 8.0,
+        stroke_color: [16, 22, 38],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 6.0,
+        shadow_blur: 5.0,
+        char_spacing: 0.5,
+        font_style: 1,
+        font_hint: "Impact",
+        ..sp_base("Chrome")
+    },
+    StylePreset {
+        name: "Fire",
+        fill: [255, 150, 30],
+        bold: true,
+        effect: 3,
+        stroke: true,
+        stroke_w: 6.0,
+        stroke_color: [70, 12, 0],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        font_hint: "Arial Bold",
+        ..sp_base("Fire")
+    },
+    StylePreset {
+        name: "Retro Pop",
+        fill: [255, 238, 200],
+        bold: true,
+        italic: true,
+        effect: 13,
         stroke: true,
         stroke_w: 4.0,
-        stroke_color: [60, 0, 0],
-        ..sp_plain("Red", [255, 72, 72], true)
+        stroke_color: [30, 20, 10],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 7.0,
+        shadow_blur: 4.0,
+        ..sp_base("Retro Pop")
     },
+    // --- Row 3: rounded plates and boxes ---
     StylePreset {
-        name: "Orange Pop",
-        stroke: true,
-        stroke_w: 6.0,
-        stroke_color: [40, 16, 0],
-        ..sp_plain("Orange Pop", [255, 150, 30], true)
-    },
-    StylePreset {
-        name: "Blue Outline",
-        stroke: true,
-        stroke_w: 6.0,
-        stroke_color: [18, 42, 96],
-        ..sp_plain("Blue Outline", [96, 176, 255], true)
-    },
-    sp_plain("Green", [80, 220, 120], true),
-    StylePreset {
-        name: "Gray Pill",
-        bold: true,
-        bg: true,
-        bg_color: [72, 72, 74],
-        bg_opacity: 1.0,
-        bg_radius: 22.0,
-        ..sp_plain("Gray Pill", [255, 255, 255], true)
-    },
-    StylePreset {
-        name: "Light Pill",
-        bold: true,
-        bg: true,
-        bg_color: [228, 228, 228],
-        bg_opacity: 1.0,
-        bg_radius: 22.0,
-        ..sp_plain("Light Pill", [28, 28, 28], true)
-    },
-    StylePreset {
-        name: "Yellow Pill",
-        bold: true,
-        bg: true,
-        bg_color: [255, 210, 40],
-        bg_opacity: 1.0,
-        bg_radius: 22.0,
-        ..sp_plain("Yellow Pill", [22, 22, 22], true)
-    },
-    StylePreset {
-        name: "Purple Pill",
-        bold: true,
-        bg: true,
-        bg_color: [124, 62, 255],
-        bg_opacity: 1.0,
-        bg_radius: 22.0,
-        ..sp_plain("Purple Pill", [255, 255, 255], true)
-    },
-    sp_plain("Purple", [172, 104, 255], true),
-    StylePreset {
-        name: "White Box",
+        name: "White Plate",
+        fill: [20, 20, 24],
         bold: true,
         bg: true,
         bg_color: [255, 255, 255],
-        bg_opacity: 1.0,
-        bg_radius: 6.0,
-        ..sp_plain("White Box", [18, 18, 18], true)
-    },
-    StylePreset {
-        name: "Black Box",
-        bold: true,
-        bg: true,
-        bg_color: [0, 0, 0],
-        bg_opacity: 0.92,
-        bg_radius: 6.0,
+        bg_radius: 18.0,
+        bg_padding: 22.0,
         shadow: true,
         shadow_color: [0, 0, 0],
         shadow_off: 6.0,
         shadow_blur: 6.0,
-        ..sp_plain("Black Box", [255, 255, 255], true)
+        font_hint: "Segoe UI Bold",
+        ..sp_base("White Plate")
     },
     StylePreset {
-        name: "Neon Green",
+        name: "Black Plate",
         bold: true,
+        bg: true,
+        bg_color: [12, 12, 14],
+        bg_radius: 18.0,
+        bg_padding: 22.0,
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 6.0,
+        shadow_blur: 6.0,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("Black Plate")
+    },
+    StylePreset {
+        name: "Yellow Plate",
+        fill: [18, 16, 8],
+        bold: true,
+        bg: true,
+        bg_color: [255, 214, 42],
+        bg_radius: 18.0,
+        bg_padding: 22.0,
+        shadow: true,
+        shadow_color: [40, 30, 0],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        ..sp_base("Yellow Plate")
+    },
+    StylePreset {
+        name: "Purple Plate",
+        bold: true,
+        bg: true,
+        bg_color: [124, 62, 255],
+        bg_radius: 18.0,
+        bg_padding: 22.0,
         glow: true,
-        glow_color: [110, 255, 150],
-        glow_r: 20.0,
-        ..sp_plain("Neon Green", [140, 255, 175], true)
+        glow_color: [124, 62, 255],
+        glow_r: 22.0,
+        shadow: true,
+        shadow_color: [20, 0, 60],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        ..sp_base("Purple Plate")
     },
     StylePreset {
-        name: "Green Outline",
+        name: "Pink Plate",
         bold: true,
-        stroke: true,
-        stroke_w: 5.0,
-        stroke_color: [86, 230, 124],
-        ..sp_plain("Green Outline", [34, 40, 36], true)
+        bg: true,
+        bg_color: [255, 92, 162],
+        bg_radius: 18.0,
+        bg_padding: 22.0,
+        shadow: true,
+        shadow_color: [70, 0, 30],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        ..sp_base("Pink Plate")
     },
     StylePreset {
-        name: "Orange Glow",
+        name: "Mint Plate",
+        fill: [12, 36, 22],
         bold: true,
-        glow: true,
-        glow_color: [255, 128, 34],
-        glow_r: 18.0,
-        ..sp_plain("Orange Glow", [255, 160, 60], true)
+        bg: true,
+        bg_color: [120, 236, 172],
+        bg_radius: 18.0,
+        bg_padding: 22.0,
+        shadow: true,
+        shadow_color: [0, 40, 20],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        ..sp_base("Mint Plate")
     },
+    StylePreset {
+        name: "Blue Plate",
+        bold: true,
+        uppercase: true,
+        bg: true,
+        bg_color: [56, 132, 255],
+        bg_radius: 12.0,
+        bg_padding: 20.0,
+        shadow: true,
+        shadow_color: [0, 10, 50],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        char_spacing: 1.0,
+        font_hint: "Arial Bold",
+        ..sp_base("Blue Plate")
+    },
+    // --- Row 4: glow, 3D, outline and script looks ---
     StylePreset {
         name: "Red Box",
         bold: true,
         bg: true,
-        bg_color: [214, 42, 62],
-        bg_opacity: 1.0,
-        bg_radius: 6.0,
-        ..sp_plain("Red Box", [255, 255, 255], true)
-    },
-    StylePreset {
-        name: "Yellow Glow",
-        bold: true,
-        glow: true,
-        glow_color: [255, 220, 70],
-        glow_r: 20.0,
-        ..sp_plain("Yellow Glow", [255, 238, 96], true)
-    },
-    StylePreset {
-        name: "Mint Glow",
-        bold: true,
-        glow: true,
-        glow_color: [120, 255, 170],
-        glow_r: 20.0,
-        ..sp_plain("Mint Glow", [150, 255, 200], true)
-    },
-    StylePreset {
-        name: "White Shadow",
-        bold: true,
+        bg_color: [226, 42, 62],
+        bg_radius: 8.0,
+        bg_padding: 20.0,
         shadow: true,
         shadow_color: [0, 0, 0],
-        shadow_off: 8.0,
-        shadow_blur: 8.0,
-        ..sp_plain("White Shadow", [255, 255, 255], true)
+        shadow_off: 6.0,
+        shadow_blur: 5.0,
+        ..sp_base("Red Box")
     },
     StylePreset {
-        name: "Yellow Shadow",
+        name: "Green Outline",
+        fill: [236, 255, 242],
         bold: true,
-        shadow: true,
-        shadow_color: [0, 0, 0],
-        shadow_off: 8.0,
-        shadow_blur: 8.0,
-        ..sp_plain("Yellow Shadow", [255, 222, 64], true)
-    },
-    StylePreset {
-        name: "Stamp",
-        bold: true,
-        uppercase: true,
         stroke: true,
-        stroke_w: 5.0,
-        stroke_color: [255, 255, 255],
-        ..sp_plain("Stamp", [255, 64, 64], true)
+        stroke_w: 9.0,
+        stroke_color: [40, 214, 110],
+        glow: true,
+        glow_color: [40, 220, 110],
+        glow_r: 24.0,
+        ..sp_base("Green Outline")
+    },
+    StylePreset {
+        name: "Gold Glow",
+        fill: [255, 226, 96],
+        bold: true,
+        glow: true,
+        glow_color: [255, 190, 40],
+        glow_r: 34.0,
+        stroke: true,
+        stroke_w: 4.0,
+        stroke_color: [150, 86, 0],
+        shadow: true,
+        shadow_color: [60, 30, 0],
+        shadow_off: 5.0,
+        shadow_blur: 4.0,
+        ..sp_base("Gold Glow")
+    },
+    StylePreset {
+        name: "3D Extrude",
+        fill: [255, 210, 64],
+        bold: true,
+        effect: 6,
+        stroke: true,
+        stroke_w: 4.0,
+        stroke_color: [60, 34, 0],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 7.0,
+        shadow_blur: 5.0,
+        char_spacing: 0.5,
+        font_hint: "Arial Bold",
+        ..sp_base("3D Extrude")
     },
     StylePreset {
         name: "Outline Only",
+        fill: [255, 255, 255],
         bold: true,
+        uppercase: true,
+        effect: 8,
         stroke: true,
-        stroke_w: 8.0,
-        stroke_color: [0, 0, 0],
-        ..sp_plain("Outline Only", [255, 255, 255], true)
+        stroke_w: 10.0,
+        stroke_color: [255, 255, 255],
+        char_spacing: 1.5,
+        font_hint: "Impact",
+        ..sp_base("Outline Only")
+    },
+    StylePreset {
+        name: "Script Pink",
+        fill: [255, 156, 214],
+        italic: true,
+        stroke: true,
+        stroke_w: 4.0,
+        stroke_color: [255, 250, 252],
+        glow: true,
+        glow_color: [255, 90, 180],
+        glow_r: 18.0,
+        shadow: true,
+        shadow_color: [60, 0, 30],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        char_spacing: 1.0,
+        font_style: 3,
+        font_hint: "Segoe Script",
+        ..sp_base("Script Pink")
     },
 ];
 
@@ -262,9 +484,38 @@ pub fn style_preset(id: u32) -> Option<&'static StylePreset> {
     }
 }
 
-/// Apply a preset style tile to an overlay. Background, stroke, glow and
-/// shadow are turned on or off as the preset says, so every field can still be
-/// edited afterwards.
+thread_local! {
+    static FONT_LIST: RefCell<Option<Vec<(String, String)>>> = RefCell::new(None);
+}
+
+fn font_list_cached() -> Vec<(String, String)> {
+    FONT_LIST.with(|c| {
+        let mut b = c.borrow_mut();
+        if b.is_none() {
+            *b = Some(system_fonts());
+        }
+        b.clone().unwrap_or_default()
+    })
+}
+
+fn hint_font(hint: &str) -> Option<(String, String)> {
+    if hint.is_empty() {
+        return None;
+    }
+    let lh = hint.to_lowercase();
+    let fonts = font_list_cached();
+    if let Some(f) = fonts.iter().find(|(n, _)| n.to_lowercase() == lh) {
+        return Some(f.clone());
+    }
+    fonts
+        .iter()
+        .find(|(n, _)| n.to_lowercase().contains(&lh))
+        .cloned()
+}
+
+/// Apply a preset style tile to an overlay. Every style setting is set to the
+/// preset value, so switching from one preset to another never leaves stale
+/// outline, plate, glow, shadow or effect settings behind.
 pub fn apply_style_preset(ov: &mut Overlay, id: u32) {
     let Some(p) = style_preset(id) else {
         ov.style_preset = 0;
@@ -274,32 +525,99 @@ pub fn apply_style_preset(ov: &mut Overlay, id: u32) {
     ov.color = p.fill;
     ov.bold = p.bold;
     ov.italic = p.italic;
+    ov.underline = false;
     ov.case_mode = if p.uppercase { 1 } else { 0 };
+    ov.char_spacing = p.char_spacing;
+    ov.font_style = p.font_style;
+    ov.bubble = 0;
+    ov.effect = p.effect;
     ov.stroke_enabled = p.stroke;
-    if p.stroke {
-        ov.stroke_width = p.stroke_w;
-        ov.stroke_color = p.stroke_color;
-    }
+    ov.stroke_width = p.stroke_w;
+    ov.stroke_color = p.stroke_color;
     ov.bg_enabled = p.bg;
-    if p.bg {
-        ov.bubble = 0;
-        ov.bg_color = p.bg_color;
-        ov.bg_opacity = p.bg_opacity;
-        ov.bg_radius = p.bg_radius;
-        ov.bg_padding = 18.0;
-    }
+    ov.bg_color = p.bg_color;
+    ov.bg_opacity = p.bg_opacity;
+    ov.bg_radius = p.bg_radius;
+    ov.bg_padding = p.bg_padding;
     ov.glow_enabled = p.glow;
-    if p.glow {
-        ov.glow_color = p.glow_color;
-        ov.glow_radius = p.glow_r;
-    }
+    ov.glow_color = p.glow_color;
+    ov.glow_radius = p.glow_r;
     ov.shadow_enabled = p.shadow;
-    if p.shadow {
-        ov.shadow_color = p.shadow_color;
-        ov.shadow_offset = p.shadow_off;
-        ov.shadow_blur = p.shadow_blur;
+    ov.shadow_color = p.shadow_color;
+    ov.shadow_offset = p.shadow_off;
+    ov.shadow_blur = p.shadow_blur;
+    ov.font_path.clear();
+    ov.font_name.clear();
+    if let Some((name, path)) = hint_font(p.font_hint) {
+        ov.font_path = path;
+        ov.font_name = name;
     }
-    ov.effect = 0;
+}
+
+/// Render one real "Aa" preview of a preset style on a transparent tile.
+/// Uses the same text renderer as the preview and the exported MP4, so the
+/// tile shows the true fill, outline, shadow, glow, plate, 3D and gradient.
+pub fn render_style_preview(id: u32, w: u32, h: u32) -> RgbaImage {
+    let mut project = crate::model::Project::new();
+    let oid = project.add_overlay(OverlayKind::Text, "Aa", StickerShape::Circle, 0.0, 3.0, 0.5, 0.5, 0.10);
+    let mut ov = project.overlay(oid).cloned().unwrap_or_else(|| {
+        let mut p = crate::model::Project::new();
+        let i = p.add_overlay(OverlayKind::Text, "Aa", StickerShape::Circle, 0.0, 3.0, 0.5, 0.5, 0.10);
+        p.overlay(i).unwrap().clone()
+    });
+    apply_style_preset(&mut ov, id);
+    ov.size = 0.10;
+    ov.x = 0.5;
+    ov.y = 0.5;
+    ov.scale = 1.0;
+    ov.rotation = 0.0;
+    ov.opacity = 1.0;
+    ov.align = 1;
+    ov.valign = 1;
+    ov.keyframes.clear();
+    let (cw, ch) = (512u32, 288u32);
+    let frame = render_overlay_frame(&ov, 0.0, cw, ch);
+    // Crop to the drawn content so the tile is filled by the "Aa" look.
+    let (mut x0, mut y0, mut x1, mut y1) = (cw, ch, 0u32, 0u32);
+    for y in 0..ch {
+        for x in 0..cw {
+            if frame.get_pixel(x, y)[3] > 6 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    let mut out = RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]));
+    if x1 <= x0 || y1 <= y0 {
+        return out;
+    }
+    let margin = 4u32;
+    x0 = x0.saturating_sub(margin);
+    y0 = y0.saturating_sub(margin);
+    x1 = (x1 + margin).min(cw - 1);
+    y1 = (y1 + margin).min(ch - 1);
+    let bw = x1 - x0 + 1;
+    let bh = y1 - y0 + 1;
+    let crop = image::imageops::crop_imm(&frame, x0, y0, bw, bh).to_image();
+    let max_w = w.saturating_sub(6).max(8) as f32;
+    let max_h = h.saturating_sub(6).max(8) as f32;
+    let scale = (max_w / bw as f32).min(max_h / bh as f32).max(0.05);
+    let rw = ((bw as f32 * scale).round() as u32).clamp(1, w);
+    let rh = ((bh as f32 * scale).round() as u32).clamp(1, h);
+    let resized = image::imageops::resize(&crop, rw, rh, image::imageops::FilterType::Lanczos3);
+    let ox = (w - rw) / 2;
+    let oy = (h - rh) / 2;
+    for y in 0..rh {
+        for x in 0..rw {
+            let p = *resized.get_pixel(x, y);
+            if p[3] > 0 {
+                out.put_pixel(ox + x, oy + y, p);
+            }
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -921,12 +1239,27 @@ fn layout_text(ov: &Overlay, out_h: u32) -> TextLayout {
     let line_h = (base_line + ov.line_spacing * px * 0.10).max(px * 0.85);
     let char_gap = ov.char_spacing * px * 0.045;
     let text = case_text(&ov.text, ov.case_mode);
-    let lines: Vec<&str> = if text.is_empty() {
-        vec![" "]
+    let mut lines: Vec<String> = if text.is_empty() {
+        vec![" ".to_string()]
     } else {
-        text.split('\n').collect()
+        text.split('\n').map(|s| s.to_string()).collect()
     };
+    // 0.3.3 captions: a two-line caption splits long text at a word break.
+    if ov.caption_two_lines && lines.len() == 1 {
+        let words: Vec<&str> = lines[0].split(' ').filter(|w| !w.is_empty()).collect();
+        if words.len() > 1 {
+            let mid = (words.len() + 1) / 2;
+            lines = vec![words[..mid].join(" "), words[mid..].join(" ")];
+        }
+    }
     let bold_off = if ov.bold { (px * 0.045).max(1.0) } else { 0.0 };
+    // Preset typeface shapes: condensed, wide or script-like spacing.
+    let style_adv = match ov.font_style {
+        1 => 0.80,
+        2 => 1.14,
+        3 => 1.03,
+        _ => 1.0,
+    };
 
     // First pass: positions per line.
     let mut laid: Vec<(f32, Vec<(f32, fontdue::Metrics, Vec<u8>)>)> = Vec::new();
@@ -938,7 +1271,8 @@ fn layout_text(ov: &Overlay, out_h: u32) -> TextLayout {
         for (ci, ch) in chars.iter().enumerate() {
             let (m, bmp) = font.rasterize(*ch, px);
             glyphs.push((pen, m, bmp));
-            pen += m.advance_width + char_gap;
+            let adv = m.advance_width * style_adv;
+            pen += adv + char_gap;
             if ci + 1 < chars.len() {
                 let _ = ci;
             }
@@ -1723,6 +2057,19 @@ fn star_points(c: Pt, rx: f32, ry: f32, points: usize, inner: f32) -> Vec<Pt> {
 
 fn build_sticker_layer(ov: &Overlay, out_h: u32, key: u64) -> OverlayLayer {
     let d = (out_h as f32 * ov.size).round().clamp(8.0, out_h as f32 * 4.0);
+    // 0.3.3: vector sticker from the sticker set, drawn in code.
+    if ov.sticker != 0 {
+        let img = crate::stickers::render_sticker(ov.sticker, d.round() as u32, ov.tint, ov.tint_amount);
+        return OverlayLayer {
+            img,
+            block_w: d,
+            block_h: d,
+            px: d,
+            key,
+            text: false,
+            lines: Vec::new(),
+        };
+    }
     let pad = (d * 0.12 + 4.0).ceil();
     let size = (d + pad * 2.0).ceil() as u32;
     let s = size as usize;
@@ -2242,6 +2589,64 @@ mod tests {
         assert_eq!(STYLE_PRESETS.len(), 26);
         assert_eq!(BUBBLES.len(), 16);
         assert_eq!(EFFECTS.len(), 16);
+    }
+
+    #[test]
+    fn style_presets_are_real_distinct_looks() {
+        // Every preset sets its own mix of plate, outline, glow, shadow,
+        // effect, spacing, weight and typeface shape.
+        // Every preset renders to its own real "Aa" image.
+        let mut hashes: Vec<u64> = Vec::new();
+        for (i, p) in STYLE_PRESETS.iter().enumerate() {
+            let mut ov = overlay("Aa");
+            apply_style_preset(&mut ov, i as u32 + 1);
+            assert_eq!(ov.style_preset as usize, i + 1);
+            assert_eq!(ov.color, p.fill);
+            assert_eq!(ov.stroke_enabled, p.stroke);
+            assert_eq!(ov.bg_enabled, p.bg);
+            assert_eq!(ov.glow_enabled, p.glow);
+            assert_eq!(ov.shadow_enabled, p.shadow);
+            assert_eq!(ov.effect, p.effect);
+            assert_eq!(ov.font_style, p.font_style);
+            let img = render_style_preview(i as u32 + 1, 96, 54);
+            assert!(img.pixels().filter(|q| q[3] > 8).count() > 120, "preset {} draws too little", p.name);
+            let mut h: u64 = 0xcbf29ce484222325;
+            for q in img.pixels() {
+                for c in q.0.iter() {
+                    h ^= *c as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            }
+            hashes.push(h);
+        }
+        let total = hashes.len();
+        hashes.sort();
+        hashes.dedup();
+        assert!(hashes.len() >= 24, "preset previews are too similar: {} of {} unique", hashes.len(), total);
+        let mut kinds: Vec<u32> = Vec::new();
+        for p in STYLE_PRESETS.iter() {
+            if p.bg { kinds.push(1); }
+            if p.stroke { kinds.push(2); }
+            if p.glow { kinds.push(3); }
+            if p.shadow { kinds.push(4); }
+            if p.effect != 0 { kinds.push(5); }
+            if p.font_style != 0 { kinds.push(6); }
+        }
+        kinds.sort();
+        kinds.dedup();
+        assert_eq!(kinds.len(), 6, "presets must cover plate, outline, glow, shadow, effect and font shape");
+        // A real preview draws visible pixels for both plain and boxed looks.
+        for id in [1u32, 2, 9, 14, 24, 25] {
+            let img = render_style_preview(id, 104, 64);
+            let solid = img.pixels().filter(|p| p[3] > 8).count();
+            assert!(solid > 120, "style preview {id} is nearly empty ({solid} px)");
+        }
+        // Switching preset clears stale settings from the previous preset.
+        let mut ov = overlay("Aa");
+        apply_style_preset(&mut ov, 14);
+        assert!(ov.bg_enabled);
+        apply_style_preset(&mut ov, 1);
+        assert!(!ov.bg_enabled && !ov.stroke_enabled && !ov.glow_enabled);
     }
 
     #[test]

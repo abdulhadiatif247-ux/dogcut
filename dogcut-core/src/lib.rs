@@ -5,7 +5,12 @@
 //! export. A desktop or Android front end can reuse it.
 
 pub mod anim;
+pub mod captions;
+pub mod effects;
+pub mod filters;
+pub mod stickers;
 pub mod tileart;
+pub mod transitions;
 pub mod art;
 pub mod audio;
 pub mod export;
@@ -17,6 +22,7 @@ pub mod preview;
 pub mod process;
 pub mod selftest;
 pub mod tools;
+
 
 pub use media::MediaTools;
 pub use model::*;

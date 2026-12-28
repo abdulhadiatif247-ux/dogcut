@@ -51,6 +51,11 @@ pub struct SelfTestReport {
     pub audio_tools_ok: bool,
     pub adjust_tools_ok: bool,
     pub library_ok: bool,
+    pub content_stickers_ok: bool,
+    pub content_effects_ok: bool,
+    pub content_transitions_ok: bool,
+    pub content_filters_ok: bool,
+    pub content_captions_ok: bool,
     pub no_console_ok: bool,
     pub no_console_error: Option<String>,
     pub timings: Vec<(String, f64)>,
@@ -94,6 +99,11 @@ impl SelfTestReport {
             && self.audio_tools_ok
             && self.adjust_tools_ok
             && self.library_ok
+            && self.content_stickers_ok
+            && self.content_effects_ok
+            && self.content_transitions_ok
+            && self.content_filters_ok
+            && self.content_captions_ok
             && self.no_console_ok
     }
 }
@@ -730,6 +740,259 @@ fn export_frame_image(
     let img = image::open(&png).map_err(|e| format!("Could not read {tag} frame: {e}"))?.to_rgba8();
     let _ = std::fs::remove_file(&png);
     Ok(img)
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.3 content panel checks: every sticker, effect, transition, filter and
+// caption style must change the real preview and the real exported frames.
+// ---------------------------------------------------------------------------
+
+/// A project with `n` back-to-back clips of the same asset on video track 0.
+fn chain_project(
+    asset: &crate::model::Asset,
+    n: usize,
+    clip_dur: f64,
+    w: u32,
+    h: u32,
+    fps: u32,
+) -> Result<Project, String> {
+    let mut p = Project::new();
+    p.width = w;
+    p.height = h;
+    p.fps = fps;
+    let aid = p.add_asset(asset.clone());
+    for i in 0..n {
+        p.add_clip(0, aid, i as f64 * clip_dur, 0.0, clip_dur, 0.0)
+            .ok_or_else(|| format!("Could not place content-panel clip {i}"))?;
+    }
+    Ok(p)
+}
+
+/// Mean pixel difference between two preview frames rendered at the same time.
+fn preview_diff(preview: &mut PreviewEngine, with: &Project, without: &Project, at: f64, w: u32, h: u32) -> f64 {
+    let a = preview.render(with, at, w, h);
+    let b = preview.render(without, at, w, h);
+    frame_diff(&a, &b)
+}
+
+fn test_content_panels_checks(
+    tools: &MediaTools,
+    cache_dir: &Path,
+    work_dir: &Path,
+) -> Result<(bool, bool, bool, bool, bool), String> {
+    use crate::model::OverlayKind as OK;
+    const W: u32 = 320;
+    const H: u32 = 180;
+    const FPS: u32 = 20;
+    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 20 };
+
+    // Two tiny synthetic clips: a moving colour pattern and a solid blue one.
+    let a_clip = work_dir.join("sample-content-a.mp4");
+    if !a_clip.is_file() {
+        let s = a_clip.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=20", "-t", "1.4",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-an", &s,
+            ],
+        )?;
+    }
+    let b_clip = work_dir.join("sample-content-b.mp4");
+    if !b_clip.is_file() {
+        let s = b_clip.to_string_lossy().to_string();
+        run_ffmpeg(
+            tools,
+            &[
+                "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x2060e0:s=320x180:r=20", "-t", "1.4",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-an", &s,
+            ],
+        )?;
+    }
+    let a_asset = prepare_asset(tools, cache_dir, &a_clip)?;
+    let b_asset = prepare_asset(tools, cache_dir, &b_clip)?;
+    let mut preview = PreviewEngine::new(cache_dir);
+
+    let export = |tag: &str, p: &Project| -> Result<PathBuf, String> {
+        let out = work_dir.join(format!("selftest-content-{tag}.mp4"));
+        let _ = std::fs::remove_file(&out);
+        export_video(tools, p, opts, &out, |_, _| {})
+            .map_err(|e| format!("Content panel export '{tag}' failed: {e}"))?;
+        Ok(out)
+    };
+
+    // ================= EFFECTS (72) AND FILTERS (30) =================
+    let n_fx = crate::effects::EFFECTS.len().max(crate::filters::LOOKS.len());
+    let clip_dur = 0.5;
+    let base = chain_project(&a_asset, n_fx, clip_dur, W, H, FPS)?;
+    let base_out = export("fx-base", &base)?;
+    let idx: Vec<usize> = (0..n_fx).map(|i| ((i as f64 * clip_dur + 0.30) * FPS as f64).round() as usize).collect();
+    let base_frames = decode_sample_frames(tools, &base_out, W, H, &idx)?;
+
+    let mut fx_proj = base.clone();
+    for (i, e) in crate::effects::EFFECTS.iter().enumerate() {
+        let cid = fx_proj.tracks[0].clips[i].id;
+        if let Some(c) = fx_proj.clip_mut(cid) {
+            c.effect_id = e.id;
+            c.effect_intensity = 1.0;
+            c.effect_speed = 1.0;
+        }
+    }
+    let fx_out = export("fx", &fx_proj)?;
+    let fx_frames = decode_sample_frames(tools, &fx_out, W, H, &idx)?;
+    for (i, e) in crate::effects::EFFECTS.iter().enumerate() {
+        let d = raw_frame_diff(&fx_frames[i], &base_frames[i]);
+        if d < 0.25 {
+            return Err(format!("Effect '{}' did not change the exported frame (diff {d:.3}).", e.name));
+        }
+        let at = i as f64 * clip_dur + 0.30;
+        let pd = preview_diff(&mut preview, &fx_proj, &base, at, W, H);
+        if pd < 0.15 {
+            return Err(format!("Effect '{}' did not change the preview frame (diff {pd:.3}).", e.name));
+        }
+    }
+    let effects_ok = true;
+
+    let mut fl_proj = base.clone();
+    for (i, l) in crate::filters::LOOKS.iter().enumerate() {
+        let cid = fl_proj.tracks[0].clips[i].id;
+        if let Some(c) = fl_proj.clip_mut(cid) {
+            c.filter_id = l.id;
+            c.filter_strength = 1.0;
+        }
+    }
+    let fl_out = export("filters", &fl_proj)?;
+    let fl_frames = decode_sample_frames(tools, &fl_out, W, H, &idx[..crate::filters::LOOKS.len()])?;
+    for (i, l) in crate::filters::LOOKS.iter().enumerate() {
+        let d = raw_frame_diff(&fl_frames[i], &base_frames[i]);
+        if d < 0.25 {
+            return Err(format!("Filter '{}' did not change the exported frame (diff {d:.3}).", l.name));
+        }
+        let at = i as f64 * clip_dur + 0.30;
+        let pd = preview_diff(&mut preview, &fl_proj, &base, at, W, H);
+        if pd < 0.15 {
+            return Err(format!("Filter '{}' did not change the preview frame (diff {pd:.3}).", l.name));
+        }
+    }
+    let filters_ok = true;
+
+    // ================= TRANSITIONS (58) ON JOINS =================
+    let t_dur = 0.5;
+    let tr_len = 0.4;
+    let n_tr = crate::transitions::TRANSITIONS.len();
+    let mut tr_base = Project::new();
+    tr_base.width = W;
+    tr_base.height = H;
+    tr_base.fps = FPS;
+    let aid_a = tr_base.add_asset(a_asset.clone());
+    let aid_b = tr_base.add_asset(b_asset.clone());
+    for k in 0..=n_tr {
+        tr_base
+            .add_clip(0, if k % 2 == 0 { aid_a } else { aid_b }, k as f64 * t_dur, 0.0, t_dur, 0.0)
+            .ok_or_else(|| format!("Could not place transition clip {k}"))?;
+    }
+    let mut tr_proj = tr_base.clone();
+    for (i, t) in crate::transitions::TRANSITIONS.iter().enumerate() {
+        let k = i + 1;
+        let cid = tr_proj.tracks[0].clips[k].id;
+        if let Some(c) = tr_proj.clip_mut(cid) {
+            c.transition_in = t.id;
+            c.transition_dur = tr_len;
+        }
+    }
+    let tr_base_out = export("trans-base", &tr_base)?;
+    let tr_out = export("trans", &tr_proj)?;
+    let join_idx: Vec<usize> = (1..=n_tr).map(|k| ((k as f64 * t_dur) * FPS as f64).round() as usize).collect();
+    let tr_base_frames = decode_sample_frames(tools, &tr_base_out, W, H, &join_idx)?;
+    let tr_frames = decode_sample_frames(tools, &tr_out, W, H, &join_idx)?;
+    for (i, t) in crate::transitions::TRANSITIONS.iter().enumerate() {
+        let d = raw_frame_diff(&tr_frames[i], &tr_base_frames[i]);
+        if d < 0.5 {
+            return Err(format!("Transition '{}' did not render on the join in the exported MP4 (diff {d:.3}).", t.name));
+        }
+        let at = (i + 1) as f64 * t_dur;
+        let pd = preview_diff(&mut preview, &tr_proj, &tr_base, at, W, H);
+        if pd < 0.3 {
+            return Err(format!("Transition '{}' did not render on the join in the preview (diff {pd:.3}).", t.name));
+        }
+    }
+    let transitions_ok = true;
+
+    // ================= STICKERS (128) =================
+    let s_dur = 0.4;
+    let n_s = crate::stickers::STICKERS.len();
+    let st_base = chain_project(&a_asset, n_s, s_dur, W, H, FPS)?;
+    let mut st_proj = st_base.clone();
+    for (k, s) in crate::stickers::STICKERS.iter().enumerate() {
+        let oid = st_proj.add_overlay(OK::Sticker, "", StickerShape::Circle, k as f64 * s_dur, s_dur, 0.5, 0.5, 0.5);
+        if let Some(o) = st_proj.overlay_mut(oid) {
+            o.sticker = s.id;
+            o.tint = [255, 255, 255];
+            o.tint_amount = 0.0;
+        }
+    }
+    let st_base_out = export("st-base", &st_base)?;
+    let st_out = export("st", &st_proj)?;
+    let st_idx: Vec<usize> = (0..n_s).map(|k| ((k as f64 * s_dur + 0.2) * FPS as f64).round() as usize).collect();
+    let st_base_frames = decode_sample_frames(tools, &st_base_out, W, H, &st_idx)?;
+    let st_frames = decode_sample_frames(tools, &st_out, W, H, &st_idx)?;
+    for (k, s) in crate::stickers::STICKERS.iter().enumerate() {
+        let d = raw_frame_diff(&st_frames[k], &st_base_frames[k]);
+        if d < 0.25 {
+            return Err(format!("Sticker '{}' did not change the exported frame (diff {d:.3}).", s.name));
+        }
+        let at = k as f64 * s_dur + 0.2;
+        let pd = preview_diff(&mut preview, &st_proj, &st_base, at, W, H);
+        if pd < 0.15 {
+            return Err(format!("Sticker '{}' did not change the preview frame (diff {pd:.3}).", s.name));
+        }
+    }
+    let stickers_ok = true;
+
+    // ================= CAPTIONS (8 TEMPLATES) =================
+    let c_dur = 0.8;
+    let n_c = crate::captions::TEMPLATES.len();
+    let cap_base = chain_project(&a_asset, n_c, c_dur, W, H, FPS)?;
+    let mut cap_proj = cap_base.clone();
+    for (k, t) in crate::captions::TEMPLATES.iter().enumerate() {
+        let oid = cap_proj.add_overlay(OK::Caption, "Hello DogCut", StickerShape::Circle, k as f64 * c_dur, c_dur, 0.5, 0.85, 0.055);
+        if let Some(o) = cap_proj.overlay_mut(oid) {
+            crate::captions::apply_template(o, t.id);
+        }
+    }
+    let cap_base_out = export("cap-base", &cap_base)?;
+    let cap_out = export("cap", &cap_proj)?;
+    let cap_idx: Vec<usize> = (0..n_c).map(|k| ((k as f64 * c_dur + 0.4) * FPS as f64).round() as usize).collect();
+    let cap_base_frames = decode_sample_frames(tools, &cap_base_out, W, H, &cap_idx)?;
+    let cap_frames = decode_sample_frames(tools, &cap_out, W, H, &cap_idx)?;
+    for (k, t) in crate::captions::TEMPLATES.iter().enumerate() {
+        let d = raw_frame_diff(&cap_frames[k], &cap_base_frames[k]);
+        if d < 0.2 {
+            return Err(format!("Caption template '{}' did not appear in the exported MP4 (diff {d:.3}).", t.name));
+        }
+        let at = k as f64 * c_dur + 0.4;
+        let pd = preview_diff(&mut preview, &cap_proj, &cap_base, at, W, H);
+        if pd < 0.12 {
+            return Err(format!("Caption template '{}' did not appear in the preview (diff {pd:.3}).", t.name));
+        }
+    }
+    // One or two lines changes the rendered caption.
+    let mut one = cap_base.clone();
+    let oid = one.add_overlay(OK::Caption, "Hello DogCut friends", StickerShape::Circle, 0.0, 0.8, 0.5, 0.5, 0.09);
+    let mut two = one.clone();
+    if let Some(o) = one.overlay_mut(oid) {
+        o.caption_two_lines = false;
+    }
+    if let Some(o) = two.overlay_mut(oid) {
+        o.caption_two_lines = true;
+    }
+    let pd = preview_diff(&mut preview, &two, &one, 0.4, W, H);
+    if pd < 0.1 {
+        return Err(format!("Two-line caption did not change the frame (diff {pd:.3})."));
+    }
+    let captions_ok = true;
+
+    Ok((stickers_ok, effects_ok, transitions_ok, filters_ok, captions_ok))
 }
 
 /// 0.3.0: text style presets, bubble presets and text effects must change the
@@ -2132,6 +2395,8 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
     let (video_tools_ok, speed_tools_ok, audio_tools_ok, adjust_tools_ok) =
         test_video_tools_checks(tools, cache_dir, work_dir)?;
     let library_ok = test_project_library(cache_dir, work_dir, &asset)?;
+    let (content_stickers_ok, content_effects_ok, content_transitions_ok, content_filters_ok, content_captions_ok) =
+        test_content_panels_checks(tools, cache_dir, work_dir)?;
 
     Ok(SelfTestReport {
         import_ok: true,
@@ -2174,6 +2439,11 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         audio_tools_ok,
         adjust_tools_ok,
         library_ok,
+        content_stickers_ok,
+        content_effects_ok,
+        content_transitions_ok,
+        content_filters_ok,
+        content_captions_ok,
         no_console_ok: true,
         no_console_error: None,
         timings,
@@ -2189,7 +2459,7 @@ pub fn format_report(r: &SelfTestReport) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nvideo animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\ntext animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\nanimation easing, duration and keyframe blend: {}\nvideo tools (basic, remove BG, 7 mask shapes, mask controls): {}\nspeed slider, curves, pitch toggle and audio sync: {}\naudio tab (volume, fades, mute, noise reduction, voice, bass, treble, reverb): {}\nadjust tab (11 sliders change exported pixels): {}\nproject cards, cover pick, rename, duplicate, delete: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
+        "DogCut self-test\nimport: {}\npreview frames: {} / 60\npreview copy: {}p at {:.2} fps (JPEG q2, source frame rate up to 30 fps)\npreview PSNR vs source frame: {:.2} dB\nmemory after import: {:.1} MB\nmemory after preview: {:.1} MB\npeak memory (process): {:.1} MB\nexport 720p: {} ({:.1} MB file)\nexport 1080p (source match): {} ({:.1} MB file)\nexport video: {}x{} @ {:.2} fps, {:.2} Mbps\nexport quality vs source: PSNR {:.2} dB, SSIM {:.4} (H.264 CRF 16, preset medium)\noverlays export (text, caption, sticker, blur, contrast, speed, fade, scale): {}\ngreen screen removal export: {}\nsolid colour removal export: {}\nbackground removal export (edge-colour cutout): {}\nphoto import and colour removal export: {}\nwatermark removal exports (delogo, blur fill, clone fill): {}\nremove silent parts (threshold -40 dB, {:.2}s -> {:.2}s): {}\nempty project then add photo and music: {}\nlogo cutout (alpha corners, no white fringe): {}\ntext styles, bubbles and effects change exported pixels: {}\nkeyframe animation changes exported frames: {}\nvideo animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\ntext animation presets (24 In / 24 Out / 24 Loop) change exported frames: {}\nanimation easing, duration and keyframe blend: {}\nvideo tools (basic, remove BG, 7 mask shapes, mask controls): {}\nspeed slider, curves, pitch toggle and audio sync: {}\naudio tab (volume, fades, mute, noise reduction, voice, bass, treble, reverb): {}\nadjust tab (11 sliders change exported pixels): {}\nproject cards, cover pick, rename, duplicate, delete: {}\nstickers ({} vector stickers): every sticker changes preview and exported frames: {}\neffects ({} math effects): every effect changes preview and exported frames: {}\ntransitions ({} transitions): every transition renders on joins in preview and exported MP4: {}\nfilters ({} colour looks): every filter changes preview and exported pixels: {}\ncaptions ({} style templates): captions appear in the exported MP4 and each style changes pixels: {}\nno console window (no console attached, none appeared during export): {}\ntext, captions and stickers: {}\naction times (state change, no screen paint):\n{}\nRESULT: {}",
         if r.import_ok { "ok" } else { "failed" },
         r.preview_frames,
         r.proxy_height,
@@ -2229,6 +2499,16 @@ pub fn format_report(r: &SelfTestReport) -> String {
         if r.audio_tools_ok { "ok" } else { "failed" },
         if r.adjust_tools_ok { "ok" } else { "failed" },
         if r.library_ok { "ok" } else { "failed" },
+        crate::stickers::STICKERS.len(),
+        if r.content_stickers_ok { "ok" } else { "failed" },
+        crate::effects::EFFECTS.len(),
+        if r.content_effects_ok { "ok" } else { "failed" },
+        crate::transitions::TRANSITIONS.len(),
+        if r.content_transitions_ok { "ok" } else { "failed" },
+        crate::filters::LOOKS.len(),
+        if r.content_filters_ok { "ok" } else { "failed" },
+        crate::captions::TEMPLATES.len(),
+        if r.content_captions_ok { "ok" } else { "failed" },
         if r.no_console_ok {
             "ok".to_string()
         } else {
@@ -2261,6 +2541,20 @@ pub fn run_with_defaults(work_dir: Option<PathBuf>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Heavy export check for the 0.3.3 content panels. Run locally with
+    /// DOGCUT_CONTENT_TEST=1; Windows CI runs it through --self-test.
+    #[test]
+    fn content_panels_export_checks() {
+        if std::env::var("DOGCUT_CONTENT_TEST").ok().as_deref() != Some("1") {
+            return;
+        }
+        let tools = MediaTools::discover();
+        let cache = default_cache_dir();
+        let work = std::env::temp_dir().join("dogcut-content-test");
+        let _ = std::fs::create_dir_all(&work);
+        test_content_panels_checks(&tools, &cache, &work).expect("content panel export checks");
+    }
 
     #[test]
     fn parses_quality_lines() {
