@@ -18,19 +18,21 @@ jobs:
 
       - name: Fetch and verify the source archive
         run: |
-          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/src.tgz "https://envs.sh/txybbF3A.tgz"
-          echo "be59886cc07db3ca08e9e2d24727741eb5da902d6b9a868557c994c870f641c8  /tmp/src.tgz" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-delay 5 -o /tmp/src.tgz "https://envs.sh/d3ZUFUk5.tgz"
+          echo "a1334a66f7005c16c43ab626ab15183dab5dc687c19dff56010cae160b51bd43  /tmp/src.tgz" | sha256sum -c -
           tar -xzf /tmp/src.tgz -C .
-          rm -f .github/workflows/sync-source.yml
           grep -n 'version = "0.4.0"' Cargo.toml
           test -f dogcut-app/src/content_panels.rs
           test -f docs/shots/text-presets.jpg
+          git status --short | head -40
 
-      - name: Commit source to main
+      - name: Commit source to main (workflow files untouched)
         run: |
           git config user.name "DogCut Dev"
           git config user.email "dev@dogcut.local"
           git add -A
+          git reset -q -- .github/workflows || true
+          git diff --cached --name-only | grep -q 'content_panels.rs'
           git commit -m "DogCut 0.4.0: real text presets, softer icon UI, four app themes, 0.3.3 content panels [skip ci]"
           git push origin HEAD:main
 
