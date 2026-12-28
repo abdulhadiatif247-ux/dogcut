@@ -395,6 +395,37 @@ fn render_fx_clip(
 /// are read at full quality and the output keeps the source resolution and
 /// frame rate (unless a different size was chosen). No logo, no watermark and
 /// no metadata are added.
+/// Which option the installed FFmpeg uses to read a filter graph from a file.
+/// FFmpeg 7 and newer accept `-/filter_complex`. FFmpeg 9 removed the old
+/// `-filter_complex_script` name, while FFmpeg 5 and 6 only know the old name.
+/// Probe the binary once and remember the answer.
+fn filter_script_flag(ffmpeg: &Path) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static str>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock() {
+        if let Some(flag) = map.get(ffmpeg) {
+            return flag;
+        }
+    }
+    let flag = match hidden_command(ffmpeg).arg("-hide_banner").arg("-h").arg("full").output() {
+        Ok(out) => {
+            let help = String::from_utf8_lossy(&out.stdout);
+            if help.contains("-/filter_complex") {
+                "-/filter_complex"
+            } else {
+                "-filter_complex_script"
+            }
+        }
+        Err(_) => "-filter_complex_script",
+    };
+    if let Ok(mut map) = cache.lock() {
+        map.insert(ffmpeg.to_path_buf(), flag);
+    }
+    flag
+}
+
 pub fn build_export_command(
     tools: &MediaTools,
     project: &Project,
@@ -1013,8 +1044,21 @@ fn build_export_command_inner(
         args.push("anullsrc=r=48000:cl=stereo".into());
     }
 
-    args.push("-filter_complex".into());
-    args.push(filters.join(";"));
+    // Windows limits one command line to about 32k characters. Big projects
+    // (many clips, effects or stickers) need a long filter graph, so write it
+    // to a script file next to the temporary export files and pass the file.
+    let graph = filters.join(";");
+    if graph.len() > 1800 {
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let script = tmp_dir.join("dogcut-filters.txt");
+        std::fs::write(&script, &graph)
+            .map_err(|e| format!("Could not write the filter script: {e}"))?;
+        args.push(filter_script_flag(&tools.ffmpeg).to_string());
+        args.push(script.to_string_lossy().to_string());
+    } else {
+        args.push("-filter_complex".into());
+        args.push(graph);
+    }
     args.push("-map".into());
     args.push("[vout]".into());
     args.push("-map".into());
