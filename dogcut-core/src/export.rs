@@ -398,7 +398,7 @@ fn render_fx_clip(
 /// Which option the installed FFmpeg uses to read a filter graph from a file.
 /// FFmpeg 7 and newer accept `-/filter_complex`. FFmpeg 9 removed the old
 /// `-filter_complex_script` name, while FFmpeg 5 and 6 only know the old name.
-/// Probe the binary once and remember the answer.
+/// Test the binary with a tiny graph once and remember the answer.
 fn filter_script_flag(ffmpeg: &Path) -> &'static str {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
@@ -409,17 +409,31 @@ fn filter_script_flag(ffmpeg: &Path) -> &'static str {
             return flag;
         }
     }
-    let flag = match hidden_command(ffmpeg).arg("-hide_banner").arg("-h").arg("full").output() {
-        Ok(out) => {
-            let help = String::from_utf8_lossy(&out.stdout);
-            if help.contains("-/filter_complex") {
-                "-/filter_complex"
-            } else {
-                "-filter_complex_script"
-            }
+    let script = std::env::temp_dir().join(format!("dogcut-flag-check-{}.txt", std::process::id()));
+    let _ = std::fs::write(&script, "[0:a]anull[a]");
+    let works = |flag: &str| -> bool {
+        match hidden_command(ffmpeg)
+            .args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "anullsrc=d=0.05"])
+            .arg(flag)
+            .arg(&script)
+            .args(["-map", "[a]", "-f", "null", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(st) => st.success(),
+            Err(_) => false,
         }
-        Err(_) => "-filter_complex_script",
     };
+    let flag = if works("-/filter_complex") {
+        "-/filter_complex"
+    } else if works("-filter_complex_script") {
+        "-filter_complex_script"
+    } else {
+        "-/filter_complex"
+    };
+    let _ = std::fs::remove_file(&script);
     if let Ok(mut map) = cache.lock() {
         map.insert(ffmpeg.to_path_buf(), flag);
     }
