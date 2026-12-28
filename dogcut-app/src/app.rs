@@ -3269,10 +3269,16 @@ mod visual_tests {
         assert!(lum(theme::bg()) > 200.0, "White is light");
         theme::set_current(ThemeKind::LightAzure);
         let a = theme::bg();
-        assert!(a.b() > a.r(), "Light Azure must be blue-tinted");
+        assert!(a.b() >= a.r() + 60, "Light Azure must be clearly blue, not near white");
+        for surface in [theme::panel(), theme::panel_2(), theme::raised(), theme::hover(), theme::active(), theme::border_soft()] {
+            assert!(surface.b() >= surface.r() + 40, "every Light Azure surface must be blue-tinted");
+        }
         theme::set_current(ThemeKind::LightRose);
         let r = theme::bg();
-        assert!(r.r() > r.b() && r.r() > r.g(), "Light Rose must be pink-tinted");
+        assert!(r.r() >= r.b() + 25 && r.r() >= r.g() + 50, "Light Rose must be clearly pink, not near white");
+        for surface in [theme::panel(), theme::panel_2(), theme::raised(), theme::hover(), theme::active(), theme::border_soft()] {
+            assert!(surface.r() >= surface.b() + 15 && surface.r() > surface.g(), "every Light Rose surface must be pink-tinted");
+        }
         theme::set_current(ThemeKind::Black);
     }
 
@@ -3309,14 +3315,26 @@ mod visual_tests {
         let mut texes: HashMap<TextureId, Tex> = HashMap::new();
         for kind in ThemeKind::ALL {
             app.set_theme(&ctx, kind);
+            let slug = kind.label().to_lowercase().replace(' ', "-");
+            // Editor with the text panel open.
+            app.screen = Screen::Editor;
             let mut img = image::RgbaImage::new(w as u32, h as u32);
             for _ in 0..4 {
                 img = shot_frame(&ctx, &mut app, &mut texes, w, h);
             }
-            let name = format!("theme-{}.png", kind.label().to_lowercase().replace(' ', "-"));
-            let path = dir.join(&name);
+            let path = dir.join(format!("theme-{slug}.png"));
             img.save(&path).expect("save theme screenshot");
             println!("wrote {}", path.display());
+            // Home screen: start, new project and recent projects.
+            app.screen = Screen::Home;
+            let mut home = image::RgbaImage::new(w as u32, h as u32);
+            for _ in 0..4 {
+                home = shot_frame(&ctx, &mut app, &mut texes, w, h);
+            }
+            let hpath = dir.join(format!("home-{slug}.png"));
+            home.save(&hpath).expect("save home screenshot");
+            println!("wrote {}", hpath.display());
+            app.screen = Screen::Editor;
         }
         // Content panel shots in the default theme.
         app.set_theme(&ctx, ThemeKind::Black);

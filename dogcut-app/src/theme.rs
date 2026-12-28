@@ -6,7 +6,10 @@ use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
 use std::cell::Cell;
 
 // ----------------------------------------------------------------------
-// 0.4.0 themes: black (default), white, light azure and light rose.
+// 0.4.x themes: black (default), white, light azure and light rose.
+// 0.4.1: Light Azure and Light Rose are tinted on every surface. The colour
+// is a mix with more azure or pink than white, so the theme reads as blue or
+// pink at a glance.
 //
 // Every surface, panel, timeline, dialog, icon and text colour in DogCut
 // reads from the active palette, so a theme styles the whole app. The dark
@@ -67,8 +70,8 @@ impl ThemeKind {
         match self {
             ThemeKind::Black => Color32::from_rgb(24, 24, 26),
             ThemeKind::White => Color32::from_rgb(248, 248, 250),
-            ThemeKind::LightAzure => Color32::from_rgb(168, 210, 246),
-            ThemeKind::LightRose => Color32::from_rgb(246, 190, 210),
+            ThemeKind::LightAzure => Color32::from_rgb(126, 190, 240),
+            ThemeKind::LightRose => Color32::from_rgb(240, 130, 176),
         }
     }
 
@@ -125,36 +128,38 @@ const WHITE_PALETTE: Palette = Palette {
     bright: Color32::from_rgb(24, 24, 28),
 };
 
+// 0.4.1 Light Azure: mostly azure, a little white. Every surface is blue.
 const AZURE_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(231, 240, 250),
-    panel: Color32::from_rgb(240, 247, 254),
-    panel_2: Color32::from_rgb(247, 251, 255),
-    raised: Color32::from_rgb(223, 236, 249),
-    hover: Color32::from_rgb(212, 230, 247),
-    active: Color32::from_rgb(197, 221, 243),
-    border: Color32::from_rgb(194, 215, 236),
-    border_soft: Color32::from_rgb(213, 229, 244),
-    text: Color32::from_rgb(18, 32, 48),
-    text_2: Color32::from_rgb(72, 96, 122),
-    text_3: Color32::from_rgb(118, 141, 165),
-    on_primary: Color32::from_rgb(246, 251, 255),
-    bright: Color32::from_rgb(18, 32, 48),
+    bg: Color32::from_rgb(158, 208, 247),
+    panel: Color32::from_rgb(168, 214, 249),
+    panel_2: Color32::from_rgb(179, 221, 251),
+    raised: Color32::from_rgb(146, 199, 243),
+    hover: Color32::from_rgb(134, 191, 240),
+    active: Color32::from_rgb(118, 179, 236),
+    border: Color32::from_rgb(104, 162, 224),
+    border_soft: Color32::from_rgb(130, 184, 234),
+    text: Color32::from_rgb(10, 28, 56),
+    text_2: Color32::from_rgb(32, 62, 100),
+    text_3: Color32::from_rgb(48, 82, 120),
+    on_primary: Color32::from_rgb(240, 248, 255),
+    bright: Color32::from_rgb(10, 28, 56),
 };
 
+// 0.4.1 Light Rose: mostly pink, a little white. Every surface is pink.
 const ROSE_PALETTE: Palette = Palette {
-    bg: Color32::from_rgb(250, 235, 240),
-    panel: Color32::from_rgb(254, 242, 246),
-    panel_2: Color32::from_rgb(255, 248, 251),
-    raised: Color32::from_rgb(245, 226, 233),
-    hover: Color32::from_rgb(240, 215, 225),
-    active: Color32::from_rgb(232, 202, 215),
-    border: Color32::from_rgb(233, 205, 216),
-    border_soft: Color32::from_rgb(243, 221, 230),
-    text: Color32::from_rgb(48, 24, 34),
-    text_2: Color32::from_rgb(112, 80, 94),
-    text_3: Color32::from_rgb(156, 122, 136),
-    on_primary: Color32::from_rgb(255, 246, 250),
-    bright: Color32::from_rgb(48, 24, 34),
+    bg: Color32::from_rgb(246, 176, 208),
+    panel: Color32::from_rgb(248, 186, 216),
+    panel_2: Color32::from_rgb(251, 196, 224),
+    raised: Color32::from_rgb(243, 162, 199),
+    hover: Color32::from_rgb(241, 150, 191),
+    active: Color32::from_rgb(236, 136, 181),
+    border: Color32::from_rgb(224, 118, 166),
+    border_soft: Color32::from_rgb(233, 141, 185),
+    text: Color32::from_rgb(58, 16, 38),
+    text_2: Color32::from_rgb(98, 40, 70),
+    text_3: Color32::from_rgb(116, 58, 86),
+    on_primary: Color32::from_rgb(255, 242, 249),
+    bright: Color32::from_rgb(58, 16, 38),
 };
 
 thread_local! {

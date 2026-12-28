@@ -8,11 +8,15 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.0-windows-x64.zip`.
+1. Download `DogCut-0.4.1-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.1
+
+- **Clearer Light Azure and Light Rose themes.** Both themes were too pale and looked close to White. Now Light Azure is mostly azure with a little white, and Light Rose is mostly pink with a little white. Every surface is tinted: window background, panels, top bar, timeline, tool column, right sidebar, buttons, tiles, dialogs, menus and borders. Text, icons and selected states stay dark and readable on the tint. The theme picker and saving work as before. This release has the same features as 0.4.0.
 
 ## What is in 0.4.0
 
