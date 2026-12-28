@@ -1,0 +1,37 @@
+name: Sync source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download and verify source archive
+        run: |
+          set -euo pipefail
+          curl -fsSL -o src.tgz "https://envs.sh/2MbfYZKe.tgz"
+          echo "663c0750324df5e4cdcc3b059129d80fa568fa651ca251e90d9258e14ad0f0c3  src.tgz" | sha256sum -c -
+
+      - name: Unpack and commit source
+        run: |
+          set -euo pipefail
+          tar -xzf src.tgz
+          rm -f src.tgz
+          git config user.name "DogCut Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A
+          git commit -m "DogCut 0.4.1: clearer Light Azure and Light Rose themes, new theme and home screenshots [skip ci]"
+          git push
+
+      - name: Start Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run windows.yml --ref main
