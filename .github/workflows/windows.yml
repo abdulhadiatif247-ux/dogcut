@@ -90,7 +90,7 @@ jobs:
             throw "Found a shell, launcher or inherited console handle in the source"
           }
           $launchers = Get-ChildItem -Path .\* -Recurse -File -Include *.bat, *.cmd, *.vbs, *.ps1 |
-            Where-Object { $_.FullName -notmatch '\target\|\\.git\\' }
+            Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' }
           if ($launchers) {
             $launchers | ForEach-Object { Write-Host $_.FullName }
             throw "Found a script launcher file; DogCut must not use one"
@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.8-selftest-report
+          name: DogCut-0.4.9-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.8-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.9-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.8-windows-x64
-          path: dist/DogCut-0.4.8-windows-x64.zip
+          name: DogCut-0.4.9-windows-x64
+          path: dist/DogCut-0.4.9-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.8
-          name: DogCut 0.4.8 - Transitions, speed curves, Detach audio, Copy settings and My presets
+          tag_name: v0.4.9
+          name: DogCut 0.4.9 - Split screen layouts, audio tools, voiceover, frame/MP3/range export
           body: |
-            DogCut 0.4.8 for Windows x64. Everything from 0.4.7 is included, plus transitions and speed curves.
+            DogCut 0.4.9 for Windows x64. Everything from 0.4.8 is included, plus layouts, audio tools, voiceover and more export options.
 
-            - Transitions: a grid of 61 tiles including Fade, Dissolve, White Flash, Black Flash, Slide Left, Slide Right, Slide Up, Slide Down, Zoom In, Zoom Out, Circle and Rotate. Click a join on the timeline and click a tile, or drag a tile onto the join. A small icon and label sit on the join, and the Duration slider is in the panel. Preview and export render the same transition.
-            - Speed curves: Off, Montage, Hero (slow, fast, slow), Bullet (very slow around the middle), Jump (fast then normal) and Custom. Custom has 3 to 5 draggable points on the graph. A thin line on the clip shows the curve. Pitch stays normal, and the export follows the curve.
-            - Detach audio / Extract audio: right-click a video clip with sound. A new audio clip goes to an audio track below and keeps volume keys, fades, Ducking, speed curve and audio effects. The video clip goes silent.
-            - Copy settings and Paste settings: right-click a clip to copy Video, Speed, Animation, Adjust, Mask and Remove colour values to another clip.
-            - Save as my preset: right-click a text clip to save its style. Apply it from the My presets row in the Text > Style tab.
+            - Split screen layouts: the Layout tab has seven tiles (2 side by side, 2 stacked, 3 up, 3 down, 1 big + 2 small, 4 grid, 6 grid). Pick one and the clips from the selected point go into equal boxes with thin separators. Each box keeps its own Fit or Fill. Preview and export match.
+            - Stickers: Underline and Sparks added to the existing Stickers panel (130 code-drawn stickers). Size, Rotation, Opacity, Colour, animations and keyframes all work.
+            - Audio tools: Equalizer with Bass, Mid and Treble sliders, Normalize loudness button and Noise reduction strength slider. Values show in the Audio tab and export follows them.
+            - Voiceover: click the microphone icon on the timeline to record from the default mic. A live level meter and Stop button appear. Recording continues while the video plays; Stop adds the recording as an audio clip at the playhead.
+            - Export frame PNG, audio MP3 and Range only (In and Out points set on the timeline with the arrow buttons) from icon buttons in the Export window next to the normal Export button.
 
             Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.8-windows-x64.zip
+          files: dist/DogCut-0.4.9-windows-x64.zip
           fail_on_unmatched_files: true
