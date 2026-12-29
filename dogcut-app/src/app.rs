@@ -139,6 +139,8 @@ pub(crate) enum DragMode {
     Move,
     TrimLeft,
     TrimRight,
+    FadeIn,
+    FadeOut,
 }
 
 #[derive(Clone)]
@@ -150,6 +152,8 @@ pub(crate) struct DragState {
     pub origin_in: f64,
     pub origin_dur: f64,
     pub speed: f64,
+    /// Fade value when a fade handle drag started.
+    pub fade_origin: f32,
     pub before: Project,
 }
 
@@ -1782,6 +1786,37 @@ impl DogCutApp {
         self.auto_save();
     }
 
+    /// Value for a fade handle drag: `dt` is the pointer move in seconds.
+    /// Fade in grows to the right, fade out grows to the left, and both stop
+    /// at 45 percent of the clip length (the same cap the export uses).
+    pub(crate) fn fade_drag_value(origin: f32, dt: f32, duration: f64, fade_in: bool) -> f32 {
+        let maxf = (duration as f32 * 0.45).max(0.0);
+        let raw = if fade_in { origin + dt } else { origin - dt };
+        raw.clamp(0.0, maxf)
+    }
+
+    /// Change timeline zoom and keep the playhead in view. If the playhead
+    /// was on screen it stays at the same screen position; if it was off
+    /// screen the view scrolls to centre it.
+    pub(crate) fn set_timeline_zoom(&mut self, new_zoom: f32) {
+        let nz = new_zoom.clamp(4.0, 120.0);
+        let cw = if self.tl_content == Rect::NOTHING {
+            (self.last_timeline_width - 40.0).max(120.0)
+        } else {
+            self.tl_content.width().max(120.0)
+        };
+        let play_x = self.playhead as f32 * self.zoom - self.scroll_x;
+        let mut sx = self.playhead as f32 * nz - play_x;
+        if play_x < 0.0 || play_x > cw {
+            sx = self.playhead as f32 * nz - cw * 0.5;
+        }
+        let total = self.total_duration() as f32;
+        let max_scroll = ((total + 10.0) * nz - cw).max(0.0);
+        self.scroll_x = sx.clamp(0.0, max_scroll);
+        self.zoom = nz;
+        self.fit_pending = false;
+    }
+
     pub(crate) fn fit_timeline(&mut self) {
         let total = self.total_duration();
         let width = (self.last_timeline_width - 40.0).max(100.0);
@@ -1810,7 +1845,8 @@ impl DogCutApp {
     }
 
     pub(crate) fn snap_points(&self, ignore: Option<u64>) -> Vec<f64> {
-        let mut pts = vec![0.0, self.playhead];
+        // Timeline start, playhead, timeline end and every clip edge.
+        let mut pts = vec![0.0, self.playhead, self.total_duration()];
         for track in &self.project.tracks {
             for c in &track.clips {
                 if Some(c.id) == ignore {
@@ -3813,6 +3849,63 @@ mod visual_tests {
             img.save(&path).expect("save panel screenshot");
             println!("wrote {}", path.display());
         }
+    }
+
+    #[test]
+    fn fade_drag_clamps_to_45_percent() {
+        let v = DogCutApp::fade_drag_value(0.5, 1.0, 4.0, true);
+        assert!((v - 1.5).abs() < 1e-6);
+        let v = DogCutApp::fade_drag_value(0.5, -2.0, 4.0, true);
+        assert_eq!(v, 0.0);
+        // Fade out grows when the pointer moves left.
+        let v = DogCutApp::fade_drag_value(0.2, -0.6, 4.0, false);
+        assert!((v - 0.8).abs() < 1e-6);
+        // The cap is 45 percent of 4.0 seconds = 1.8 seconds.
+        let v = DogCutApp::fade_drag_value(1.0, 5.0, 4.0, true);
+        assert!((v - 1.8).abs() < 1e-5, "cap {v}");
+    }
+
+    #[test]
+    fn timeline_zoom_keeps_playhead_in_view() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let work = std::env::temp_dir().join("dogcut-zoom-test");
+        let _ = std::fs::create_dir_all(&work);
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        app.screen = Screen::Editor;
+        let mut p = dogcut_core::model::Project::new();
+        let aid = p.add_asset(dogcut_core::model::Asset {
+            id: 0,
+            name: "a.mp4".into(),
+            path: work.join("a.mp4"),
+            kind: dogcut_core::model::TrackKind::Video,
+            duration: 120.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "zoom-test".into(),
+            is_image: false,
+        });
+        p.add_clip(0, aid, 0.0, 0.0, 120.0, 1.0).unwrap();
+        app.project = p;
+        app.tl_content = egui::Rect::from_min_size(egui::Pos2::new(100.0, 500.0), egui::Vec2::new(800.0, 300.0));
+        app.zoom = 10.0;
+        app.playhead = 30.0;
+        app.scroll_x = 100.0;
+        // On screen at x = 200 in the content area; zoom in keeps it there.
+        app.set_timeline_zoom(20.0);
+        assert_eq!(app.zoom, 20.0);
+        let screen_x = app.playhead as f32 * app.zoom - app.scroll_x;
+        assert!((screen_x - 200.0).abs() < 1.0, "playhead moved to {screen_x}");
+        // Off screen right: zoom brings it back into view.
+        app.zoom = 10.0;
+        app.playhead = 100.0;
+        app.scroll_x = 0.0;
+        app.set_timeline_zoom(20.0);
+        let screen_x = app.playhead as f32 * app.zoom - app.scroll_x;
+        assert!((0.0..=800.0).contains(&screen_x), "playhead at {screen_x}");
     }
 }
 

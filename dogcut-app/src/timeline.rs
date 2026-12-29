@@ -52,33 +52,33 @@ impl DogCutApp {
                         self.auto_save();
                     }
                     ui.add_space(2.0);
-                    let snap_tip = if self.snap { "Snap on" } else { "Snap off" };
+                    let snap_tip = if self.snap { "Snap on: clips snap to playhead, clip edges and timeline ends" } else { "Snap off" };
                     if icon_button(ui, Icon::Snap, Vec2::splat(28.0), self.snap, snap_tip).clicked() {
                         self.snap = !self.snap;
                         self.status = if self.snap { "Snap on".into() } else { "Snap off".into() };
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, Icon::Fit, Vec2::splat(28.0), false, "Fit timeline").clicked() {
+                        if icon_button(ui, Icon::Fit, Vec2::splat(28.0), false, "Zoom to fit project").clicked() {
                             self.fit_timeline();
                         }
                         ui.add_space(2.0);
                         if icon_button(ui, Icon::Plus, Vec2::splat(28.0), false, "Zoom in timeline").clicked() {
-                            self.zoom = (self.zoom * 1.25).clamp(4.0, 120.0);
-                            self.fit_pending = false;
+                            let z = self.zoom * 1.25;
+                            self.set_timeline_zoom(z);
                         }
-                        let zoom_before = self.zoom;
+                        let mut z = self.zoom;
                         ui.spacing_mut().slider_width = 108.0;
                         ui.add(
-                            egui::Slider::new(&mut self.zoom, 4.0..=120.0)
+                            egui::Slider::new(&mut z, 4.0..=120.0)
                                 .show_value(false)
                                 .trailing_fill(true),
                         );
-                        if (self.zoom - zoom_before).abs() > 1e-4 {
-                            self.fit_pending = false;
+                        if (z - self.zoom).abs() > 1e-4 {
+                            self.set_timeline_zoom(z);
                         }
                         if icon_button(ui, Icon::Minus, Vec2::splat(28.0), false, "Zoom out timeline").clicked() {
-                            self.zoom = (self.zoom * 0.8).clamp(4.0, 120.0);
-                            self.fit_pending = false;
+                            let z = self.zoom * 0.8;
+                            self.set_timeline_zoom(z);
                         }
                     });
                 });
@@ -473,6 +473,8 @@ impl DogCutApp {
         let join_points = dogcut_core::transitions::join_points(&project);
         let join_defs = dogcut_core::transitions::joins(&project);
         let mut join_btn_hits: Vec<(u64, Rect)> = Vec::new();
+        // Fade handles: (clip id, 0 = fade in / 1 = fade out, hit rect).
+        let mut fade_hits: Vec<(u64, u8, Rect)> = Vec::new();
         let mouse = ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1000.0, -1000.0));
 
         // --- Video and audio tracks ---
@@ -654,6 +656,50 @@ impl DogCutApp {
                         );
                     }
                 }
+                // Fade handles: small white circles at the top ends of every
+                // audio and video clip. Drag them to set the fade length.
+                let max_fade = (clip.duration * 0.45) as f32;
+                let fi = clip.fade_in.clamp(0.0, max_fade);
+                let fo = clip.fade_out.clamp(0.0, max_fade);
+                let fade_painter = content_painter.with_clip_rect(content.intersect(lane).shrink(0.0));
+                let hy = rect.top() + 4.0;
+                if rect.width() > 20.0 {
+                    let in_x = (rect.left() + fi * self.zoom).clamp(rect.left() + 5.0, rect.right() - 5.0);
+                    let out_x = (rect.right() - fo * self.zoom).clamp(rect.left() + 5.0, rect.right() - 5.0);
+                    if fi > 0.001 {
+                        fade_painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(rect.left(), rect.top()),
+                                Pos2::new(in_x, rect.top()),
+                                Pos2::new(rect.left(), rect.bottom()),
+                            ],
+                            Color32::from_black_alpha(120),
+                            Stroke::NONE,
+                        ));
+                    }
+                    if fo > 0.001 {
+                        fade_painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                Pos2::new(rect.right(), rect.top()),
+                                Pos2::new(out_x, rect.top()),
+                                Pos2::new(rect.right(), rect.bottom()),
+                            ],
+                            Color32::from_black_alpha(120),
+                            Stroke::NONE,
+                        ));
+                    }
+                    for (side, hx) in [(0u8, in_x), (1u8, out_x)] {
+                        let c = Pos2::new(hx, hy);
+                        fade_painter.circle_filled(c, 4.4, shade(252, 252, 252));
+                        fade_painter.circle_stroke(c, 4.4, Stroke::new(1.1_f32, shade(22, 22, 24)));
+                        fade_hits.push((clip.id, side, Rect::from_center_size(c, Vec2::splat(18.0))));
+                    }
+                    if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                        if fade_hits.iter().any(|(cid, _, r)| *cid == clip.id && r.contains(pos)) && self.drag.is_none() {
+                            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        }
+                    }
+                }
                 // 0.3.3 join marker, transition band and the hover + button.
                 if kind == TrackKind::Video {
                     if let Some(&(_, jt)) = join_points.iter().find(|(cid, _)| *cid == clip.id) {
@@ -754,6 +800,11 @@ impl DogCutApp {
         // Playhead.
         let px = content_left + self.playhead as f32 * self.zoom - self.scroll_x;
         if px >= content_left - 0.5 && px <= content_right + 0.5 {
+            // Dark underlay keeps the playhead line visible over light clips.
+            content_painter.line_segment(
+                [Pos2::new(px, area.top() + 3.0), Pos2::new(px, area.bottom() - 2.0)],
+                Stroke::new(3.2_f32, shade(10, 10, 12)),
+            );
             content_painter.line_segment(
                 [Pos2::new(px, area.top() + 3.0), Pos2::new(px, area.bottom() - 2.0)],
                 Stroke::new(1.5_f32, text()),
@@ -818,6 +869,30 @@ impl DogCutApp {
                         self.toggle_track(ti, what);
                         self.scrub = false;
                         self.overlay_drag = None;
+                    } else if let Some(&(fc, side, _)) = fade_hits.iter().find(|(_, _, r)| r.contains(pos)) {
+                        self.pause();
+                        self.selected_clip = Some(fc);
+                        self.selected_overlay = None;
+                        self.overlay_drag = None;
+                        self.scrub = false;
+                        if self.project.clip_locked(fc) {
+                            self.drag = None;
+                            self.status = "Track is locked".into();
+                        } else if let Some(clip) = self.project.clip(fc).cloned() {
+                            let mode = if side == 0 { DragMode::FadeIn } else { DragMode::FadeOut };
+                            self.drag = Some(DragState {
+                                clip_id: fc,
+                                mode,
+                                press_x: pos.x,
+                                origin_start: clip.start,
+                                origin_in: clip.in_point,
+                                origin_dur: clip.duration,
+                                speed: clip.speed.max(0.1) as f64,
+                                fade_origin: if side == 0 { clip.fade_in } else { clip.fade_out },
+                                before: self.project.clone(),
+                            });
+                            self.drag_changed = false;
+                        }
                     } else if let Some(&(jc, _)) = join_btn_hits.iter().find(|(_, r)| r.contains(pos)) {
                         // 0.3.3: clicking a join button selects the join and
                         // opens the Transitions panel.
@@ -881,6 +956,7 @@ impl DogCutApp {
                                 origin_in: clip.in_point,
                                 origin_dur: clip.duration,
                                 speed: clip.speed.max(0.1) as f64,
+                                fade_origin: 0.0,
                                 before: self.project.clone(),
                             });
                             self.drag_changed = false;
@@ -952,7 +1028,7 @@ impl DogCutApp {
                 self.apply_drag(&drag, pos, &display, tracks_top + row_pitch, content_left);
                 match drag.mode {
                     DragMode::Move => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
-                    DragMode::TrimLeft | DragMode::TrimRight => {
+                    DragMode::TrimLeft | DragMode::TrimRight | DragMode::FadeIn | DragMode::FadeOut => {
                         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal)
                     }
                 }
@@ -1016,6 +1092,7 @@ impl DogCutApp {
                     }
                 }
             }
+            DragMode::FadeIn | DragMode::FadeOut => {}
         }
         if changed {
             self.dirty = true;
@@ -1038,6 +1115,41 @@ impl DogCutApp {
             return;
         };
         let mut changed = false;
+
+        // Fade handles drag horizontally: right lengthens the fade in, left
+        // lengthens the fade out. The value stops at 45 percent of the clip.
+        if matches!(drag.mode, DragMode::FadeIn | DragMode::FadeOut) {
+            let dt = (pos.x - drag.press_x) / self.zoom.max(0.1);
+            let val = Self::fade_drag_value(
+                drag.fade_origin,
+                dt,
+                drag.origin_dur,
+                matches!(drag.mode, DragMode::FadeIn),
+            );
+            if let Some(c) = self.project.clip_mut(drag.clip_id) {
+                if matches!(drag.mode, DragMode::FadeIn) {
+                    if (c.fade_in - val).abs() > 1e-6 {
+                        c.fade_in = val;
+                        changed = true;
+                    }
+                } else if (c.fade_out - val).abs() > 1e-6 {
+                    c.fade_out = val;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.dirty = true;
+                self.drag_changed = true;
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.sync_audio_if_playing();
+                self.status = format!(
+                    "{} {:.2}s",
+                    if matches!(drag.mode, DragMode::FadeIn) { "Fade in" } else { "Fade out" },
+                    val
+                );
+            }
+            return;
+        }
 
         match drag.mode {
             DragMode::Move => {
@@ -1148,6 +1260,7 @@ impl DogCutApp {
                     }
                 }
             }
+            DragMode::FadeIn | DragMode::FadeOut => {}
         }
 
         if changed {

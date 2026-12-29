@@ -90,7 +90,10 @@ impl DogCutApp {
                     },
                 };
 
-                // Icon tab strip at the top of the panel.
+                // Icon tab strip at the top of the panel. Clip tabs depend on
+                // the clip: Audio only appears when the file has sound, and
+                // there is no AI tab.
+                let mut clip_tabs: Vec<(InspectorTab, Icon, &str)> = Vec::new();
                 let tabs: &[(InspectorTab, Icon, &str)] = match mode {
                     Mode::Text(_) => &[
                         (InspectorTab::Text, Icon::Text, "Text"),
@@ -99,14 +102,22 @@ impl DogCutApp {
                         (InspectorTab::Tts, Icon::Tts, "Text to speech"),
                         (InspectorTab::Avatar, Icon::Avatar, "AI avatar"),
                     ],
-                    Mode::Clip(_) => &[
-                        (InspectorTab::Video, Icon::Video, "Video"),
-                        (InspectorTab::Audio, Icon::Audio, "Audio"),
-                        (InspectorTab::Speed, Icon::Speed, "Speed"),
-                        (InspectorTab::Animation, Icon::Animation, "Animation"),
-                        (InspectorTab::Adjust, Icon::Adjust, "Adjust"),
-                        (InspectorTab::Ai, Icon::Ai, "AI"),
-                    ],
+                    Mode::Clip(_) => {
+                        let has_audio = self
+                            .selected_clip
+                            .and_then(|id| self.project.clip(id))
+                            .and_then(|c| self.project.asset(c.asset_id))
+                            .map(|a| a.has_audio)
+                            .unwrap_or(false);
+                        clip_tabs.push((InspectorTab::Video, Icon::Video, "Video"));
+                        clip_tabs.push((InspectorTab::Speed, Icon::Speed, "Speed"));
+                        clip_tabs.push((InspectorTab::Animation, Icon::Animation, "Animation"));
+                        clip_tabs.push((InspectorTab::Adjust, Icon::Adjust, "Adjust"));
+                        if has_audio {
+                            clip_tabs.push((InspectorTab::Audio, Icon::Audio, "Audio"));
+                        }
+                        &clip_tabs
+                    }
                     Mode::Sticker(_) => &[
                         (InspectorTab::Video, Icon::Stickers, "Sticker"),
                         (InspectorTab::Animation, Icon::Animation, "Animation"),
@@ -1447,14 +1458,7 @@ impl DogCutApp {
                 ui.add_space(8.0);
                 divider(ui);
                 ui.add_space(6.0);
-                let header = egui::RichText::new("Fade to black")
-                    .size(11.5)
-                    .color(text_2());
-                egui::CollapsingHeader::new(header)
-                    .default_open(clip.fade_in > 0.001 || clip.fade_out > 0.001)
-                    .show(ui, |ui| {
-                        self.clip_fade_ui(ui, cid, &clip);
-                    });
+                self.clip_fade_ui(ui, cid, &clip);
             }
             InspectorTab::Adjust => {
                 self.adjust_tab_ui(ui, cid, &clip);
@@ -2079,7 +2083,7 @@ fn anim_sub_tabs(ui: &mut Ui, is_clip: bool, current: u8) -> Option<u8> {
             (0, Icon::ArrowLeft, "In"),
             (1, Icon::ArrowRight, "Out"),
             (2, Icon::Reset, "Loop"),
-            (3, Icon::Sparkle, "Mix"),
+            (3, Icon::Sparkle, "Combo"),
         ]
     } else {
         &[
@@ -2412,7 +2416,7 @@ impl DogCutApp {
     }
 
     fn clip_fade_ui(&mut self, ui: &mut Ui, cid: u64, clip: &dogcut_core::model::Clip) {
-        let max_fade = ((clip.duration * 0.45) as f32).clamp(0.05, 2.0);
+        let max_fade = ((clip.duration * 0.45) as f32).max(0.05);
         section_label(ui, "Fade");
         if let Some(v) = self.slider_row(ui, "Fade in", clip.fade_in.min(max_fade), 0.0..=max_fade, |v| format!("{v:.2}s")) {
             if let Some(c) = self.project.clip_mut(cid) {
@@ -2444,7 +2448,8 @@ impl DogCutApp {
             }
         });
         ui.add_space(4.0);
-        ui.label(small_label("Fade in and fade out go to black. It shows in the preview and in the export."));    }
+        ui.label(small_label("Fade in and fade out go to black. Drag the white dots on the clip ends too. Preview and export use the same fade."));
+    }
     // ------------------------------------------------------------------
     // 0.3.2 Video, Speed, Audio and Adjust panels
     // ------------------------------------------------------------------

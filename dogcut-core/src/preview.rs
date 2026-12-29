@@ -334,12 +334,16 @@ impl PreviewEngine {
 fn fade_factor(clip: &Clip, timeline_time: f64) -> f32 {
     let local = timeline_time - clip.start;
     let remaining = clip.end() - timeline_time;
+    // Same 45 percent cap as the export filters.
+    let cap = clip.duration as f32 * 0.45;
+    let fi = clip.fade_in.min(cap);
+    let fo = clip.fade_out.min(cap);
     let mut f = 1.0f32;
-    if clip.fade_in > 0.001 && local < clip.fade_in as f64 {
-        f = f.min((local / clip.fade_in as f64).clamp(0.0, 1.0) as f32);
+    if fi > 0.001 && local < fi as f64 {
+        f = f.min((local / fi as f64).clamp(0.0, 1.0) as f32);
     }
-    if clip.fade_out > 0.001 && remaining < clip.fade_out as f64 {
-        f = f.min((remaining / clip.fade_out as f64).clamp(0.0, 1.0) as f32);
+    if fo > 0.001 && remaining < fo as f64 {
+        f = f.min((remaining / fo as f64).clamp(0.0, 1.0) as f32);
     }
     f
 }

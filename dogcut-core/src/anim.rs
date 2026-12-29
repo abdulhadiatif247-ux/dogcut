@@ -455,8 +455,8 @@ pub fn video_in() -> &'static [FxDef; 24] {
             FxDef::new("Bounce").dy(BounceIn(-0.35, 2.5)).fade_in(0.10),
             FxDef::new("Slide left").dx(Lerp(-1.0, 0.0)).fade_in(0.14),
             FxDef::new("Slide right").dx(Lerp(1.0, 0.0)).fade_in(0.14),
-            FxDef::new("Slide top").dy(Lerp(-1.0, 0.0)).fade_in(0.14),
-            FxDef::new("Slide bottom").dy(Lerp(1.0, 0.0)).fade_in(0.14),
+            FxDef::new("Slide down").dy(Lerp(-1.0, 0.0)).fade_in(0.14),
+            FxDef::new("Slide up").dy(Lerp(1.0, 0.0)).fade_in(0.14),
             FxDef::new("Wipe left").wipe(1),
             FxDef::new("Wipe right").wipe(2),
             FxDef::new("Wipe up").wipe(3),
@@ -488,8 +488,8 @@ pub fn video_out() -> &'static [FxDef; 24] {
             FxDef::new("Bounce").dy(BounceTo(0.45, 2.5)).fade_out(0.12),
             FxDef::new("Slide left").dx(Lerp(0.0, -1.0)).fade_out(0.14),
             FxDef::new("Slide right").dx(Lerp(0.0, 1.0)).fade_out(0.14),
-            FxDef::new("Slide top").dy(Lerp(0.0, -1.0)).fade_out(0.14),
-            FxDef::new("Slide bottom").dy(Lerp(0.0, 1.0)).fade_out(0.14),
+            FxDef::new("Slide up").dy(Lerp(0.0, -1.0)).fade_out(0.14),
+            FxDef::new("Slide down").dy(Lerp(0.0, 1.0)).fade_out(0.14),
             FxDef::new("Wipe left").wipe(1),
             FxDef::new("Wipe right").wipe(2),
             FxDef::new("Wipe up").wipe(3),
@@ -880,4 +880,34 @@ mod tests {
         let b = eval_slot(d, 0.25, ease(1, 0.25), 0.5, false);
         assert!((a.zoom - b.zoom).abs() > 0.05, "easing did not change zoom: {} vs {}", a.zoom, b.zoom);
     }
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn required_basic_animations_exist() {
+        let vin: Vec<&str> = video_in().iter().map(|d| d.name).collect();
+        let vout: Vec<&str> = video_out().iter().map(|d| d.name).collect();
+        for want in ["Fade in", "Zoom in", "Zoom out", "Slide left", "Slide right", "Slide up", "Slide down"] {
+            assert!(vin.contains(&want), "video in missing {want}");
+        }
+        for want in ["Fade out", "Zoom in", "Zoom out", "Slide left", "Slide right", "Slide up", "Slide down"] {
+            assert!(vout.contains(&want), "video out missing {want}");
+        }
+        let tin: Vec<&str> = text_in().iter().map(|d| d.name).collect();
+        let tout: Vec<&str> = text_out().iter().map(|d| d.name).collect();
+        for want in ["Fade in", "Pop up", "Slide in left", "Typewriter"] {
+            assert!(tin.contains(&want), "text in missing {want}");
+        }
+        for want in ["Fade out", "Pop out", "Slide out left"] {
+            assert!(tout.contains(&want), "text out missing {want}");
+        }
+        assert!(COMBOS.len() >= 8);
+        for (name, i, o) in COMBOS {
+            assert!(!name.is_empty());
+            assert!(i < 24 && o < 24);
+        }
+    }
+}
 }
