@@ -16,6 +16,25 @@ use std::hash::{Hash, Hasher};
 /// The embedded Ubuntu-Light font. Used when no system font is picked.
 pub const FONT_BYTES: &[u8] = include_bytes!("../../assets/Ubuntu-Light.ttf");
 
+/// 0.4.11 fonts bundled with the app. No system fonts are needed.
+pub const BUNDLED_FONTS: [(&str, &[u8]); 9] = [
+    ("Bebas Neue", include_bytes!("../../assets/fonts/BebasNeue-Regular.ttf")),
+    ("Montserrat", include_bytes!("../../assets/fonts/Montserrat.ttf")),
+    ("Oswald", include_bytes!("../../assets/fonts/Oswald.ttf")),
+    ("Playfair", include_bytes!("../../assets/fonts/PlayfairDisplay.ttf")),
+    ("Lobster", include_bytes!("../../assets/fonts/Lobster-Regular.ttf")),
+    ("Pacifico", include_bytes!("../../assets/fonts/Pacifico-Regular.ttf")),
+    ("Caveat", include_bytes!("../../assets/fonts/Caveat.ttf")),
+    ("Roboto Mono", include_bytes!("../../assets/fonts/RobotoMono.ttf")),
+    ("Press Start", include_bytes!("../../assets/fonts/PressStart2P-Regular.ttf")),
+];
+
+/// 0.4.11 bundled font bytes for a path like "bundled:Montserrat".
+pub fn bundled_font_bytes(key: &str) -> Option<&'static [u8]> {
+    let name = key.strip_prefix("bundled:").unwrap_or(key);
+    BUNDLED_FONTS.iter().find(|(n, _)| *n == name).map(|(_, b)| *b)
+}
+
 // ---------------------------------------------------------------------------
 // Preset tables
 // ---------------------------------------------------------------------------
@@ -697,11 +716,13 @@ pub fn apply_style_preset(ov: &mut Overlay, id: u32) {
     ov.shadow_color = p.shadow_color;
     ov.shadow_offset = p.shadow_off;
     ov.shadow_blur = p.shadow_blur;
-    ov.font_path.clear();
-    ov.font_name.clear();
+    // Keep a bundled font the user picked. Only a system font hint changes it.
     if let Some((name, path)) = hint_font(p.font_hint) {
         ov.font_path = path;
         ov.font_name = name;
+    } else if !ov.font_path.starts_with("bundled:") {
+        ov.font_path.clear();
+        ov.font_name.clear();
     }
 }
 
@@ -1043,6 +1064,8 @@ fn load_font(path: &str) -> Option<std::rc::Rc<fontdue::Font>> {
         }
         let bytes: Vec<u8> = if path.is_empty() {
             FONT_BYTES.to_vec()
+        } else if let Some(b) = bundled_font_bytes(path) {
+            b.to_vec()
         } else {
             std::fs::read(path).ok()?
         };
@@ -2856,5 +2879,22 @@ mod tests {
         let f2 = render_overlay_frame(&ov, 1.0, 480, 270);
         assert_ne!(f0.as_raw(), f1.as_raw());
         assert_ne!(f1.as_raw(), f2.as_raw());
+    }
+}
+
+#[cfg(test)]
+mod bundled_font_tests {
+    use super::*;
+
+    #[test]
+    fn all_bundled_fonts_parse_and_draw_letters() {
+        assert!(BUNDLED_FONTS.len() >= 8);
+        for (name, bytes) in BUNDLED_FONTS.iter() {
+            let font = fontdue::Font::from_bytes(*bytes, fontdue::FontSettings::default())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (m, _) = font.rasterize('A', 48.0);
+            assert!(m.advance_width > 1.0, "{name} has no A glyph");
+            assert!(load_font(&format!("bundled:{name}")).is_some());
+        }
     }
 }

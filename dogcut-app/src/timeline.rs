@@ -344,6 +344,98 @@ impl DogCutApp {
         }
     }
 
+    /// 0.4.11: right-click easing menu for a clip keyframe diamond.
+    pub(crate) fn kf_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((cid, ki, pos)) = self.kf_menu else {
+            return;
+        };
+        let Some(clip) = self.project.clip(cid).cloned() else {
+            self.kf_menu = None;
+            return;
+        };
+        if ki >= clip.keyframes.len() {
+            self.kf_menu = None;
+            return;
+        }
+        let cur = clip.keyframes[ki].easing;
+        let screen = ctx.screen_rect();
+        let menu_pos = Pos2::new(
+            pos.x.min(screen.right() - 200.0).max(6.0),
+            pos.y.min(screen.bottom() - 230.0).max(6.0),
+        );
+        let mut act: Option<i32> = None;
+        let area = egui::Area::new(egui::Id::new("dogcut_kf_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu_pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0_f32, border()))
+                    .rounding(Rounding::same(7.0))
+                    .inner_margin(Margin::same(5.0))
+                    .show(ui, |ui| {
+                        ui.set_width(180.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(egui::RichText::new("Keyframe easing").size(10.0).color(text_3()).strong());
+                        for e in 0..=4u8 {
+                            let icon = if cur == e { Icon::Check } else { Icon::Diamond };
+                            if icon_menu_row(ui, icon, dogcut_core::model::easing_name(e), "") {
+                                act = Some(e as i32);
+                            }
+                        }
+                        ui.separator();
+                        if icon_menu_row(ui, Icon::Trash, "Delete keyframe", "") {
+                            act = Some(-1);
+                        }
+                    });
+            });
+        if let Some(a) = act {
+            self.kf_menu = None;
+            if self.project.clip_locked(cid) {
+                self.status = "Track is locked".into();
+                return;
+            }
+            if a < 0 {
+                self.push_undo();
+                let removed = self
+                    .project
+                    .clip_mut(cid)
+                    .map(|c| ki < c.keyframes.len() && {
+                        c.keyframes.remove(ki);
+                        true
+                    })
+                    .unwrap_or(false);
+                if removed {
+                    self.after_clip_live_edit();
+                    self.status = "Keyframe removed".into();
+                } else {
+                    self.undo.pop();
+                }
+            } else {
+                self.push_undo();
+                let mut ok = false;
+                if let Some(c) = self.project.clip_mut(cid) {
+                    if let Some(k) = c.keyframes.get_mut(ki) {
+                        k.easing = a as u8;
+                        ok = true;
+                    }
+                }
+                if ok {
+                    self.after_clip_live_edit();
+                    self.status = format!("Keyframe easing: {}", dogcut_core::model::easing_name(a as u8));
+                } else {
+                    self.undo.pop();
+                }
+            }
+        } else {
+            let pointer = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(Pos2::ZERO);
+            let clicked_out = ctx.input(|i| i.pointer.primary_pressed()) && !area.response.rect.contains(pointer);
+            if clicked_out || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.kf_menu = None;
+            }
+        }
+    }
+
     fn draw_timeline(&mut self, ui: &mut Ui) {
         let project = self.project.clone();
         let avail = ui.available_size();
@@ -893,6 +985,16 @@ impl DogCutApp {
                             if here { shade(255, 255, 255) } else { shade(250, 206, 100) },
                             Stroke::new(1.0_f32, shade(22, 22, 24)),
                         ));
+                        if k.easing != 0 {
+                            // 0.4.11 curve icon: this keyframe has easing.
+                            let arc = vec![
+                                Pos2::new(c.x - 4.0, c.y - 5.0),
+                                Pos2::new(c.x - 1.5, c.y - 9.0),
+                                Pos2::new(c.x + 1.5, c.y - 9.5),
+                                Pos2::new(c.x + 4.0, c.y - 5.0),
+                            ];
+                            content_painter.add(egui::Shape::line(arc, Stroke::new(1.3_f32, shade(120, 220, 255))));
+                        }
                         kf_hits.push((clip.id, ki, Rect::from_center_size(c, Vec2::splat(16.0))));
                     }
                 }
@@ -1046,12 +1148,11 @@ impl DogCutApp {
                     } else if let Some(&(kc, ki, _)) = kf_hits.iter().find(|(_, _, r)| r.contains(pos)) {
                         self.pause();
                         self.selected_clip = Some(kc);
+                        self.selected_clips = vec![kc];
                         self.selected_overlay = None;
                         self.clip_menu = None;
                         self.overlay_menu = None;
-                        if let Some(t) = self.project.clip(kc).and_then(|c| c.keyframes.get(ki)).map(|k| k.time) {
-                            self.remove_clip_keyframe(kc, t);
-                        }
+                        self.kf_menu = Some((kc, ki, pos));
                     } else if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
                         self.pause();
                         self.selected_clip = Some(hit.clip_id);
@@ -1073,6 +1174,7 @@ impl DogCutApp {
         } else if pressed {
             self.clip_menu = None;
             self.overlay_menu = None;
+            self.kf_menu = None;
         }
 
         if pressed {

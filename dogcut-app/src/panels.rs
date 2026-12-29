@@ -186,6 +186,8 @@ impl DogCutApp {
             ui.label(egui::RichText::new(format!("Preparing {} file(s)...", self.pending_imports)).size(11.0).color(text_2()));
         }
         ui.add_space(6.0);
+        self.sound_fx_row(ui);
+        ui.add_space(6.0);
         section_label(ui, "Audio files");
         let assets: Vec<Asset> = self
             .project
@@ -195,6 +197,70 @@ impl DogCutApp {
             .cloned()
             .collect();
         self.asset_list(ui, assets, "No audio files yet. Import a song or voice file. It is added to an audio track.");
+    }
+
+    /// 0.4.11 sound effects row: code-made effects with preview play and add.
+    fn sound_fx_row(&mut self, ui: &mut Ui) {
+        section_label(ui, "Sound effects");
+        ui.label(
+            egui::RichText::new("Code-made sounds. Play to hear, click the card to add at the playhead.")
+                .size(10.5)
+                .color(text_3()),
+        );
+        ui.add_space(2.0);
+        let mut play_id: Option<usize> = None;
+        let mut add_id: Option<usize> = None;
+        ScrollArea::horizontal().id_salt("sound_fx_row").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for (i, def) in dogcut_core::sfx::SOUND_FX.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(86.0, 56.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    let hot = resp.hovered();
+                    rr_fill(&p, rect, 7.0, if hot { shade(38, 38, 41) } else { shade(26, 26, 28) });
+                    rr_stroke(&p, rect, 7.0, Stroke::new(1.0_f32, if hot { border() } else { border_soft() }));
+                    p.text(
+                        Pos2::new(rect.left() + 8.0, rect.top() + 10.0),
+                        Align2::LEFT_TOP,
+                        truncate_name(def.name, 11),
+                        FontId::new(11.0, egui::FontFamily::Proportional),
+                        text(),
+                    );
+                    p.text(
+                        Pos2::new(rect.left() + 8.0, rect.bottom() - 10.0),
+                        Align2::LEFT_BOTTOM,
+                        format!("{:.2}s", def.seconds),
+                        FontId::new(9.5, egui::FontFamily::Proportional),
+                        text_3(),
+                    );
+                    let pr = Rect::from_center_size(Pos2::new(rect.right() - 17.0, rect.top() + 17.0), Vec2::splat(20.0));
+                    let presp = ui.interact(pr, ui.id().with(("sfx_play", i)), Sense::click());
+                    rr_fill(&p, pr, 10.0, if presp.hovered() { shade(64, 64, 68) } else { shade(42, 42, 46) });
+                    let tri = vec![
+                        Pos2::new(pr.center().x - 3.0, pr.center().y - 4.5),
+                        Pos2::new(pr.center().x + 4.5, pr.center().y),
+                        Pos2::new(pr.center().x - 3.0, pr.center().y + 4.5),
+                    ];
+                    p.add(egui::Shape::convex_polygon(tri, text(), Stroke::NONE));
+                    if presp.clicked() {
+                        play_id = Some(i);
+                    } else if resp.clicked() {
+                        add_id = Some(i);
+                    }
+                    if resp.hovered() || presp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    resp.on_hover_text(format!("Add {} at the playhead", def.name));
+                    presp.on_hover_text(format!("Play {}", def.name));
+                }
+            });
+        });
+        if let Some(i) = play_id {
+            self.preview_sfx(i);
+        }
+        if let Some(i) = add_id {
+            self.add_sfx(i);
+        }
     }
 
     fn overlay_text_tab(&mut self, ui: &mut Ui, kind: OverlayKind) {

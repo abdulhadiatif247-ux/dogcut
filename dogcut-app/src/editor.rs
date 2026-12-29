@@ -33,6 +33,7 @@ impl DogCutApp {
         self.timeline_panel(ctx);
         self.clip_menu(ctx);
         self.overlay_menu(ctx);
+        self.kf_menu_ui(ctx);
         self.tool_column(ctx);
         if self.tool_panel_visible {
             self.tool_panel(ctx);

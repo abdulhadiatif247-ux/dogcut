@@ -8,11 +8,18 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.10-windows-x64.zip`.
+1. Download `DogCut-0.4.11-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.11
+
+- Keyframe easing: each clip keyframe has an easing choice: Linear, Ease in, Ease out, Ease in and out, and Hold. Right-click a diamond on the timeline to pick it. A small curve icon marks eased diamonds. Preview and export use the choice, and the project saves it.
+- Drag on the preview: with a clip selected, the preview shows a thin outline with corner handles and a rotate handle at the top. Drag inside to move, drag a corner to scale, drag the top handle to rotate. The values go into Position, Scale and Rotation fields, so keyframes still work.
+- Text panel: a font row with nine fonts stored in the app files, plus Letter spacing, Line spacing, Stroke width and colour, Background box colour and padding, and Align left, centre and right. The 36 presets still work.
+- Sound effects: Whoosh, Pop, Click, Riser, Impact, Boom, Camera shutter, Twinkle, Buzzer and Typing. Each is made by code, has a short preview play button, and clicking it adds a short audio clip at the playhead on a free audio track.
 
 ## What is in 0.4.10
 
@@ -300,3 +307,4 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.8: transitions draggable onto timeline joins with Dissolve, Circle and Rotate added; speed curve graph with 3 to 5 draggable points and Hero, Bullet and Jump presets drawn on clips, pitch kept normal in export; right-click Detach audio and Extract audio; Copy settings and Paste settings; Save as my preset for text with a My presets row.
 0.4.9: split screen layouts with seven tiles and thin separators in preview and export; Underline and Sparks stickers (130 total); Equalizer Bass, Mid and Treble plus Normalize loudness button and Noise reduction strength slider; voiceover recording with microphone icon, live level meter and Stop; export frame PNG, audio MP3 and In-to-Out range from the Export window.
 0.4.10: audio mixer with Mute, Solo, Volume, live level and Master LUFS; drag-box multi-select, move, delete, copy, ripple delete and saved markers; project settings for resolution, frame rate and background colour; Stabilize and Sharpen clip tools in preview and export.
+0.4.11: keyframe easing menu with curve icon in preview and export; preview drag outline with corner and rotate handles; text panel with nine bundled fonts and spacing, stroke, background and align controls; code-made sound effects row with preview play and add at playhead.

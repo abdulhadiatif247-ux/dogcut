@@ -126,6 +126,33 @@ pub struct ClipKeyframe {
     pub opacity: f32,
     #[serde(default = "one")]
     pub volume: f32,
+    /// 0.4.11 easing for the segment that starts at this keyframe:
+    /// 0 linear, 1 ease in, 2 ease out, 3 ease in and out, 4 hold.
+    #[serde(default)]
+    pub easing: u8,
+}
+
+/// 0.4.11 keyframe easing curve for u in 0..1.
+pub fn ease_u(easing: u8, u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    match easing {
+        1 => u * u,
+        2 => 1.0 - (1.0 - u) * (1.0 - u),
+        3 => u * u * (3.0 - 2.0 * u),
+        4 => 0.0,
+        _ => u,
+    }
+}
+
+/// 0.4.11 names for the easing menu.
+pub fn easing_name(easing: u8) -> &'static str {
+    match easing {
+        1 => "Ease in",
+        2 => "Ease out",
+        3 => "Ease in and out",
+        4 => "Hold",
+        _ => "Linear",
+    }
 }
 
 /// True when a clip counts as voice for Ducking: its file name says voice, or
@@ -387,7 +414,7 @@ impl Clip {
             let (a, b) = (w[0], w[1]);
             if local >= a.time && local <= b.time {
                 let span = (b.time - a.time).max(1e-9);
-                let u = ((local - a.time) / span) as f32;
+                let u = ease_u(a.easing, ((local - a.time) / span) as f32);
                 let (pa, pb) = (pick(a), pick(b));
                 return (
                     pa.0 + (pb.0 - pa.0) * u,
@@ -415,7 +442,8 @@ impl Clip {
             return i;
         }
         let (x, y, scale, rotation, opacity, volume) = self.state_at(t);
-        self.keyframes.push(ClipKeyframe { time: t, x, y, scale, rotation, opacity, volume });
+        let easing = self.keyframes.last().map(|k| k.easing).unwrap_or(0);
+        self.keyframes.push(ClipKeyframe { time: t, x, y, scale, rotation, opacity, volume, easing });
         self.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
         self.keyframes.iter().position(|k| (k.time - t).abs() < 1e-9).unwrap_or(0)
     }
@@ -1937,5 +1965,41 @@ mod test_0410 {
         let c = back.clip(cid).unwrap();
         assert!((c.stabilize - 0.4).abs() < 1e-6);
         assert!((c.sharpen - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keyframe_easing_changes_the_value_curve() {
+        let mut p = Project::new();
+        let aid = p.add_asset(Asset {
+            id: 0,
+            name: "k.mp4".into(),
+            path: std::path::PathBuf::from("k.mp4"),
+            kind: TrackKind::Video,
+            duration: 4.0,
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "k".into(),
+            is_image: false,
+        });
+        let vid = p.tracks.iter().position(|t| t.kind == TrackKind::Video).unwrap();
+        let cid = p.add_clip(vid, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        let c = p.clip_mut(cid).unwrap();
+        c.keyframes.push(ClipKeyframe { time: 0.0, x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, volume: 1.0, easing: 0 });
+        c.keyframes.push(ClipKeyframe { time: 2.0, x: 1.0, y: 0.0, scale: 1.0, rotation: 0.0, opacity: 1.0, volume: 1.0, easing: 0 });
+        assert!((c.state_at(1.0).0 - 0.5).abs() < 1e-4);
+        c.keyframes[0].easing = 4; // hold
+        assert!((c.state_at(1.0).0 - 0.0).abs() < 1e-4);
+        c.keyframes[0].easing = 1; // ease in
+        assert!((c.state_at(1.0).0 - 0.25).abs() < 1e-4);
+        c.keyframes[0].easing = 2; // ease out
+        assert!((c.state_at(1.0).0 - 0.75).abs() < 1e-4);
+        c.keyframes[0].easing = 3; // ease in and out
+        assert!((c.state_at(1.0).0 - 0.5).abs() < 1e-4);
+        assert!((c.state_at(0.5).0 - 0.15625).abs() < 1e-4);
+        let js = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&js).unwrap();
+        assert_eq!(back.clip(cid).unwrap().keyframes[0].easing, 3);
     }
 }

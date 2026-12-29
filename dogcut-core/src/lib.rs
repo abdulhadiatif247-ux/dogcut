@@ -24,6 +24,7 @@ pub mod audio;
 pub mod export;
 pub mod keyer;
 pub mod layouts;
+pub mod sfx;
 pub mod library;
 pub mod media;
 pub mod model;

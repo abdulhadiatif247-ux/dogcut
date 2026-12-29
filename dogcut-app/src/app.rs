@@ -202,6 +202,23 @@ pub(crate) struct CanvasOverlayDrag {
     pub before: Project,
 }
 
+/// 0.4.11 drag on the preview for the selected clip: move, scale or rotate.
+#[derive(Clone)]
+pub(crate) struct ClipDragState {
+    pub clip_id: u64,
+    /// 1 move, 2 scale (corner), 3 rotate (top handle).
+    pub mode: u8,
+    pub press: Pos2,
+    pub canvas: Rect,
+    pub center: Pos2,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub origin_scale: f32,
+    pub origin_rot: f32,
+    pub before: Project,
+    pub moved: bool,
+}
+
 pub(crate) struct PreviewJob {
     pub seq: u64,
     pub key: (u64, u64),
@@ -399,6 +416,8 @@ pub struct DogCutApp {
     pub(crate) selected_overlay: Option<u64>,
     pub(crate) overlay_drag: Option<OverlayDrag>,
     pub(crate) canvas_overlay_drag: Option<CanvasOverlayDrag>,
+    pub(crate) clip_drag: Option<ClipDragState>,
+    pub(crate) kf_menu: Option<(u64, usize, Pos2)>,
     pub(crate) overlay_hits: Vec<(u64, Rect)>,
     // 0.3.3 content panels.
     pub(crate) sticker_search: String,
@@ -595,6 +614,8 @@ impl DogCutApp {
             selected_overlay: None,
             overlay_drag: None,
             canvas_overlay_drag: None,
+            clip_drag: None,
+            kf_menu: None,
             overlay_hits: Vec::new(),
             sticker_search: String::new(),
             sticker_cat: 0,
@@ -3382,6 +3403,111 @@ impl DogCutApp {
             }
             Ok(_) => self.status = "Recording was too short. The voiceover was not added.".into(),
             Err(e) => self.status = e,
+        }
+    }
+
+    /// 0.4.11: write the code-made sound effect WAV into the app cache and
+    /// copy it to the asset audio cache so the mixer, preview and export can
+    /// read it like any imported audio file.
+    fn ensure_sfx_asset(&mut self, id: usize) -> Option<(Asset, PathBuf, f64)> {
+        let def = dogcut_core::sfx::SOUND_FX.get(id)?;
+        let name = def.name;
+        let dir = self.cache_dir.join("sfx");
+        let raw = dir.join(format!("sfx-{id}.wav"));
+        let samples = dogcut_core::sfx::render(id);
+        if !raw.is_file() {
+            dogcut_core::sfx::save_wav(&raw, &samples).ok()?;
+        }
+        let dur = samples.len() as f64 / 2.0 / dogcut_core::sfx::SFX_RATE as f64;
+        let key = dogcut_core::media::cache_key_for(&raw);
+        let cached = dogcut_core::media::asset_cache_dir(&self.cache_dir, &key).join("audio.wav");
+        if !cached.is_file() {
+            if let Some(parent) = cached.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(&raw, &cached);
+        }
+        let asset = Asset {
+            id: 0,
+            name: format!("SFX {name}"),
+            path: raw.clone(),
+            kind: TrackKind::Audio,
+            duration: dur,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+            cache_key: key,
+            is_image: false,
+        };
+        Some((asset, raw, dur))
+    }
+
+    /// 0.4.11: short preview play of one code-made sound effect.
+    pub(crate) fn preview_sfx(&mut self, id: usize) {
+        let Some((asset, raw, dur)) = self.ensure_sfx_asset(id) else {
+            self.status = "Could not make the sound effect".into();
+            return;
+        };
+        self.pause();
+        let Ok(wav) = dogcut_core::audio::PcmWav::open(&raw) else {
+            self.status = "Could not read the sound effect".into();
+            return;
+        };
+        let mut tmp = Project::new();
+        let aid = tmp.add_asset(asset);
+        let Some(ti) = tmp.tracks.iter().position(|t| t.kind == TrackKind::Audio) else { return };
+        let _ = tmp.add_clip(ti, aid, 0.0, 0.0, dur, 1.0);
+        let mut bank = dogcut_core::audio::AudioBank::new();
+        bank.insert(aid, std::sync::Arc::new(wav));
+        let mix = dogcut_core::audio::TimelineAudio::from_project(&tmp, &bank);
+        self.audio.play(mix);
+        self.status = format!("Playing {}", dogcut_core::sfx::SOUND_FX[id].name);
+    }
+
+    /// 0.4.11: add a code-made sound effect at the playhead on a free audio track.
+    pub(crate) fn add_sfx(&mut self, id: usize) {
+        let Some((mut asset, _raw, dur)) = self.ensure_sfx_asset(id) else {
+            self.status = "Could not make the sound effect".into();
+            return;
+        };
+        self.pause();
+        self.push_undo();
+        let at = self.playhead.max(0.0);
+        // Reuse an asset with the same file so the media list stays short.
+        let aid = if let Some(a) = self.project.assets.iter().find(|a| a.path == asset.path).cloned() {
+            a.id
+        } else {
+            asset.id = 0;
+            self.project.add_asset(asset)
+        };
+        let mut chosen: Option<usize> = None;
+        for (ti, t) in self.project.tracks.iter().enumerate() {
+            if t.kind != TrackKind::Audio || t.hidden || t.locked {
+                continue;
+            }
+            let free = !t.clips.iter().any(|c| at < c.end() - 1e-6 && at + dur > c.start + 1e-6);
+            if free {
+                chosen = Some(ti);
+                break;
+            }
+        }
+        let ti = chosen.unwrap_or_else(|| self.project.add_track(TrackKind::Audio));
+        if let Some(cid) = self.project.add_clip(ti, aid, at, 0.0, dur, 1.0) {
+            self.selected_clip = Some(cid);
+            self.selected_clips = vec![cid];
+            self.selected_track = Some(ti);
+            self.selected_overlay = None;
+            self.load_audio_for(aid);
+            self.after_clip_live_edit();
+            self.status = format!(
+                "{} added at {}",
+                dogcut_core::sfx::SOUND_FX[id].name,
+                crate::theme::format_time(at)
+            );
+        } else {
+            self.undo.pop();
+            self.status = "Could not add the sound effect".into();
         }
     }
 

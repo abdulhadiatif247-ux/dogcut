@@ -283,9 +283,31 @@ impl DogCutApp {
     }
 
     fn text_basic_subtab(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
-        // Font picker.
+        // 0.4.11 bundled font row: nine fonts stored in the app's own files.
+        section_label(ui, "Font");
+        let mut pick_bundled: Option<&'static str> = None;
+        ScrollArea::horizontal().id_salt("text_font_row").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (name, _) in art::BUNDLED_FONTS.iter() {
+                    let key = format!("bundled:{name}");
+                    if chip_button(ui, name, ov.font_path == key).clicked() {
+                        pick_bundled = Some(name);
+                    }
+                }
+            });
+        });
+        if let Some(name) = pick_bundled {
+            self.edit_overlay(oid, true, |o| {
+                o.font_path = format!("bundled:{name}");
+                o.font_name = name.to_string();
+                o.font_style = 0;
+            });
+        }
+        ui.add_space(2.0);
+        // Font picker for system fonts.
         ui.horizontal(|ui| {
-            ui.label(label_text("Font"));
+            ui.label(label_text("System font"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let name = if ov.font_name.is_empty() { "System" } else { ov.font_name.as_str() };
                 if chip_button(ui, &truncate_name(name, 16), self.font_picker_open).clicked() {
@@ -409,13 +431,13 @@ impl DogCutApp {
         let mut set_char: Option<f32> = None;
         let mut set_line: Option<f32> = None;
         ui.horizontal(|ui| {
-            ui.label(label_text("Character"));
+            ui.label(label_text("Letter spacing"));
             let mut c = ov.char_spacing;
             if ui.add(egui::DragValue::new(&mut c).range(-5.0..=30.0).speed(0.1).max_decimals(1)).changed() {
                 set_char = Some(c);
             }
             ui.add_space(6.0);
-            ui.label(label_text("Line"));
+            ui.label(label_text("Line spacing"));
             let mut l = ov.line_spacing;
             if ui.add(egui::DragValue::new(&mut l).range(-5.0..=20.0).speed(0.1).max_decimals(1)).changed() {
                 set_line = Some(l);
@@ -829,14 +851,14 @@ impl DogCutApp {
             self.edit_overlay(oid, true, |o| o.stroke_enabled = !o.stroke_enabled);
         }
         if ov.stroke_enabled {
-            self.slider_field(ui, "Width", ov.stroke_width, 1.0..=24.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.stroke_width = v));
+            self.slider_field(ui, "Stroke width", ov.stroke_width, 1.0..=24.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.stroke_width = v));
             self.color_picker_block(ui, oid, ov.stroke_color, ColorField::Stroke);
         }
 
         // --- Background ---
         let mut bg_toggle = false;
         ui.horizontal(|ui| {
-            if check_row(ui, "Background", ov.bg_enabled) {
+            if check_row(ui, "Background box", ov.bg_enabled) {
                 bg_toggle = true;
             }
         });
@@ -846,7 +868,7 @@ impl DogCutApp {
         if ov.bg_enabled {
             self.color_picker_block(ui, oid, ov.bg_color, ColorField::Bg);
             self.slider_field(ui, "Background opacity", ov.bg_opacity * 100.0, 0.0..=100.0, "{:.0}%", |s, v| s.edit_overlay(oid, false, |o| o.bg_opacity = v / 100.0));
-            self.slider_field(ui, "Padding", ov.bg_padding, 0.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.bg_padding = v));
+            self.slider_field(ui, "Background padding", ov.bg_padding, 0.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.bg_padding = v));
             self.slider_field(ui, "Corner radius", ov.bg_radius, 0.0..=60.0, "{:.0}", |s, v| s.edit_overlay(oid, false, |o| o.bg_radius = v));
         }
 

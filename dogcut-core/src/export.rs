@@ -1815,7 +1815,15 @@ fn kf_expr(clip: &crate::model::Clip, var: &str, get: impl Fn(&crate::model::Cli
         let (a, b) = (ks[i], ks[i + 1]);
         let span = (b.time - a.time).max(1e-6);
         let (va, vb) = (get(a), get(b));
-        let seg = format!("({va:.6}+({vb:.6}-{va:.6})*(({var})-{:.6})/{span:.6})", a.time);
+        let u = format!("(({var})-{:.6})/{span:.6}", a.time);
+        let prog = match a.easing {
+            1 => format!("({u})*({u})"),
+            2 => format!("(1-(1-({u}))*(1-({u})))"),
+            3 => format!("(3*({u})*({u})-2*({u})*({u})*({u}))"),
+            4 => "0".to_string(),
+            _ => u,
+        };
+        let seg = format!("({va:.6}+({vb:.6}-{va:.6})*{prog})");
         expr = format!("if(lt({var},{:.6}),{seg},{expr})", b.time);
     }
     let first = ks[0];

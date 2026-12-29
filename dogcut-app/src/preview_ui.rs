@@ -1,4 +1,4 @@
-use crate::app::{truncate_name, CanvasOverlayDrag, DogCutApp};
+use crate::app::{truncate_name, CanvasOverlayDrag, ClipDragState, DogCutApp};
 use crate::theme::*;
 use crate::icons::{draw_icon, Icon};
 use dogcut_core::model::WatermarkMode;
@@ -313,6 +313,30 @@ impl DogCutApp {
                         );
                     }
                 }
+                // 0.4.11 selected clip outline, corner handles and rotate handle.
+                let gizmo_on = !self.crop_mode
+                    && !self.box_draw_mode
+                    && !self.pick_color_mode
+                    && self.selected_overlay.is_none();
+                let gizmo = if gizmo_on {
+                    self.selected_clip.and_then(|cid| clip_gizmo(canvas, &self.project, cid, self.playhead))
+                } else {
+                    None
+                };
+                if let Some(g) = &gizmo {
+                    let op = ui.painter().with_clip_rect(canvas);
+                    for i in 0..4 {
+                        op.line_segment([g.corners[i], g.corners[(i + 1) % 4]], Stroke::new(1.3_f32, Color32::from_white_alpha(225)));
+                    }
+                    op.line_segment([g.top_mid, g.rot_handle], Stroke::new(1.2_f32, Color32::from_white_alpha(220)));
+                    op.circle_filled(g.rot_handle, 5.5, Color32::WHITE);
+                    op.circle_stroke(g.rot_handle, 5.5, Stroke::new(1.0_f32, shade(20, 20, 22)));
+                    for corner in g.corners {
+                        let hr = Rect::from_center_size(corner, Vec2::splat(9.0));
+                        rr_fill(&op, hr, 2.0, Color32::WHITE);
+                        rr_stroke(&op, hr, 2.0, Stroke::new(1.0_f32, shade(20, 20, 22)));
+                    }
+                }
                 if self.box_draw_mode {
                     let op = ui.painter().with_clip_rect(clip_rect);
                     op.text(
@@ -510,6 +534,157 @@ impl DogCutApp {
                             self.timed("Pick key colour", |s| s.finish_pick_color(rgb));
                         }
                     }
+                } else if let Some(g) = gizmo {
+                    // 0.4.11 drag inside to move, corner to scale, top handle to rotate.
+                    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                    let down = ui.ctx().input(|i| i.pointer.primary_down());
+                    let inside = |pos: Pos2| -> bool {
+                        let dx = pos.x - g.center.x;
+                        let dy = pos.y - g.center.y;
+                        let (sn, cs) = g.rot.to_radians().sin_cos();
+                        let lx = dx * cs + dy * sn;
+                        let ly = -dx * sn + dy * cs;
+                        lx.abs() <= g.hw && ly.abs() <= g.hh
+                    };
+                    if canvas_resp.drag_started() {
+                        if let Some(pos) = pointer {
+                            let near_rot = pos.distance(g.rot_handle) < 16.0;
+                            let near_corner = g.corners.iter().any(|p| p.distance(pos) < 16.0);
+                            let mode = if near_rot {
+                                3u8
+                            } else if near_corner {
+                                2
+                            } else if inside(pos) {
+                                1
+                            } else {
+                                0
+                            };
+                            if mode != 0 {
+                                self.pause();
+                                if let Some(c) = self.project.clip(g.cid).cloned() {
+                                    let local = (self.playhead - c.start).clamp(0.0, c.duration.max(0.0));
+                                    let st = c.state_at(local);
+                                    self.clip_drag = Some(ClipDragState {
+                                        clip_id: g.cid,
+                                        mode,
+                                        press: pos,
+                                        canvas,
+                                        center: g.center,
+                                        origin_x: st.0,
+                                        origin_y: st.1,
+                                        origin_scale: st.2,
+                                        origin_rot: st.3,
+                                        before: self.project.clone(),
+                                        moved: false,
+                                    });
+                                    self.selected_clip = Some(g.cid);
+                                    self.selected_clips = vec![g.cid];
+                                }
+                            }
+                        }
+                    }
+                    if let Some(cd) = self.clip_drag.clone() {
+                        if let (true, Some(pos)) = (down, pointer) {
+                            let mut changed = false;
+                            let playhead = self.playhead;
+                            if let Some(c) = self.project.clip_mut(cd.clip_id) {
+                                let local = (playhead - c.start).clamp(0.0, c.duration.max(0.0));
+                                let has_keys = !c.keyframes.is_empty();
+                                match cd.mode {
+                                    1 => {
+                                        let nx = (cd.origin_x + (pos.x - cd.press.x) / cd.canvas.width().max(1.0)).clamp(-1.0, 1.0);
+                                        let ny = (cd.origin_y + (pos.y - cd.press.y) / cd.canvas.height().max(1.0)).clamp(-1.0, 1.0);
+                                        if has_keys {
+                                            let i = c.set_keyframe_at(local);
+                                            let k = &mut c.keyframes[i];
+                                            if (k.x - nx).abs() > 1e-5 || (k.y - ny).abs() > 1e-5 {
+                                                k.x = nx;
+                                                k.y = ny;
+                                                changed = true;
+                                            }
+                                        } else if (c.pos_x - nx).abs() > 1e-5 || (c.pos_y - ny).abs() > 1e-5 {
+                                            c.pos_x = nx;
+                                            c.pos_y = ny;
+                                            changed = true;
+                                        }
+                                    }
+                                    2 => {
+                                        let d0 = cd.press.distance(cd.center).max(4.0);
+                                        let d1 = pos.distance(cd.center).max(4.0);
+                                        let ns = (cd.origin_scale * (d1 / d0)).clamp(0.05, 4.0);
+                                        if has_keys {
+                                            let i = c.set_keyframe_at(local);
+                                            let k = &mut c.keyframes[i];
+                                            if (k.scale - ns).abs() > 1e-5 {
+                                                k.scale = ns;
+                                                changed = true;
+                                            }
+                                        } else if (c.scale - ns).abs() > 1e-5 {
+                                            c.scale = ns;
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        let a0 = (cd.press.y - cd.center.y).atan2(cd.press.x - cd.center.x);
+                                        let a1 = (pos.y - cd.center.y).atan2(pos.x - cd.center.x);
+                                        let nr = cd.origin_rot + (a1 - a0).to_degrees();
+                                        let nr = ((nr + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+                                        if has_keys {
+                                            let i = c.set_keyframe_at(local);
+                                            let k = &mut c.keyframes[i];
+                                            if (k.rotation - nr).abs() > 1e-4 {
+                                                k.rotation = nr;
+                                                changed = true;
+                                            }
+                                        } else if (c.rotation - nr).abs() > 1e-4 {
+                                            c.rotation = nr;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if changed {
+                                if let Some(state) = self.clip_drag.as_mut() {
+                                    state.moved = true;
+                                }
+                                self.dirty = true;
+                                self.preview_rev = self.preview_rev.wrapping_add(1);
+                            }
+                            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                        } else {
+                            let cd = self.clip_drag.take().unwrap_or(cd);
+                            if cd.moved {
+                                if self.undo.len() >= 50 {
+                                    self.undo.remove(0);
+                                }
+                                self.undo.push(cd.before.clone());
+                                self.redo.clear();
+                                self.dirty = true;
+                                self.auto_save();
+                                self.status = match cd.mode {
+                                    1 => "Moved clip on preview",
+                                    2 => "Scaled clip on preview",
+                                    _ => "Rotated clip on preview",
+                                }
+                                .into();
+                            }
+                        }
+                    } else if canvas_resp.hovered() {
+                        if let Some(pos) = pointer {
+                            let near_rot = pos.distance(g.rot_handle) < 16.0;
+                            let near_corner = g.corners.iter().any(|p| p.distance(pos) < 16.0);
+                            if near_rot || near_corner || inside(pos) {
+                                ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                            } else {
+                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                            }
+                            if canvas_resp.clicked() && !inside(pos) && !near_rot && !near_corner {
+                                self.timed("Play", |s| s.toggle_play(ctx));
+                            }
+                        }
+                    } else if canvas_resp.clicked() {
+                        self.timed("Play", |s| s.toggle_play(ctx));
+                    }
                 } else {
                     let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
                     let down = ui.ctx().input(|i| i.pointer.primary_down());
@@ -705,6 +880,59 @@ impl DogCutApp {
                 );
             });
     }
+}
+
+/// 0.4.11 geometry of the selected clip on the preview canvas.
+struct ClipGizmo {
+    cid: u64,
+    center: Pos2,
+    hw: f32,
+    hh: f32,
+    rot: f32,
+    corners: [Pos2; 4],
+    top_mid: Pos2,
+    rot_handle: Pos2,
+}
+
+fn clip_gizmo(canvas: Rect, project: &dogcut_core::model::Project, cid: u64, playhead: f64) -> Option<ClipGizmo> {
+    let clip = project.clip(cid)?;
+    if playhead < clip.start || playhead >= clip.end() {
+        return None;
+    }
+    if clip.layout_cell[2] > 0.001 || clip.layout_cell[3] > 0.001 {
+        return None;
+    }
+    let asset = project.asset(clip.asset_id)?;
+    if asset.kind != dogcut_core::model::TrackKind::Video {
+        return None;
+    }
+    let mut aw = asset.width.max(1) as f32;
+    let mut ah = asset.height.max(1) as f32;
+    if clip.rotate90 % 2 == 1 {
+        std::mem::swap(&mut aw, &mut ah);
+    }
+    let local = (playhead - clip.start).clamp(0.0, clip.duration.max(0.0));
+    let xf = clip.state_at(local);
+    let fx = dogcut_core::anim::clip_fx(clip, local);
+    let fit = if clip.fit {
+        (canvas.width() / aw).min(canvas.height() / ah)
+    } else {
+        (canvas.width() / aw).max(canvas.height() / ah)
+    };
+    let mult = xf.2.clamp(0.05, 4.0) * fx.zoom;
+    let hw = (aw * fit * mult * fx.sx.max(0.004) * 0.5).max(1.0);
+    let hh = (ah * fit * mult * fx.sy.max(0.004) * 0.5).max(1.0);
+    let center = Pos2::new(
+        canvas.center().x + (xf.0 + fx.dx) * canvas.width(),
+        canvas.center().y + (xf.1 + fx.dy) * canvas.height(),
+    );
+    let rot = xf.3 + fx.rot;
+    let (sn, cs) = rot.to_radians().sin_cos();
+    let at = |lx: f32, ly: f32| Pos2::new(center.x + lx * cs - ly * sn, center.y + lx * sn + ly * cs);
+    let corners = [at(-hw, -hh), at(hw, -hh), at(hw, hh), at(-hw, hh)];
+    let top_mid = at(0.0, -hh);
+    let rot_handle = at(0.0, -hh - 24.0);
+    Some(ClipGizmo { cid, center, hw, hh, rot, corners, top_mid, rot_handle })
 }
 
 fn preview_icon_button(
