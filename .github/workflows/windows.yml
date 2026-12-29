@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.11-selftest-report
+          name: DogCut-0.4.12-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.11-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.12-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,26 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.11-windows-x64
-          path: dist/DogCut-0.4.11-windows-x64.zip
+          name: DogCut-0.4.12-windows-x64
+          path: dist/DogCut-0.4.12-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.11
-          name: DogCut 0.4.11 - Keyframe easing, preview drag handles, text controls, sound effects
+          tag_name: v0.4.12
+          name: DogCut 0.4.12 - Media library, Replace clip, beat markers, batch export, templates
           body: |
-            DogCut 0.4.11 for Windows x64. Everything from 0.4.10 is included, plus keyframe easing, preview drag handles, more text controls and code-made sound effects.
+            DogCut 0.4.12 for Windows x64. Everything from 0.4.11 is included, plus a better media library, Replace clip, beat markers, batch export and project templates.
 
-            - Keyframe easing: right-click a clip keyframe diamond on the timeline and pick Linear, Ease in, Ease out, Ease in and out, or Hold. Eased diamonds show a small curve icon. Preview and export use the curve and the project saves it.
-            - Drag on the preview: with a clip selected, drag inside its outline to move it, drag a corner handle to scale it, and drag the top handle to rotate it. Values go into Position, Scale and Rotation, and keyframes still work.
-            - Text controls: a row of nine bundled fonts stored in the app files, Letter spacing, Line spacing, Stroke width and colour, Background box colour and padding, and Align left, centre and right. All 36 presets still work.
-            - Sound effects: Whoosh, Pop, Click, Riser, Impact, Boom, Camera shutter, Twinkle, Buzzer and Typing. Each is made by code, has a preview play button, and clicking it adds a short audio clip at the playhead on a free audio track.
+            - Media library: Import folder adds every video, photo and audio file in a folder at once. Search box, Favorites star and filter, sort by Name, Date or Length, and a small filmstrip on each video card.
+            - Replace clip: right-click a clip on the timeline and pick Replace clip. The clip keeps its place, length, trims, speed, keyframes, animation, filters and effects.
+            - Beat markers: on an audio clip click Detect beats in the Audio tab. Plain math puts blue B flags on the ruler. Toggle Snap to beats to snap clips and the playhead.
+            - Batch export: add several In/Out ranges with + Add range, then export them all in one run as name_01.mp4, name_02.mp4 and so on in one folder.
+            - Project templates: Save template keeps tracks, text styles, transitions and settings but asks for media again. Templates show as cards on the start screen next to Recent projects.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.11-windows-x64.zip
+          files: dist/DogCut-0.4.12-windows-x64.zip
           fail_on_unmatched_files: true
