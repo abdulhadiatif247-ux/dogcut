@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.10-selftest-report
+          name: DogCut-0.4.11-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.10-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.11-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,26 +131,26 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.10-windows-x64
-          path: dist/DogCut-0.4.10-windows-x64.zip
+          name: DogCut-0.4.11-windows-x64
+          path: dist/DogCut-0.4.11-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.10
-          name: DogCut 0.4.10 - Audio mixer, multi-select, ripple delete, markers, project settings, stabilize and sharpen
+          tag_name: v0.4.11
+          name: DogCut 0.4.11 - Keyframe easing, preview drag handles, text controls, sound effects
           body: |
-            DogCut 0.4.10 for Windows x64. Everything from 0.4.9 is included, plus the audio mixer, timeline multi-select, ripple delete, markers, project settings, stabilize and sharpen.
+            DogCut 0.4.11 for Windows x64. Everything from 0.4.10 is included, plus keyframe easing, preview drag handles, more text controls and code-made sound effects.
 
-            - Audio mixer: the Mixer icon opens a small panel with one strip per audio track (name, Mute, Solo, Volume slider, live level bar) and a Master strip with volume and a LUFS loudness readout. Values save with the project and the export follows them.
-            - Timeline: drag a box on empty timeline space to select several clips, then move, delete or copy them together. Ripple delete removes a clip and closes the gap. Markers: press M to add a flag at the playhead, click a flag to jump, right-click to delete; markers save with the project.
-            - Project settings: resolution presets (1080x1920, 1920x1080, 1080x1080, 720x1280, 1280x720 and Custom), frame rate 24, 25, 30, 50, 60, and background colour. Canvas, preview and export use them.
-            - Video tools: Stabilize (plain math motion smoothing, strength slider) and Sharpen (amount slider) in the clip inspector. Both show in the preview and the export.
+            - Keyframe easing: right-click a clip keyframe diamond on the timeline and pick Linear, Ease in, Ease out, Ease in and out, or Hold. Eased diamonds show a small curve icon. Preview and export use the curve and the project saves it.
+            - Drag on the preview: with a clip selected, drag inside its outline to move it, drag a corner handle to scale it, and drag the top handle to rotate it. Values go into Position, Scale and Rotation, and keyframes still work.
+            - Text controls: a row of nine bundled fonts stored in the app files, Letter spacing, Line spacing, Stroke width and colour, Background box colour and padding, and Align left, centre and right. All 36 presets still work.
+            - Sound effects: Whoosh, Pop, Click, Riser, Impact, Boom, Camera shutter, Twinkle, Buzzer and Typing. Each is made by code, has a preview play button, and clicking it adds a short audio clip at the playhead on a free audio track.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.10-windows-x64.zip
+          files: dist/DogCut-0.4.11-windows-x64.zip
           fail_on_unmatched_files: true
