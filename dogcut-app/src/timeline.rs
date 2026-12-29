@@ -29,6 +29,12 @@ impl DogCutApp {
                     if icon_button(ui, Icon::Trash, Vec2::splat(28.0), false, "Delete selected clip (Del)").clicked() {
                         self.timed("Delete clip", |s| s.delete_selection());
                     }
+                    if icon_button(ui, Icon::SplitAll, Vec2::splat(28.0), false, "Split all unlocked tracks at playhead").clicked() {
+                        self.timed("Split all", |s| s.split_all_at_playhead());
+                    }
+                    if icon_button(ui, Icon::Duplicate, Vec2::splat(28.0), false, "Duplicate selected clip (Ctrl+D)").clicked() {
+                        self.duplicate_selected();
+                    }
                     ui.add_space(2.0);
                     if icon_button(ui, Icon::Undo, Vec2::splat(28.0), false, "Undo (Ctrl+Z)").clicked() {
                         self.undo();

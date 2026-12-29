@@ -180,6 +180,7 @@ impl PreviewEngine {
             }
         }
 
+        let mut bg_painted = false;
         for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
             let clip = track
                 .clips
@@ -202,6 +203,11 @@ impl PreviewEngine {
             let frame_no = (source_time * fps).floor().max(0.0) as usize;
             let Some(mut frame) = index.decode(frame_no) else { continue };
 
+            if frame.dimensions().0 == 0 || frame.dimensions().1 == 0 {
+                continue;
+            }
+            // Source crop, flip and quarter turns, same order as the export.
+            frame = apply_source_xform(clip, frame);
             let (iw, ih) = frame.dimensions();
             if iw == 0 || ih == 0 {
                 continue;
@@ -254,6 +260,28 @@ impl PreviewEngine {
                 }
             }
 
+            // Canvas background behind Fit bars: blurred copy (default), a
+            // plain colour or black. Only the first Fit picture paints it.
+            if clip.fit && !bg_painted {
+                match project.bg_mode {
+                    1 => {
+                        let rgb = project.bg_color;
+                        for px in canvas.pixels_mut() {
+                            *px = image::Rgba([rgb[0], rgb[1], rgb[2], 255]);
+                        }
+                    }
+                    2 => {
+                        for px in canvas.pixels_mut() {
+                            *px = image::Rgba([0, 0, 0, 255]);
+                        }
+                    }
+                    _ => {
+                        let back = blurred_backdrop(&frame, width, height);
+                        blit(&mut canvas, &back, 0, 0, 1.0, 0);
+                    }
+                }
+                bg_painted = true;
+            }
             // Per-clip Fit keeps the whole picture with bars; Fill covers the
             // canvas and centre-crops the overflow, like CapCut.
             let fit = if clip.fit {
@@ -329,6 +357,60 @@ impl PreviewEngine {
 
         canvas
     }
+}
+
+/// Cover the canvas with a blurred, slightly darkened copy of the frame.
+/// Used behind Fit bars as the default canvas background.
+fn blurred_backdrop(frame: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    let (iw, ih) = frame.dimensions();
+    if iw == 0 || ih == 0 || width == 0 || height == 0 {
+        return image::RgbaImage::from_pixel(width.max(1), height.max(1), image::Rgba([12, 12, 14, 255]));
+    }
+    let scale = (width as f32 / iw as f32).max(height as f32 / ih as f32);
+    let nw = ((iw as f32 * scale).round() as u32).max(width);
+    let nh = ((ih as f32 * scale).round() as u32).max(height);
+    let big = image::imageops::resize(frame, nw, nh, image::imageops::FilterType::Triangle);
+    let ox = (nw - width) / 2;
+    let oy = (nh - height) / 2;
+    let mut out = image::imageops::crop_imm(&big, ox, oy, width, height).to_image();
+    let radius = ((height / 40).clamp(6, 40)) as usize;
+    box_blur(&mut out, radius);
+    for px in out.pixels_mut() {
+        px[0] = ((px[0] as f32) * 0.62) as u8;
+        px[1] = ((px[1] as f32) * 0.62) as u8;
+        px[2] = ((px[2] as f32) * 0.62) as u8;
+        px[3] = 255;
+    }
+    out
+}
+
+/// Crop the source frame, flip it and apply the quarter turn. The export
+/// uses the same order and values in its ffmpeg filter chain.
+pub fn apply_source_xform(clip: &Clip, mut frame: image::RgbaImage) -> image::RgbaImage {
+    let (iw, ih) = frame.dimensions();
+    if iw == 0 || ih == 0 {
+        return frame;
+    }
+    if clip.crop_on {
+        let cw = ((clip.crop_w.clamp(0.05, 1.0) * iw as f32).round() as u32).clamp(1, iw);
+        let ch = ((clip.crop_h.clamp(0.05, 1.0) * ih as f32).round() as u32).clamp(1, ih);
+        let cx = (clip.crop_x.clamp(0.0, 1.0) * iw as f32).round().clamp(0.0, (iw - cw) as f32) as u32;
+        let cy = (clip.crop_y.clamp(0.0, 1.0) * ih as f32).round().clamp(0.0, (ih - ch) as f32) as u32;
+        frame = image::imageops::crop_imm(&frame, cx, cy, cw, ch).to_image();
+    }
+    if clip.flip_h {
+        frame = image::imageops::flip_horizontal(&frame);
+    }
+    if clip.flip_v {
+        frame = image::imageops::flip_vertical(&frame);
+    }
+    frame = match clip.rotate90 % 4 {
+        1 => image::imageops::rotate90(&frame),
+        2 => image::imageops::rotate180(&frame),
+        3 => image::imageops::rotate270(&frame),
+        _ => frame,
+    };
+    frame
 }
 
 fn fade_factor(clip: &Clip, timeline_time: f64) -> f32 {

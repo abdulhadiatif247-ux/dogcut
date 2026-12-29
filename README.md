@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.5-windows-x64.zip`.
+1. Download `DogCut-0.4.6-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.6
+
+- **Clip edit tools.** Select a video or photo clip and use the icon row at the top of the clip inspector: Crop, Rotate 90 left, Rotate 90 right, Flip horizontal, Flip vertical and Reset. Crop turns the preview into a crop editor: the whole frame shows behind a white crop box with a thirds grid and four corner handles. Drag any corner to set the crop, then click the check to apply or the X (or Esc) to cancel. Crop, rotation and flips are stored on the clip and both the preview and the exported MP4 use the same transforms.
+- **Canvas / Background for Fit clips.** Open the project details (no clip selected) and find Canvas / Background: Blur, Colour or Black. With Fit clips, the empty bars now get a soft, slightly darkened blurred copy of the clip behind it by default (CapCut look), a plain colour you pick from a row of ten swatches, or plain black. Preview and export follow the choice, and each clip's Fit/Fill setting still works per clip.
+- **Project safety.** While there are unsaved changes DogCut writes a recovery copy every 30 seconds. If the app closed or crashed without saving, the home screen shows an "Unsaved project found" card with Reopen and Discard. Save (Ctrl+S) and Save As in the menu keep working; a normal save clears the recovery copy. Undo and Redo (Ctrl+Z / Ctrl+Y) keep the last 50 actions, including clip moves, trims, deletes, crop/rotate/flip and text edits.
+- **Small extras.** A Duplicate icon for the selected clip (also Ctrl+D), a "split all at playhead" icon that cuts every clip crossing the playhead on unlocked tracks, and a keyboard shortcut help panel opened from the ? icon at the top right. Shortcuts: Space play/pause, Delete delete clip, Ctrl+Z undo, Ctrl+Y redo, Ctrl+S save, Ctrl+D duplicate, S split, Ctrl+C/Ctrl+V copy/paste, Ctrl+E export, arrows step a frame, Home/End, Esc.
+- **Tests.** New unit tests cover crop, rotate and flip in preview pixels and export filters, the blurred/colour/black canvas background in preview and export, plus clippy with -D warnings and the full test suite.
 
 ## What is in 0.4.5
 
@@ -255,3 +263,4 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 DogCut is licensed under GPL-3.0-or-later. The bundled FFmpeg build is GPLv3 and includes libx264. The embedded Ubuntu font is under the Ubuntu Font Licence 1.0. See `LICENSE`.
 
 DogCut has no accounts, no ads, no analytics, no AI and no network code. It only runs the local `ffmpeg` and `ffprobe` programs to read media, make previews and export.
+0.4.6: clip crop box, rotate 90 and flip tools with preview and export match; Canvas/Background for Fit bars (blurred copy, colour swatches or black) in project details; 30-second recovery auto-save with reopen offer; Save/Save As and 50-step undo/redo; Duplicate button, split-all-at-playhead icon, Ctrl+D and a shortcut help panel from the ? icon.

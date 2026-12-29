@@ -1041,7 +1041,7 @@ mod tests {
         // Two touching clips on track 0.
         p.tracks[0].clips.push(Clip {
             id: 10, asset_id: aid, start: 0.0, in_point: 0.0, duration: 2.0, volume: 1.0, scale: 1.0,
-            pos_x: 0.0, pos_y: 0.0, speed: 1.0, fit: false, reverse: false, fade_in: 0.0, fade_out: 0.0, brightness: 0.0, contrast: 1.0,
+            pos_x: 0.0, pos_y: 0.0, speed: 1.0, fit: false, reverse: false, crop_on: false, crop_x: 0.0, crop_y: 0.0, crop_w: 1.0, crop_h: 1.0, rotate90: 0, flip_h: false, flip_v: false, fade_in: 0.0, fade_out: 0.0, brightness: 0.0, contrast: 1.0,
             saturation: 1.0, blur: 0.0, key_mode: crate::model::KeyMode::None, key_color: [0, 177, 64],
             key_tolerance: 0.35, key_feather: 0.15, key_spill: 0.6, rotation: 0.0, opacity: 1.0, blend: 0,
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,
@@ -1055,7 +1055,7 @@ mod tests {
         });
         p.tracks[0].clips.push(Clip {
             id: 11, asset_id: aid, start: 2.0, in_point: 2.0, duration: 2.0, volume: 1.0, scale: 1.0,
-            pos_x: 0.0, pos_y: 0.0, speed: 1.0, fit: false, reverse: false, fade_in: 0.0, fade_out: 0.0, brightness: 0.0, contrast: 1.0,
+            pos_x: 0.0, pos_y: 0.0, speed: 1.0, fit: false, reverse: false, crop_on: false, crop_x: 0.0, crop_y: 0.0, crop_w: 1.0, crop_h: 1.0, rotate90: 0, flip_h: false, flip_v: false, fade_in: 0.0, fade_out: 0.0, brightness: 0.0, contrast: 1.0,
             saturation: 1.0, blur: 0.0, key_mode: crate::model::KeyMode::None, key_color: [0, 177, 64],
             key_tolerance: 0.35, key_feather: 0.15, key_spill: 0.6, rotation: 0.0, opacity: 1.0, blend: 0,
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,

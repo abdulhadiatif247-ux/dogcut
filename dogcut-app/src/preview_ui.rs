@@ -108,6 +108,23 @@ impl DogCutApp {
                         Some(Pos2::new(ratio_rect.left(), ratio_rect.bottom() + 4.0))
                     };
                 }
+                // Crop editor confirm and cancel icons, left of the ratio button.
+                if self.crop_mode {
+                    let ok_rect = Rect::from_min_size(
+                        Pos2::new(ratio_rect.left() - 8.0 - 28.0, top.top() + 4.0),
+                        Vec2::new(28.0, 26.0),
+                    );
+                    let no_rect = Rect::from_min_size(
+                        Pos2::new(ok_rect.left() - 2.0 - 28.0, top.top() + 4.0),
+                        Vec2::new(28.0, 26.0),
+                    );
+                    if preview_icon_button(ui, ok_rect, "pv_crop_ok", Icon::Check, true, "Apply crop") {
+                        self.confirm_crop();
+                    }
+                    if preview_icon_button(ui, no_rect, "pv_crop_cancel", Icon::Close, false, "Cancel crop") {
+                        self.cancel_crop();
+                    }
+                }
 
                 let usable = Rect::from_min_max(
                     Pos2::new(area.left() + 12.0, area.top() + top_h),
@@ -211,6 +228,49 @@ impl DogCutApp {
                         );
                     }
                 }
+                // Crop box on the preview: dim outside, white frame, thirds grid
+                // and four square corner handles.
+                if self.crop_mode {
+                    if let Some(cid) = self.selected_clip {
+                        if let Some(c) = self.project.clip(cid) {
+                            let cr = Rect::from_min_size(
+                                Pos2::new(
+                                    canvas.left() + c.crop_x.clamp(0.0, 1.0) * canvas.width(),
+                                    canvas.top() + c.crop_y.clamp(0.0, 1.0) * canvas.height(),
+                                ),
+                                Vec2::new(
+                                    c.crop_w.clamp(0.05, 1.0) * canvas.width(),
+                                    c.crop_h.clamp(0.05, 1.0) * canvas.height(),
+                                ),
+                            );
+                            let op = ui.painter().with_clip_rect(canvas);
+                            let dim = Color32::from_black_alpha(125);
+                            op.rect_filled(Rect::from_min_max(canvas.min, Pos2::new(canvas.right(), cr.top())), 0.0, dim);
+                            op.rect_filled(Rect::from_min_max(Pos2::new(canvas.left(), cr.bottom()), canvas.max), 0.0, dim);
+                            op.rect_filled(Rect::from_min_max(Pos2::new(canvas.left(), cr.top()), Pos2::new(cr.left(), cr.bottom())), 0.0, dim);
+                            op.rect_filled(Rect::from_min_max(Pos2::new(cr.right(), cr.top()), Pos2::new(canvas.right(), cr.bottom())), 0.0, dim);
+                            op.rect_stroke(cr, Rounding::ZERO, Stroke::new(1.5_f32, Color32::WHITE));
+                            for i in 1..3 {
+                                let fx = cr.left() + cr.width() * i as f32 / 3.0;
+                                let fy = cr.top() + cr.height() * i as f32 / 3.0;
+                                op.line_segment([Pos2::new(fx, cr.top()), Pos2::new(fx, cr.bottom())], Stroke::new(0.8_f32, Color32::from_white_alpha(150)));
+                                op.line_segment([Pos2::new(cr.left(), fy), Pos2::new(cr.right(), fy)], Stroke::new(0.8_f32, Color32::from_white_alpha(150)));
+                            }
+                            for corner in [cr.left_top(), cr.right_top(), cr.left_bottom(), cr.right_bottom()] {
+                                let hr = Rect::from_center_size(corner, Vec2::splat(11.0));
+                                rr_fill(&op, hr, 2.0, Color32::WHITE);
+                                rr_stroke(&op, hr, 2.0, Stroke::new(1.0_f32, shade(20, 20, 22)));
+                            }
+                            op.text(
+                                cr.center() + Vec2::new(0.0, 0.0),
+                                Align2::CENTER_CENTER,
+                                "Drag the corners to crop",
+                                FontId::new(11.0, egui::FontFamily::Proportional),
+                                Color32::from_white_alpha(200),
+                            );
+                        }
+                    }
+                }
                 if self.box_draw_mode {
                     let op = ui.painter().with_clip_rect(clip_rect);
                     op.text(
@@ -247,6 +307,78 @@ impl DogCutApp {
                         let down = ui.ctx().input(|i| i.pointer.primary_down());
                         if canvas_resp.drag_stopped() || !down {
                             self.finish_box_drag();
+                        }
+                    }
+                } else if self.crop_mode {
+                    ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+                    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                    let down = ui.ctx().input(|i| i.pointer.primary_down());
+                    if canvas_resp.drag_started() {
+                        if let (Some(pos), Some(cid)) = (pointer, self.selected_clip) {
+                            if let Some(c) = self.project.clip(cid) {
+                                let nx = (pos.x - canvas.left()) / canvas.width().max(1.0);
+                                let ny = (pos.y - canvas.top()) / canvas.height().max(1.0);
+                                let corners = [
+                                    (c.crop_x, c.crop_y),
+                                    (c.crop_x + c.crop_w, c.crop_y),
+                                    (c.crop_x, c.crop_y + c.crop_h),
+                                    (c.crop_x + c.crop_w, c.crop_y + c.crop_h),
+                                ];
+                                let mut best = 0u8;
+                                let mut bd = f32::MAX;
+                                for (i, (cx, cy)) in corners.iter().enumerate() {
+                                    let d = (nx - cx).abs() + (ny - cy).abs();
+                                    if d < bd {
+                                        bd = d;
+                                        best = i as u8;
+                                    }
+                                }
+                                self.crop_corner = Some(best);
+                            }
+                        }
+                    }
+                    if !down {
+                        self.crop_corner = None;
+                    } else if let (Some(corner), Some(pos), Some(cid)) = (self.crop_corner, pointer, self.selected_clip) {
+                        let nx = ((pos.x - canvas.left()) / canvas.width().max(1.0)).clamp(0.0, 1.0);
+                        let ny = ((pos.y - canvas.top()) / canvas.height().max(1.0)).clamp(0.0, 1.0);
+                        let mut changed = false;
+                        if let Some(c) = self.project.clip_mut(cid) {
+                            let (mut l, mut t) = (c.crop_x.clamp(0.0, 0.94), c.crop_y.clamp(0.0, 0.94));
+                            let (mut r, mut b) = ((c.crop_x + c.crop_w).clamp(0.06, 1.0), (c.crop_y + c.crop_h).clamp(0.06, 1.0));
+                            match corner {
+                                0 => {
+                                    l = nx.min(r - 0.1);
+                                    t = ny.min(b - 0.1);
+                                }
+                                1 => {
+                                    r = nx.max(l + 0.1);
+                                    t = ny.min(b - 0.1);
+                                }
+                                2 => {
+                                    l = nx.min(r - 0.1);
+                                    b = ny.max(t + 0.1);
+                                }
+                                _ => {
+                                    r = nx.max(l + 0.1);
+                                    b = ny.max(t + 0.1);
+                                }
+                            }
+                            let (nl, nt, nr, nb) = (l.clamp(0.0, 0.9), t.clamp(0.0, 0.9), r.clamp(0.1, 1.0), b.clamp(0.1, 1.0));
+                            if (c.crop_x - nl).abs() > 1e-4
+                                || (c.crop_y - nt).abs() > 1e-4
+                                || (c.crop_x + c.crop_w - nr).abs() > 1e-4
+                                || (c.crop_y + c.crop_h - nb).abs() > 1e-4
+                            {
+                                c.crop_x = nl;
+                                c.crop_y = nt;
+                                c.crop_w = (nr - nl).max(0.1);
+                                c.crop_h = (nb - nt).max(0.1);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            self.preview_rev = self.preview_rev.wrapping_add(1);
                         }
                     }
                 } else if self.pick_color_mode {

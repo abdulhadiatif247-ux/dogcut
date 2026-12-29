@@ -39,6 +39,7 @@ impl DogCutApp {
         self.inspector_panel(ctx);
         self.preview_panel(ctx);
         self.main_menu(ctx);
+        self.help_panel(ctx);
         self.performance_window(ctx);
         self.export_window(ctx);
     }
@@ -93,6 +94,11 @@ impl DogCutApp {
                         ui.add_space(4.0);
                         self.theme_button(ui);
                         ui.add_space(2.0);
+                        if icon_button(ui, Icon::Help, Vec2::splat(28.0), self.help_open, "Keyboard shortcuts").clicked() {
+                            self.help_open = !self.help_open;
+                            self.menu_open = false;
+                        }
+                        ui.add_space(2.0);
                         ui.label(
                             egui::RichText::new(format!("{:.0} MB", self.mem_now as f64 / 1048576.0))
                                 .size(10.5)
@@ -117,6 +123,62 @@ impl DogCutApp {
                         shade(150, 150, 150),
                     );
                 }
+            });
+    }
+
+    fn help_panel(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let pos = Pos2::new((screen.right() - 372.0).max(12.0), 58.0);
+        egui::Area::new(egui::Id::new("dogcut_help_panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0_f32, border()))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(Margin::same(14.0))
+                    .show(ui, |ui| {
+                        ui.set_width(324.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Keyboard shortcuts").size(14.0).strong().color(text()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, Icon::Close, Vec2::splat(22.0), false, "Close").clicked() {
+                                    self.help_open = false;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        divider(ui);
+                        ui.add_space(6.0);
+                        let rows: [(&str, &str); 12] = [
+                            ("Space", "Play or pause"),
+                            ("Delete", "Delete selected clip"),
+                            ("Ctrl+Z", "Undo"),
+                            ("Ctrl+Y", "Redo"),
+                            ("Ctrl+S", "Save project"),
+                            ("Ctrl+D", "Duplicate selected clip"),
+                            ("S", "Split selected clip"),
+                            ("Ctrl+C / Ctrl+V", "Copy or paste clip"),
+                            ("Ctrl+E", "Export"),
+                            ("Left / Right", "Step one frame"),
+                            ("Home / End", "Jump to start or end"),
+                            ("Esc", "Close panel or cancel crop"),
+                        ];
+                        for (key, what) in rows {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [118.0, 20.0],
+                                    egui::Label::new(egui::RichText::new(key).size(11.5).strong().color(text())),
+                                );
+                                ui.label(egui::RichText::new(what).size(11.5).color(text_2()));
+                            });
+                            ui.add_space(3.0);
+                        }
+                    });
             });
     }
 

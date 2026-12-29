@@ -606,18 +606,19 @@ fn build_export_command_inner(
     let mut need_temp_cwd = false;
     let mut keyed_index = 0usize;
 
-    let mut args: Vec<String> = Vec::new();
-    args.push("-y".into());
-    args.push("-hide_banner".into());
-    args.push("-v".into());
-    args.push("error".into());
+    let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-v".into(), "error".into()];
     // Input 0: black canvas for the whole timeline.
     args.push("-f".into());
     args.push("lavfi".into());
     args.push("-t".into());
     args.push(fmt(total));
     args.push("-i".into());
-    args.push(format!("color=c=black:s={w}x{h}:r={fps}"));
+    let canvas_color = if project.bg_mode == 1 {
+        format!("0x{:02x}{:02x}{:02x}", project.bg_color[0], project.bg_color[1], project.bg_color[2])
+    } else {
+        "black".into()
+    };
+    args.push(format!("color=c={canvas_color}:s={w}x{h}:r={fps}"));
 
     let mut clips: Vec<InputClip> = Vec::new();
     let mut next_input = 1usize;
@@ -819,6 +820,27 @@ fn build_export_command_inner(
             // Simple reverse: play the trimmed source span backwards.
             chain.push("reverse".into());
         }
+        // Crop box, flips and quarter turns on the source frame. Same order
+        // as the preview: crop, flip, then rotate.
+        if clip.crop_on {
+            let cw = clip.crop_w.clamp(0.05, 1.0);
+            let ch = clip.crop_h.clamp(0.05, 1.0);
+            let cx = clip.crop_x.clamp(0.0, 1.0);
+            let cy = clip.crop_y.clamp(0.0, 1.0);
+            chain.push(format!("crop=iw*{cw:.6}:ih*{ch:.6}:iw*{cx:.6}:ih*{cy:.6}"));
+        }
+        if clip.flip_h {
+            chain.push("hflip".into());
+        }
+        if clip.flip_v {
+            chain.push("vflip".into());
+        }
+        match clip.rotate90 % 4 {
+            1 => chain.push("transpose=1".into()),
+            2 => chain.push("transpose=1,transpose=1".into()),
+            3 => chain.push("transpose=2".into()),
+            _ => {}
+        }
         let curve_on = clip.speed_curve != 0;
         if curve_on {
             chain.push("setpts=PTS-STARTPTS".into());
@@ -839,7 +861,8 @@ fn build_export_command_inner(
             }
         }
         // Only scale when the source size does not match the target size.
-        let dims_match = asset.width == w && asset.height == h;
+        // A crop, flip or quarter turn always goes through the scale step.
+        let dims_match = !clip.has_source_xform() && asset.width == w && asset.height == h;
         if !dims_match {
             if clip.fit {
                 // Fit: keep the whole picture inside the canvas with bars.
@@ -853,14 +876,19 @@ fn build_export_command_inner(
                 ));
                 chain.push(format!("crop={w}:{h}"));
             }
-            // Fit: centre the whole picture with zero-pixel pads so the
-            // canvas stays the full output size.
-            if clip.fit {
-                chain.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"));
-            }
         }
-        // 0.3.2 mask: multiply the clip alpha by the cached matte.
-        let input_prefix = format!("[{}:v]", c.video_input);
+        // Fit with the default blurred canvas: split the clip stream so a
+        // blurred cover-size copy can serve as its backdrop.
+        let used_prefix = format!("[{}:v]", c.video_input);
+        let fit_bg = if clip.fit && project.bg_mode == 0 {
+            let raw = format!("fitraw{vn}");
+            let fg = format!("fitfg{vn}");
+            filters.push(format!("{used_prefix}split=2[{fg}][{raw}]"));
+            Some(raw)
+        } else {
+            None
+        };
+        let input_prefix = if fit_bg.is_some() { format!("[fitfg{vn}]") } else { used_prefix };
         let mut cur_label = String::new();
         if let Some(mi) = c.mask_input {
             filters.push(format!("{input_prefix}{}[mbase{vn}]", chain.join(",")));
@@ -1001,6 +1029,22 @@ fn build_export_command_inner(
                     pending_chain.join(",")
                 ));
             }
+        }
+        // Blurred backdrop behind a Fit clip, aligned to the clip start and
+        // active only while the clip shows.
+        if let Some(raw) = fit_bg {
+            let bl = format!("fitbg{vn}");
+            let sigma = (h as f32 / 36.0).clamp(8.0, 40.0);
+            filters.push(format!(
+                "[{raw}]trim=duration={},setpts=PTS+{}/TB,scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2,crop={w}:{h},gblur=sigma={sigma:.2},eq=brightness=-0.12[{bl}]",
+                fmt(src_len),
+                fmt(clip.start)
+            ));
+            let covered = format!("bgf{vn}");
+            filters.push(format!(
+                "[{bg}][{bl}]overlay=x=0:y=0:eof_action=pass:shortest=0:format=yuv444[{covered}]"
+            ));
+            bg = covered;
         }
         let next_bg = format!("bg{}", vn + 1);
         let pos_x = match at_ov.sum(&at_ov.dx) {
@@ -1900,12 +1944,61 @@ mod tests {
         assert!(!fill.contains("pad=1920:1080"));
         assert!(!fill.contains("reverse"));
         let fit = graph(&make(true, false));
-        assert!(fit.contains("force_original_aspect_ratio=decrease") && fit.contains("pad=1920:1080"), "{fit}");
-        assert!(!fit.contains("crop=1920:1080"));
+        // Fit keeps the whole picture and lets a blurred backdrop fill the bars.
+        assert!(fit.contains("force_original_aspect_ratio=decrease") && !fit.contains("pad=1920:1080"), "{fit}");
+        assert!(fit.contains("split=2[fitfg0][fitraw0]") && fit.contains("gblur=sigma="), "{fit}");
+        let mut colour = make(true, false);
+        colour.bg_mode = 1;
+        colour.bg_color = [239, 68, 68];
+        let cg = graph(&colour);
+        assert!(cg.contains("color=c=0xef4444:s=1920x1080"), "{cg}");
+        assert!(!cg.contains("gblur=sigma="), "{cg}");
+        let mut black = make(true, false);
+        black.bg_mode = 2;
+        let bg = graph(&black);
+        assert!(bg.contains("color=c=black:s=1920x1080"), "{bg}");
         let rev = graph(&make(false, true));
         // Picture is reversed and the clip audio is reversed too.
         assert!(rev.contains("trim=duration=2.000000,reverse"), "{rev}");
         assert!(rev.contains("[1:a]atrim=duration=2.000000,asetpts=PTS-STARTPTS,areverse"), "{rev}");
+    }
+
+    #[test]
+    fn crop_rotate_and_flip_follow_the_clip() {
+        let tools = MediaTools { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into() };
+        let mut p = Project::new();
+        let aid = p.add_asset(Asset {
+            id: 0, name: "a.mp4".into(), path: PathBuf::from("/tmp/a.mp4"), kind: TrackKind::Video,
+            duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_audio: false, cache_key: "k".into(), is_image: false,
+        });
+        let cid = p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        {
+            let c = p.clip_mut(cid).unwrap();
+            c.crop_on = true;
+            c.crop_x = 0.1;
+            c.crop_y = 0.2;
+            c.crop_w = 0.5;
+            c.crop_h = 0.6;
+            c.flip_h = true;
+            c.rotate90 = 1;
+        }
+        let cmd = build_export_command(&tools, &p, ExportOptions::hd1080(), Path::new("out.mp4")).unwrap();
+        let graph: String = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        // Crop -> hflip -> transpose=1, in that order.
+        let i_crop = graph.find("crop=iw*0.500000:ih*0.600000:iw*0.100000:ih*0.200000").expect("crop filter");
+        let i_flip = graph.find("hflip").expect("hflip filter");
+        let i_rot = graph.find("transpose=1").expect("transpose filter");
+        assert!(i_crop < i_flip && i_flip < i_rot, "{graph}");
+        // Left turn and vertical flip.
+        {
+            let c = p.clip_mut(cid).unwrap();
+            c.flip_h = false;
+            c.flip_v = true;
+            c.rotate90 = 3;
+        }
+        let cmd = build_export_command(&tools, &p, ExportOptions::hd1080(), Path::new("out.mp4")).unwrap();
+        let graph: String = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");
+        assert!(graph.contains("vflip") && graph.contains("transpose=2"), "{graph}");
     }
 
     #[test]

@@ -138,6 +138,24 @@ pub struct Clip {
     /// Play the clip backwards (picture and own audio).
     #[serde(default)]
     pub reverse: bool,
+    /// 0.4.6 crop box on the source picture, in 0..1 fractions of the frame.
+    #[serde(default)]
+    pub crop_on: bool,
+    #[serde(default)]
+    pub crop_x: f32,
+    #[serde(default)]
+    pub crop_y: f32,
+    #[serde(default = "one")]
+    pub crop_w: f32,
+    #[serde(default = "one")]
+    pub crop_h: f32,
+    /// Quarter turns clockwise: 0, 1, 2, 3.
+    #[serde(default)]
+    pub rotate90: u8,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
     /// Fade in from black, in seconds.
     #[serde(default)]
     pub fade_in: f32,
@@ -287,6 +305,11 @@ impl Clip {
 
     pub fn end(&self) -> f64 {
         self.start + self.duration
+    }
+
+    /// True when the clip has a crop box, quarter turn or flip.
+    pub fn has_source_xform(&self) -> bool {
+        self.crop_on || self.rotate90 % 4 != 0 || self.flip_h || self.flip_v
     }
 
     /// Length of source media that this clip uses, in source seconds.
@@ -662,6 +685,12 @@ pub struct Project {
     /// Canvas aspect: 0 = 16:9, 1 = 9:16, 2 = 1:1, 3 = 4:5.
     #[serde(default)]
     pub aspect: u8,
+    /// 0.4.6 background behind Fit bars: 0 = blurred copy, 1 = colour, 2 = black.
+    #[serde(default)]
+    pub bg_mode: u8,
+    /// Background colour for bg_mode 1.
+    #[serde(default = "default_bg_color")]
+    pub bg_color: [u8; 3],
     pub next_id: u64,
 }
 
@@ -687,6 +716,8 @@ impl Project {
             watermark_box: default_watermark_box(),
             cover_frame: None,
             aspect: 0,
+            bg_mode: 0,
+            bg_color: default_bg_color(),
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -867,6 +898,14 @@ impl Project {
             duration,
             fit: false,
             reverse: false,
+            crop_on: false,
+            crop_x: 0.0,
+            crop_y: 0.0,
+            crop_w: 1.0,
+            crop_h: 1.0,
+            rotate90: 0,
+            flip_h: false,
+            flip_v: false,
             volume: volume.clamp(0.0, 2.0),
             scale: 1.0,
             pos_x: 0.0,

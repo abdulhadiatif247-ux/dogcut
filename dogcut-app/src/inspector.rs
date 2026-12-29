@@ -1368,8 +1368,8 @@ impl DogCutApp {
         // Icon-only clip tools: Fit, Fill, Reverse, Freeze, Speed.
         if asset.as_ref().map(|a| a.kind == dogcut_core::model::TrackKind::Video).unwrap_or(false) {
             let is_img = asset.as_ref().map(|a| a.is_image).unwrap_or(false);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
                 if icon_button(ui, Icon::FitClip, Vec2::new(34.0, 27.0), clip.fit, "Fit: show the whole picture").clicked() {
                     self.set_clip_fit(cid, true);
                 }
@@ -1386,6 +1386,24 @@ impl DogCutApp {
                 }
                 if icon_button(ui, Icon::Speed, Vec2::new(34.0, 27.0), self.inspector_tab == InspectorTab::Speed, "Speed").clicked() {
                     self.inspector_tab = InspectorTab::Speed;
+                }
+                if icon_button(ui, Icon::Crop, Vec2::new(34.0, 27.0), self.crop_mode, "Crop").clicked() {
+                    self.toggle_crop_mode();
+                }
+                if icon_button(ui, Icon::RotateLeft, Vec2::new(34.0, 27.0), false, "Rotate 90 left").clicked() {
+                    self.rotate_clip90(cid, false);
+                }
+                if icon_button(ui, Icon::RotateRight, Vec2::new(34.0, 27.0), false, "Rotate 90 right").clicked() {
+                    self.rotate_clip90(cid, true);
+                }
+                if icon_button(ui, Icon::FlipH, Vec2::new(34.0, 27.0), clip.flip_h, "Flip horizontal").clicked() {
+                    self.flip_clip(cid, true);
+                }
+                if icon_button(ui, Icon::FlipV, Vec2::new(34.0, 27.0), clip.flip_v, "Flip vertical").clicked() {
+                    self.flip_clip(cid, false);
+                }
+                if icon_button(ui, Icon::Reset, Vec2::new(34.0, 27.0), false, "Reset crop, rotate and flip").clicked() {
+                    self.reset_clip_xform(cid);
                 }
             });
             ui.add_space(4.0);
@@ -1554,6 +1572,63 @@ impl DogCutApp {
         divider(ui);
         ui.add_space(4.0);
         Self::detail_row(ui, "Resolution", &format!("{} x {}", self.project.width, self.project.height));
+        ui.add_space(4.0);
+        ui.label(small_label("Canvas / Background (behind Fit bars)"));
+        let mut new_mode: Option<u8> = None;
+        let mut new_color: Option<[u8; 3]> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (m, label) in [(0u8, "Blur"), (1, "Colour"), (2, "Black")] {
+                if chip_button(ui, label, self.project.bg_mode == m).clicked() {
+                    new_mode = Some(m);
+                }
+            }
+        });
+        let swatches: [[u8; 3]; 10] = [
+            [255, 255, 255],
+            [0, 0, 0],
+            [24, 24, 28],
+            [239, 68, 68],
+            [249, 115, 22],
+            [250, 204, 21],
+            [34, 197, 94],
+            [59, 130, 246],
+            [168, 85, 247],
+            [236, 72, 153],
+        ];
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for c in swatches {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                let p = ui.painter_at(rect);
+                rr_fill(&p, rect, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                let active = self.project.bg_mode == 1 && self.project.bg_color == c;
+                rr_stroke(
+                    &p,
+                    rect,
+                    4.0,
+                    Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, if active { bright() } else { border() }),
+                );
+                if resp.clicked() {
+                    new_color = Some(c);
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+            }
+        });
+        if let Some(m) = new_mode {
+            self.push_undo();
+            self.project.bg_mode = m;
+            self.preview_rev = self.preview_rev.wrapping_add(1);
+        }
+        if let Some(c) = new_color {
+            self.push_undo();
+            self.project.bg_mode = 1;
+            self.project.bg_color = c;
+            self.preview_rev = self.preview_rev.wrapping_add(1);
+        }
         Self::detail_row(ui, "Frame rate", &format!("{} fps", self.project.fps));
         Self::detail_row(ui, "Duration", &format_time(self.total_duration()));
         ui.add_space(4.0);

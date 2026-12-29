@@ -82,6 +82,14 @@ pub enum Icon {
     FillClip,
     Freeze,
     Reverse,
+    Crop,
+    RotateLeft,
+    RotateRight,
+    FlipH,
+    FlipV,
+    Help,
+    SplitAll,
+    Close,
 }
 
 /// Draw one vector icon centered at `c`, about `s` pixels wide and tall.
@@ -185,6 +193,56 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
                 line((x, y), (x + 0.10, y + 0.06));
                 line((x, y), (x + 0.06, y + 0.10));
             }
+        }
+        Icon::Crop => {
+            poly(&[(-0.28, -0.34), (-0.28, 0.20), (0.26, 0.20)]);
+            poly(&[(-0.34, -0.20), (0.20, -0.20), (0.20, 0.34)]);
+        }
+        Icon::RotateLeft | Icon::RotateRight => {
+            let dir = if matches!(icon, Icon::RotateRight) { 1.0 } else { -1.0 };
+            let mut prev = (0.30 * dir, 0.0f32);
+            for i in 1..=16 {
+                let a = (i as f32 / 16.0) * std::f32::consts::TAU * 0.78;
+                let cur = (0.30 * a.cos() * dir, 0.30 * a.sin());
+                line(prev, cur);
+                prev = cur;
+            }
+            line(prev, (prev.0 - 0.13, prev.1 + 0.05));
+            line(prev, (prev.0 - 0.03, prev.1 - 0.14));
+        }
+        Icon::FlipH => {
+            line((0.0, -0.30), (0.0, 0.30));
+            poly(&[(-0.34, -0.18), (-0.10, -0.18), (-0.22, 0.14)]);
+            poly(&[(0.34, 0.18), (0.10, 0.18), (0.22, -0.14)]);
+        }
+        Icon::FlipV => {
+            line((-0.30, 0.0), (0.30, 0.0));
+            poly(&[(-0.18, -0.34), (-0.18, -0.10), (0.14, -0.22)]);
+            poly(&[(0.18, 0.34), (0.18, 0.10), (-0.14, 0.22)]);
+        }
+        Icon::Help => {
+            let mut prev = (-0.20, -0.18f32);
+            for i in 0..=10 {
+                let a = 3.4 + (i as f32 / 10.0) * 3.1;
+                let cur = (0.13 * a.cos(), -0.18 + 0.14 * a.sin());
+                line(prev, cur);
+                prev = cur;
+            }
+            line(prev, (0.0, 0.05));
+            line((0.0, 0.05), (0.0, 0.13));
+            p.circle_filled(pt(0.0, 0.28), (s * 0.045).max(1.2), color);
+        }
+        Icon::SplitAll => {
+            // Two stacked clips split by one dashed cut line.
+            rect(-0.34, -0.30, 0.34, -0.06, 0.03);
+            rect(-0.34, 0.08, 0.34, 0.30, 0.03);
+            line((0.0, -0.36), (0.0, -0.26));
+            line((0.0, -0.10), (0.0, 0.10));
+            line((0.0, 0.26), (0.0, 0.36));
+        }
+        Icon::Close => {
+            line((-0.24, -0.24), (0.24, 0.24));
+            line((0.24, -0.24), (-0.24, 0.24));
         }
         Icon::Reverse => {
             let mut prev = (0.30f32, 0.02f32);

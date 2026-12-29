@@ -326,6 +326,15 @@ pub struct DogCutApp {
     pub(crate) menu_open: bool,
     pub(crate) fit_pending: bool,
     pub(crate) pick_color_mode: bool,
+    /// 0.4.6 crop box editor on the preview.
+    pub(crate) crop_mode: bool,
+    pub(crate) crop_before: Option<Project>,
+    pub(crate) crop_corner: Option<u8>,
+    /// Shortcut help panel.
+    pub(crate) help_open: bool,
+    /// Unsaved recovery snapshot found at start, offered on the home screen.
+    pub(crate) recovery: Option<Project>,
+    pub(crate) last_recovery: Instant,
     pub(crate) box_draw_mode: bool,
     pub(crate) box_drag_start: Option<(f32, f32)>,
     pub(crate) box_before: Option<Project>,
@@ -430,6 +439,9 @@ impl DogCutApp {
             .map(ThemeKind::from_id)
             .unwrap_or(ThemeKind::Black);
         theme::apply(ctx, saved_theme);
+        let recovery = Project::load(&cache_dir.join("recovery.dogcut")).ok().filter(|p| {
+            !p.tracks.iter().all(|t| t.clips.is_empty()) || !p.overlays.is_empty() || !p.assets.is_empty()
+        });
         let mut app = Self {
             screen: Screen::Home,
             project: Project::new(),
@@ -496,6 +508,12 @@ impl DogCutApp {
             action_times: Vec::new(),
             menu_open: false,
             fit_pending: false,
+            crop_mode: false,
+            crop_before: None,
+            crop_corner: None,
+            help_open: false,
+            recovery,
+            last_recovery: Instant::now(),
             pick_color_mode: false,
             box_draw_mode: false,
             box_drag_start: None,
@@ -957,6 +975,56 @@ impl DogCutApp {
         }
     }
 
+    /// Write the recovery snapshot every 30 seconds while there are unsaved
+    /// changes, so a crash or power cut does not lose work.
+    pub(crate) fn recovery_tick(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        if self.help_open || self.crop_mode {
+            return;
+        }
+        if self.last_recovery.elapsed() < Duration::from_secs(30) {
+            return;
+        }
+        self.last_recovery = Instant::now();
+        let _ = std::fs::create_dir_all(&self.cache_dir);
+        let _ = self.project.save(&self.cache_dir.join("recovery.dogcut"));
+        let meta = self
+            .project_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let _ = std::fs::write(self.cache_dir.join("recovery.path"), meta);
+    }
+
+    pub(crate) fn reopen_recovery(&mut self) {
+        let Some(project) = self.recovery.take() else { return };
+        let meta = std::fs::read_to_string(self.cache_dir.join("recovery.path")).unwrap_or_default();
+        let meta = meta.trim().to_string();
+        self.project = project;
+        self.project_path = if meta.is_empty() { None } else { Some(PathBuf::from(meta)) };
+        self.undo.clear();
+        self.redo.clear();
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.selected_overlay = None;
+        self.playhead = 0.0;
+        self.playing = false;
+        self.dirty = true;
+        self.screen = Screen::Editor;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.load_audio_bank();
+        self.status = "Reopened the unsaved project".into();
+    }
+
+    pub(crate) fn discard_recovery(&mut self) {
+        self.recovery = None;
+        let _ = std::fs::remove_file(self.cache_dir.join("recovery.dogcut"));
+        let _ = std::fs::remove_file(self.cache_dir.join("recovery.path"));
+        self.status = "Discarded the recovery copy".into();
+    }
+
     pub(crate) fn save_project(&mut self, ask_path: bool) {
         let path: Option<PathBuf> = if !ask_path && self.project_path.is_some() {
             self.project_path.clone()
@@ -980,6 +1048,9 @@ impl DogCutApp {
             Ok(()) => {
                 self.project_path = Some(path.clone());
                 self.dirty = false;
+                let _ = std::fs::remove_file(self.cache_dir.join("recovery.dogcut"));
+                let _ = std::fs::remove_file(self.cache_dir.join("recovery.path"));
+                self.recovery = None;
                 self.save_library_copy();
                 self.status = format!(
                     "Saved {}",
@@ -1533,6 +1604,48 @@ impl DogCutApp {
         }
     }
 
+    /// Split every clip that crosses the playhead on unlocked tracks.
+    pub(crate) fn split_all_at_playhead(&mut self) {
+        self.pause();
+        let t = self.playhead;
+        let ids: Vec<u64> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|tr| !tr.locked)
+            .flat_map(|tr| tr.clips.iter())
+            .filter(|c| t > c.start + 0.05 && t < c.end() - 0.05)
+            .map(|c| c.id)
+            .collect();
+        if ids.is_empty() {
+            self.status = "Move the playhead inside a clip to split it.".into();
+            return;
+        }
+        self.push_undo();
+        let mut n = 0;
+        for id in ids {
+            if self.project.split_clip(id, t).is_some() {
+                n += 1;
+            }
+        }
+        if n == 0 {
+            self.undo.pop();
+            self.status = "Nothing to split at the playhead.".into();
+        } else {
+            self.status = format!("Split {n} clip{}", if n == 1 { "" } else { "s" });
+            self.preview_rev = self.preview_rev.wrapping_add(1);
+            self.auto_save();
+        }
+    }
+
+    pub(crate) fn duplicate_selected(&mut self) {
+        let Some(id) = self.selected_clip else {
+            self.status = "Select a clip first.".into();
+            return;
+        };
+        self.timed("Duplicate clip", |s| s.duplicate_clip(id));
+    }
+
     pub(crate) fn delete_selected(&mut self) {
         let Some(id) = self.selected_clip else {
             self.status = "Select a clip first.".into();
@@ -1815,6 +1928,124 @@ impl DogCutApp {
         self.scroll_x = sx.clamp(0.0, max_scroll);
         self.zoom = nz;
         self.fit_pending = false;
+    }
+
+    /// Turn the crop box editor on or off for the selected clip.
+    pub(crate) fn toggle_crop_mode(&mut self) {
+        if self.crop_mode {
+            self.confirm_crop();
+            return;
+        }
+        let Some(cid) = self.selected_clip else {
+            self.status = "Select a clip first.".into();
+            return;
+        };
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        let Some(asset) = self.project.clip(cid).and_then(|c| self.project.asset(c.asset_id)) else { return };
+        if asset.kind != TrackKind::Video {
+            self.status = "Crop needs a video or photo clip.".into();
+            return;
+        }
+        self.pause();
+        self.crop_before = Some(self.project.clone());
+        if let Some(c) = self.project.clip_mut(cid) {
+            c.crop_w = c.crop_w.clamp(0.1, 1.0);
+            c.crop_h = c.crop_h.clamp(0.1, 1.0);
+            c.crop_x = c.crop_x.clamp(0.0, 1.0 - c.crop_w);
+            c.crop_y = c.crop_y.clamp(0.0, 1.0 - c.crop_h);
+        }
+        self.crop_mode = true;
+        self.crop_corner = None;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = "Drag the corners. Click the check to apply or the X to cancel.".into();
+    }
+
+    pub(crate) fn confirm_crop(&mut self) {
+        if !self.crop_mode {
+            return;
+        }
+        self.crop_mode = false;
+        self.crop_corner = None;
+        if let Some(cid) = self.selected_clip {
+            let full = self
+                .project
+                .clip(cid)
+                .map(|c| c.crop_x <= 0.001 && c.crop_y <= 0.001 && c.crop_w >= 0.999 && c.crop_h >= 0.999)
+                .unwrap_or(true);
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.crop_on = !full;
+            }
+        }
+        if let Some(before) = self.crop_before.take() {
+            if self.undo.len() >= 50 {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+            self.redo.clear();
+        }
+        self.after_clip_live_edit();
+        self.status = "Crop applied".into();
+    }
+
+    pub(crate) fn cancel_crop(&mut self) {
+        if !self.crop_mode {
+            return;
+        }
+        self.crop_mode = false;
+        self.crop_corner = None;
+        if let Some(before) = self.crop_before.take() {
+            self.project = before;
+        }
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = "Crop cancelled".into();
+    }
+
+    /// Rotate the selected clip a quarter turn. `right` turns clockwise.
+    pub(crate) fn rotate_clip90(&mut self, cid: u64, right: bool) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.edit_clip(cid, |c| {
+            c.rotate90 = if right { (c.rotate90 + 1) % 4 } else { (c.rotate90 + 3) % 4 };
+        });
+        self.status = if right { "Rotated 90 right".into() } else { "Rotated 90 left".into() };
+    }
+
+    pub(crate) fn flip_clip(&mut self, cid: u64, horizontal: bool) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.edit_clip(cid, |c| {
+            if horizontal {
+                c.flip_h = !c.flip_h;
+            } else {
+                c.flip_v = !c.flip_v;
+            }
+        });
+        self.status = if horizontal { "Flipped horizontal".into() } else { "Flipped vertical".into() };
+    }
+
+    pub(crate) fn reset_clip_xform(&mut self, cid: u64) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.edit_clip(cid, |c| {
+            c.crop_on = false;
+            c.crop_x = 0.0;
+            c.crop_y = 0.0;
+            c.crop_w = 1.0;
+            c.crop_h = 1.0;
+            c.rotate90 = 0;
+            c.flip_h = false;
+            c.flip_v = false;
+        });
+        self.status = "Crop, rotate and flip reset".into();
     }
 
     pub(crate) fn fit_timeline(&mut self) {
@@ -2622,7 +2853,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, left, right, home, end, esc) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -2635,6 +2866,7 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::O),
                 i.key_pressed(egui::Key::C),
                 i.key_pressed(egui::Key::V),
+                i.key_pressed(egui::Key::D),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
                 i.key_pressed(egui::Key::Home),
@@ -2643,6 +2875,10 @@ impl DogCutApp {
             )
         });
         if esc {
+            if self.crop_mode {
+                self.cancel_crop();
+            }
+            self.help_open = false;
             self.menu_open = false;
             self.pick_color_mode = false;
             self.box_draw_mode = false;
@@ -2670,6 +2906,8 @@ impl DogCutApp {
             }
         } else if command && v {
             self.paste_clip();
+        } else if command && d {
+            self.duplicate_selected();
         } else if space {
             let ctx = ctx.clone();
             self.timed("Play", |s| s.toggle_play(&ctx));
@@ -2821,10 +3059,19 @@ impl DogCutApp {
         if frame_key != self.preview_key && self.preview_worker.pending_key != Some(frame_key) {
             let seq = self.preview_worker.next_seq;
             self.preview_worker.next_seq += 1;
+            // In crop mode the preview shows the whole frame behind the box.
+            let mut job_project = self.project.clone();
+            if self.crop_mode {
+                if let Some(cid) = self.selected_clip {
+                    if let Some(c) = job_project.clip_mut(cid) {
+                        c.crop_on = false;
+                    }
+                }
+            }
             let job = PreviewJob {
                 seq,
                 key: frame_key,
-                project: self.project.clone(),
+                project: job_project,
                 time: self.playhead,
                 pick: self.pick_color_mode,
             };
@@ -2852,6 +3099,7 @@ impl DogCutApp {
         self.run_mem_test_step(ctx);
         self.handle_dropped(ctx);
         self.handle_shortcuts(ctx);
+        self.recovery_tick();
         self.validate_selection();
         self.ensure_logo(ctx);
 
@@ -2875,6 +3123,16 @@ impl DogCutApp {
             || self.pending_imports > 0
         {
             ctx.request_repaint_after(Duration::from_millis(40));
+        }
+    }
+}
+
+impl Drop for DogCutApp {
+    fn drop(&mut self) {
+        // A clean exit with no unsaved changes removes the recovery copy.
+        if !self.dirty {
+            let _ = std::fs::remove_file(self.cache_dir.join("recovery.dogcut"));
+            let _ = std::fs::remove_file(self.cache_dir.join("recovery.path"));
         }
     }
 }

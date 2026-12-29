@@ -42,6 +42,8 @@ impl DogCutApp {
                 let mut go_new = false;
                 let mut go_empty = false;
                 let mut go_open = false;
+                let mut go_recover = false;
+                let mut go_discard = false;
 
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
@@ -86,6 +88,43 @@ impl DogCutApp {
                             });
                         });
 
+                        // Offer to reopen the last unsaved project after a crash
+                        // or a close without saving.
+                        if let Some(rec) = &self.recovery {
+                            ui.add_space(18.0);
+                            Frame::none()
+                                .fill(shade(32, 32, 34))
+                                .stroke(Stroke::new(1.0_f32, border()))
+                                .rounding(Rounding::same(9.0))
+                                .inner_margin(Margin::symmetric(14.0, 10.0))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Unsaved project found")
+                                                .size(13.0)
+                                                .strong()
+                                                .color(text()),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}  -  saved automatically every 30 seconds",
+                                                truncate_name(&rec.name, 28)
+                                            ))
+                                            .size(11.5)
+                                            .color(text_3()),
+                                        );
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ghost_button(ui, "Discard", false).clicked() {
+                                                go_discard = true;
+                                            }
+                                            ui.add_space(4.0);
+                                            if chip_button(ui, "Reopen", true).clicked() {
+                                                go_recover = true;
+                                            }
+                                        });
+                                    });
+                                });
+                        }
                         ui.add_space(24.0);
                         let count = self.projects.len();
                         let label = if count == 1 {
@@ -360,6 +399,12 @@ impl DogCutApp {
                     });
                 });
 
+                if go_recover {
+                    self.reopen_recovery();
+                }
+                if go_discard {
+                    self.discard_recovery();
+                }
                 if go_new {
                     self.timed("New project", |s| {
                         s.refresh_video_files();
