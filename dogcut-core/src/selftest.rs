@@ -784,7 +784,7 @@ fn test_content_panels_checks(
     const W: u32 = 320;
     const H: u32 = 180;
     const FPS: u32 = 20;
-    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 20 };
+    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 20, speed: 1, encoder: crate::export::HwEncoder::Auto };
 
     // Two tiny synthetic clips: a moving colour pattern and a solid blue one.
     let a_clip = work_dir.join("sample-content-a.mp4");
@@ -1639,7 +1639,7 @@ fn test_video_tools_checks(
     const W: u32 = 640;
     const H: u32 = 360;
     const FPS: u32 = 30;
-    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 24 };
+    let opts = ExportOptions { width: W, height: H, fps: FPS, crf: 24, speed: 1, encoder: crate::export::HwEncoder::Auto };
 
     // Synthetic clips with moving picture and two audio patterns.
     let tools_clip = work_dir.join("sample-tools.mp4");

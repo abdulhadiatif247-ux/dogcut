@@ -78,6 +78,10 @@ pub enum Icon {
     LockOpen,
     Volume,
     Mute,
+    FitClip,
+    FillClip,
+    Freeze,
+    Reverse,
 }
 
 /// Draw one vector icon centered at `c`, about `s` pixels wide and tall.
@@ -164,6 +168,34 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             poly(&[(-0.34, -0.12), (-0.18, -0.12), (0.0, -0.28), (0.0, 0.28), (-0.18, 0.12), (-0.34, 0.12)]);
             line((0.14, -0.14), (0.32, 0.14));
             line((0.32, -0.14), (0.14, 0.14));
+        }
+        Icon::FitClip => {
+            rect(-0.36, -0.28, 0.36, 0.28, 0.07);
+            fill_rect(-0.28, -0.12, 0.28, 0.12, 0.02);
+        }
+        Icon::FillClip => {
+            rect(-0.36, -0.28, 0.36, 0.28, 0.07);
+            fill_rect(-0.27, -0.19, 0.27, 0.19, 0.02);
+        }
+        Icon::Freeze => {
+            line((-0.32, 0.0), (0.32, 0.0));
+            line((-0.16, -0.28), (0.16, 0.28));
+            line((-0.16, 0.28), (0.16, -0.28));
+            for (x, y) in [(0.32f32, 0.0f32), (-0.16, -0.28), (-0.16, 0.28)] {
+                line((x, y), (x + 0.10, y + 0.06));
+                line((x, y), (x + 0.06, y + 0.10));
+            }
+        }
+        Icon::Reverse => {
+            let mut prev = (0.30f32, 0.02f32);
+            for i in 1..=18 {
+                let a = 0.6 + (i as f32 / 18.0) * std::f32::consts::TAU * 0.78;
+                let cur = (0.30 * a.cos(), 0.30 * a.sin());
+                line(prev, cur);
+                prev = cur;
+            }
+            line(prev, (prev.0 - 0.15, prev.1 - 0.02));
+            line(prev, (prev.0 + 0.02, prev.1 - 0.15));
         }
         Icon::Text => {
             line((-0.30, -0.26), (0.30, -0.26));

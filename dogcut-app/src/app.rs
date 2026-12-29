@@ -2,7 +2,7 @@ use crate::audio::AudioEngine;
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{self, *};
 use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
-use dogcut_core::export::{export_video, ExportOptions};
+use dogcut_core::export::{export_video, ExportOptions, HwEncoder};
 use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
@@ -298,6 +298,9 @@ pub struct DogCutApp {
     pub(crate) export_size: u8,
     pub(crate) export_fps: u8,
     pub(crate) export_quality: u8,
+    pub(crate) export_speed: u8,
+    pub(crate) hw_encoder: Option<HwEncoder>,
+    pub(crate) hw_probe_rx: Option<mpsc::Receiver<HwEncoder>>,
     pub(crate) export_rx: Option<Receiver<ExportMsg>>,
     pub(crate) exporting: Option<ExportState>,
     pub(crate) export_result: Option<Result<PathBuf, String>>,
@@ -466,6 +469,9 @@ impl DogCutApp {
             export_size: 0,
             export_fps: 0,
             export_quality: 0,
+            export_speed: 1,
+            hw_encoder: None,
+            hw_probe_rx: None,
             export_rx: None,
             exporting: None,
             export_result: None,
@@ -1641,6 +1647,111 @@ impl DogCutApp {
         self.status = if muted { "Clip audio on" } else { "Clip audio muted" }.into();
     }
 
+    /// Fit (true) or Fill (false) for one video or photo clip.
+    pub(crate) fn set_clip_fit(&mut self, cid: u64, fit: bool) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.edit_clip(cid, |c| c.fit = fit);
+        self.status = if fit { "Fit: whole picture with bars".into() } else { "Fill: covers the frame".into() };
+    }
+
+    /// Reverse or un-reverse one clip (picture and own audio).
+    pub(crate) fn toggle_clip_reverse(&mut self, cid: u64) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        let rev = self.project.clip(cid).map(|c| c.reverse).unwrap_or(false);
+        self.edit_clip(cid, |c| c.reverse = !rev);
+        self.status = if rev { "Reverse off".into() } else { "Reverse on".into() };
+    }
+
+    /// Make a 3 second still clip from the video frame at the playhead and
+    /// place it right after the source clip on the same track.
+    pub(crate) fn freeze_frame(&mut self) {
+        self.pause();
+        let Some(cid) = self.selected_clip else {
+            self.status = "Select a video clip first.".into();
+            return;
+        };
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else { return };
+        if asset.is_image || asset.kind != TrackKind::Video {
+            self.status = "Freeze frame needs a video clip.".into();
+            return;
+        }
+        let local = (self.playhead - clip.start).clamp(0.0, clip.duration.max(0.01));
+        let mut offset = dogcut_core::tools::source_offset_for_local(&clip, local);
+        if clip.reverse {
+            offset = (clip.source_span() - offset).clamp(0.0, clip.source_span());
+        }
+        let t_src = (clip.in_point + offset).clamp(0.0, (asset.duration - 0.05).max(0.0));
+        let dir = self.cache_dir.join("freeze");
+        if std::fs::create_dir_all(&dir).is_err() {
+            self.status = "Could not create the freeze folder.".into();
+            return;
+        }
+        let file = dir.join(format!("freeze-{}-{:07}.png", cid, (t_src * 1000.0).round() as i64));
+        let mut cmd = dogcut_core::process::hidden_command(&self.tools.ffmpeg);
+        cmd.arg("-y")
+            .arg("-hide_banner")
+            .arg("-v")
+            .arg("error")
+            .arg("-ss")
+            .arg(format!("{t_src:.3}"))
+            .arg("-i")
+            .arg(&asset.path)
+            .arg("-frames:v")
+            .arg("1")
+            .arg(&file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let ok = cmd
+            .spawn()
+            .and_then(|mut c| c.wait())
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok || !file.is_file() {
+            self.status = "Could not read the video frame.".into();
+            return;
+        }
+        let mut img_asset = match prepare_asset(&self.tools, &self.cache_dir, &file) {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = format!("Freeze frame failed: {e}");
+                return;
+            }
+        };
+        img_asset.name = format!("Freeze {:.1}s", t_src);
+        img_asset.duration = 3.0;
+        img_asset.width = (asset.width & !1).max(2);
+        img_asset.height = (asset.height & !1).max(2);
+        self.push_undo();
+        let aid = self.project.add_asset(img_asset);
+        match self.project.add_freeze_copy(cid, aid, 3.0) {
+            Some(new_id) => {
+                self.selected_clip = Some(new_id);
+                self.selected_overlay = None;
+                self.drag = None;
+                self.status = "Freeze frame added".into();
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.dirty = true;
+                self.auto_save();
+            }
+            None => {
+                self.undo.pop();
+                self.status = "Could not place the freeze frame.".into();
+            }
+        }
+    }
+
     /// Toggle a track state: 0 = hide, 1 = lock, 2 = mute.
     pub(crate) fn toggle_track(&mut self, ti: usize, what: u8) {
         self.pause();
@@ -1913,6 +2024,8 @@ impl DogCutApp {
         self.push_undo();
         if let Some(c) = self.project.clip_mut(clip_id) {
             c.speed = new_speed;
+            // Keep the original voice pitch for speed changes.
+            c.pitch_speed = false;
             c.duration = new_dur;
             c.fade_in = c.fade_in.min((new_dur * 0.45) as f32);
             c.fade_out = c.fade_out.min((new_dur * 0.45) as f32);
@@ -2388,6 +2501,20 @@ impl DogCutApp {
     }
 
     fn poll_export(&mut self) {
+        if self.hw_probe_rx.is_some() {
+            let mut result: Option<HwEncoder> = None;
+            if let Some(rx) = &self.hw_probe_rx {
+                match rx.try_recv() {
+                    Ok(e) => result = Some(e),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(_) => result = Some(HwEncoder::Cpu),
+                }
+            }
+            if let Some(e) = result {
+                self.hw_encoder = Some(e);
+                self.hw_probe_rx = None;
+            }
+        }
         let mut messages = Vec::new();
         if let Some(rx) = &self.export_rx {
             for m in rx.try_iter() {

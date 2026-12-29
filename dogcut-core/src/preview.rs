@@ -193,7 +193,11 @@ impl PreviewEngine {
             let Some(index) = self.open_index(asset) else { continue };
 
             let local = timeline_time - clip.start;
-            let source_time = clip.in_point + crate::tools::source_offset_for_local(clip, local);
+            let mut offset = crate::tools::source_offset_for_local(clip, local);
+            if clip.reverse {
+                offset = (clip.source_span() - offset).clamp(0.0, clip.source_span());
+            }
+            let source_time = clip.in_point + offset;
             let fps = preview_fps(asset.fps);
             let frame_no = (source_time * fps).floor().max(0.0) as usize;
             let Some(mut frame) = index.decode(frame_no) else { continue };
@@ -250,8 +254,13 @@ impl PreviewEngine {
                 }
             }
 
-            // Crop-fill: cover the canvas and centre-crop the overflow, like CapCut.
-            let fit = (width as f32 / iw as f32).max(height as f32 / ih as f32);
+            // Per-clip Fit keeps the whole picture with bars; Fill covers the
+            // canvas and centre-crops the overflow, like CapCut.
+            let fit = if clip.fit {
+                (width as f32 / iw as f32).min(height as f32 / ih as f32)
+            } else {
+                (width as f32 / iw as f32).max(height as f32 / ih as f32)
+            };
             let base_w = (iw as f32 * fit).round().max(1.0);
             let base_h = (ih as f32 * fit).round().max(1.0);
             if frame.dimensions() != (base_w as u32, base_h as u32) {

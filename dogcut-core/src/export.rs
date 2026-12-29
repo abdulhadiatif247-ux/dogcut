@@ -7,6 +7,129 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// Video encoder for the export. Auto picks the best hardware encoder the
+/// machine supports (NVENC, then QSV, then AMF) and falls back to the CPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HwEncoder {
+    Auto,
+    Nvenc,
+    Qsv,
+    Amf,
+    Cpu,
+}
+
+impl HwEncoder {
+    pub fn id(self) -> &'static str {
+        match self {
+            HwEncoder::Auto => "auto",
+            HwEncoder::Nvenc => "nvenc",
+            HwEncoder::Qsv => "qsv",
+            HwEncoder::Amf => "amf",
+            HwEncoder::Cpu => "cpu",
+        }
+    }
+
+    /// Name shown in the export panel.
+    pub fn label(self) -> &'static str {
+        match self {
+            HwEncoder::Auto => "Auto (detect)",
+            HwEncoder::Nvenc => "NVIDIA NVENC",
+            HwEncoder::Qsv => "Intel Quick Sync",
+            HwEncoder::Amf => "AMD AMF",
+            HwEncoder::Cpu => "CPU (x264)",
+        }
+    }
+
+    pub fn is_hw(self) -> bool {
+        matches!(self, HwEncoder::Nvenc | HwEncoder::Qsv | HwEncoder::Amf)
+    }
+}
+
+/// Export speed: 0 Fast, 1 Balanced, 2 Best.
+pub fn speed_name(speed: u8) -> &'static str {
+    match speed {
+        0 => "Fast",
+        1 => "Balanced",
+        _ => "Best",
+    }
+}
+
+/// Encoder flags for one export. Quality stays at the chosen CRF/CQ level for
+/// every speed; the speed setting changes the encoder preset and look-ahead.
+/// Fast, Balanced and Best all use the same quality target, so no speed makes
+/// the picture worse than the 0.4.3 CRF 16 / preset medium output.
+pub fn encoder_args(enc: HwEncoder, speed: u8, crf: u8) -> Vec<String> {
+    let q = crf.clamp(0, 51);
+    let sp = speed.min(2) as usize;
+    let mut a: Vec<String> = Vec::new();
+    let mut add = |parts: &[&str]| {
+        for p in parts {
+            a.push((*p).to_string());
+        }
+    };
+    match enc {
+        HwEncoder::Nvenc => {
+            let preset = ["p3", "p5", "p7"][sp];
+            let look = ["16", "32", "32"][sp];
+            let qs = q.to_string();
+            add(&[
+                "-c:v", "h264_nvenc", "-preset", preset, "-tune", "hq", "-rc", "vbr", "-cq", &qs,
+                "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", look,
+                "-profile:v", "high", "-pix_fmt", "yuv420p",
+            ]);
+        }
+        HwEncoder::Qsv => {
+            let preset = ["veryfast", "medium", "slow"][sp];
+            let look = ["0", "1", "1"][sp];
+            let qs = q.to_string();
+            add(&[
+                "-c:v", "h264_qsv", "-preset", preset, "-global_quality", &qs, "-look_ahead", look,
+                "-profile:v", "high", "-pix_fmt", "nv12",
+            ]);
+        }
+        HwEncoder::Amf => {
+            let quality = ["speed", "balanced", "quality"][sp];
+            let qp_p = (q + 2).min(51).to_string();
+            let qp_b = (q + 4).min(51).to_string();
+            let qs = q.to_string();
+            add(&[
+                "-c:v", "h264_amf", "-quality", quality, "-rc", "cqp", "-qp_i", &qs, "-qp_p", &qp_p,
+                "-qp_b", &qp_b, "-profile:v", "high", "-pix_fmt", "yuv420p",
+            ]);
+        }
+        _ => {
+            let preset = ["veryfast", "medium", "slow"][sp];
+            let qs = q.to_string();
+            add(&["-c:v", "libx264", "-preset", preset, "-crf", &qs, "-profile:v", "high", "-pix_fmt", "yuv420p"]);
+        }
+    }
+    a
+}
+
+/// Probe one hardware encoder with a tiny two-frame encode. Real hardware is
+/// tested, because a build can list an encoder that the machine cannot run.
+fn probe_hw_encoder(ffmpeg: &Path, enc: HwEncoder) -> bool {
+    let mut cmd = hidden_command(ffmpeg);
+    cmd.args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=256x144:r=30", "-frames:v", "2", "-an"]);
+    cmd.args(encoder_args(enc, 1, 20));
+    cmd.args(["-f", "null", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => child.wait().map(|s| s.success()).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Pick the best hardware encoder on this machine, or CPU when none works.
+pub fn detect_hw_encoder(tools: &MediaTools) -> HwEncoder {
+    for enc in [HwEncoder::Nvenc, HwEncoder::Qsv, HwEncoder::Amf] {
+        if probe_hw_encoder(&tools.ffmpeg, enc) {
+            return enc;
+        }
+    }
+    HwEncoder::Cpu
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
     pub width: u32,
@@ -14,18 +137,22 @@ pub struct ExportOptions {
     pub fps: u32,
     /// H.264 quality. Lower is better quality. 16 is the high-quality default.
     pub crf: u8,
+    /// 0 Fast, 1 Balanced, 2 Best.
+    pub speed: u8,
+    /// Encoder choice. Auto picks the best hardware encoder or the CPU.
+    pub encoder: HwEncoder,
 }
 
 impl ExportOptions {
     /// Keep the project's source resolution and frame rate.
     pub fn source(width: u32, height: u32, fps: u32) -> Self {
-        Self { width, height, fps: fps.max(1), crf: 16 }
+        Self { width, height, fps: fps.max(1), crf: 16, speed: 1, encoder: HwEncoder::Auto }
     }
     pub fn hd720() -> Self {
-        Self { width: 1280, height: 720, fps: 30, crf: 16 }
+        Self { width: 1280, height: 720, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto }
     }
     pub fn hd1080() -> Self {
-        Self { width: 1920, height: 1080, fps: 30, crf: 16 }
+        Self { width: 1920, height: 1080, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto }
     }
 }
 
@@ -684,6 +811,10 @@ fn build_export_command_inner(
         let src_len = clip.source_span().max(0.02);
         let mut chain: Vec<String> = Vec::new();
         chain.push(format!("trim=duration={}", fmt(src_len)));
+        if clip.reverse && !asset.is_image {
+            // Simple reverse: play the trimmed source span backwards.
+            chain.push("reverse".into());
+        }
         let curve_on = clip.speed_curve != 0;
         if curve_on {
             chain.push("setpts=PTS-STARTPTS".into());
@@ -706,12 +837,23 @@ fn build_export_command_inner(
         // Only scale when the source size does not match the target size.
         let dims_match = asset.width == w && asset.height == h;
         if !dims_match {
-            // Crop-fill: cover the canvas, then crop the overflow from the
-            // centre. This matches the preview for every aspect preset.
-            chain.push(format!(
-                "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2"
-            ));
-            chain.push(format!("crop={w}:{h}"));
+            if clip.fit {
+                // Fit: keep the whole picture inside the canvas with bars.
+                chain.push(format!(
+                    "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2"
+                ));
+            } else {
+                // Fill: cover the canvas, then crop from the centre.
+                chain.push(format!(
+                    "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2"
+                ));
+                chain.push(format!("crop={w}:{h}"));
+            }
+            // Fit: centre the whole picture with zero-pixel pads so the
+            // canvas stays the full output size.
+            if clip.fit {
+                chain.push(format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black"));
+            }
         }
         // 0.3.2 mask: multiply the clip alpha by the cached matte.
         let input_prefix = format!("[{}:v]", c.video_input);
@@ -1028,6 +1170,9 @@ fn build_export_command_inner(
             let speed = clip.speed.clamp(0.05, 10.0);
             let mut chain: Vec<String> = Vec::new();
             chain.push(format!("atrim=duration={},asetpts=PTS-STARTPTS", fmt(src_len)));
+            if clip.reverse {
+                chain.push("areverse".into());
+            }
             if (speed - 1.0).abs() > 1e-3 {
                 if clip.pitch_speed {
                     chain.push("aresample=48000".into());
@@ -1098,16 +1243,11 @@ fn build_export_command_inner(
         args.push("-c:a".into());
         args.push("pcm_s16le".into());
     } else {
-        args.push("-c:v".into());
-        args.push("libx264".into());
-        args.push("-preset".into());
-        args.push("medium".into());
-        args.push("-crf".into());
-        args.push(opts.crf.clamp(0, 51).to_string());
-        args.push("-profile:v".into());
-        args.push("high".into());
-        args.push("-pix_fmt".into());
-        args.push("yuv420p".into());
+        let enc = match opts.encoder {
+            HwEncoder::Auto => HwEncoder::Cpu,
+            e => e,
+        };
+        args.extend(encoder_args(enc, opts.speed, opts.crf));
         args.push("-c:a".into());
         args.push("aac".into());
         args.push("-b:a".into());
@@ -1231,12 +1371,16 @@ fn run_transition_pass(
         &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "pipe:0", "-i",
     ])
     .arg(inter)
-    .args([
-        "-map", "0:v", "-map", "1:a?", "-t", &fmt(total), "-r", &fps.to_string(), "-c:v",
-        "libx264", "-preset", "medium", "-crf", &opts.crf.clamp(0, 51).to_string(), "-profile:v",
-        "high", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
-        "-map_metadata", "-1",
-    ])
+    .args(["-map", "0:v", "-map", "1:a?", "-t", &fmt(total), "-r", &fps.to_string()])
+    .args(encoder_args(
+        match opts.encoder {
+            HwEncoder::Auto => HwEncoder::Cpu,
+            e => e,
+        },
+        opts.speed,
+        opts.crf,
+    ))
+    .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-map_metadata", "-1"])
     .arg(&output_abs)
     .stdin(Stdio::piped())
     .stdout(Stdio::null())
@@ -1374,6 +1518,11 @@ pub fn export_video(
     output: &Path,
     mut on_progress: impl FnMut(f32, String),
 ) -> Result<PathBuf, String> {
+    // Auto: pick the best hardware encoder this machine can really run.
+    let mut opts = opts;
+    if opts.encoder == HwEncoder::Auto {
+        opts.encoder = detect_hw_encoder(tools);
+    }
     let total = project.total_duration();
     let tmp_dir = export_temp_dir(output);
     let need_trans = crate::transitions::has_transitions(project);
@@ -1720,6 +1869,79 @@ mod tests {
         p.add_clip(1, aid, 1.0, 0.0, 2.0, 1.0).unwrap();
         p.add_clip(2, music, 0.5, 0.0, 1.0, 0.8).unwrap();
         p
+    }
+
+    #[test]
+    fn fit_fill_and_reverse_follow_the_clip() {
+        let tools = MediaTools { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into() };
+        let make = |fit: bool, reverse: bool| {
+            let mut p = Project::new();
+            // A 4:3 source on a 16:9 canvas must scale, so the fit rule shows.
+            let aid = p.add_asset(Asset {
+                id: 0, name: "a.mp4".into(), path: PathBuf::from("/tmp/a.mp4"), kind: TrackKind::Video,
+                duration: 8.0, width: 1440, height: 1080, fps: 30.0, has_audio: true, cache_key: "k".into(), is_image: false,
+            });
+            let cid = p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+            p.clip_mut(cid).unwrap().fit = fit;
+            p.clip_mut(cid).unwrap().reverse = reverse;
+            p
+        };
+        let graph = |p: &Project| {
+            let cmd = build_export_command(&tools, p, ExportOptions::hd1080(), Path::new("out.mp4")).unwrap();
+            let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+            args.join(" ")
+        };
+        let fill = graph(&make(false, false));
+        assert!(fill.contains("force_original_aspect_ratio=increase") && fill.contains("crop=1920:1080"), "{fill}");
+        assert!(!fill.contains("pad=1920:1080"));
+        assert!(!fill.contains("reverse"));
+        let fit = graph(&make(true, false));
+        assert!(fit.contains("force_original_aspect_ratio=decrease") && fit.contains("pad=1920:1080"), "{fit}");
+        assert!(!fit.contains("crop=1920:1080"));
+        let rev = graph(&make(false, true));
+        // Picture is reversed and the clip audio is reversed too.
+        assert!(rev.contains("trim=duration=2.000000,reverse"), "{rev}");
+        assert!(rev.contains("[1:a]atrim=duration=2.000000,asetpts=PTS-STARTPTS,areverse"), "{rev}");
+    }
+
+    #[test]
+    fn speed_presets_and_hardware_encoder_flags() {
+        // CPU presets keep the same CRF and only change the speed preset.
+        assert_eq!(encoder_args(HwEncoder::Cpu, 0, 16).join(" "), "-c:v libx264 -preset veryfast -crf 16 -profile:v high -pix_fmt yuv420p");
+        assert!(encoder_args(HwEncoder::Cpu, 1, 16).join(" ").contains("-preset medium"));
+        assert!(encoder_args(HwEncoder::Cpu, 2, 16).join(" ").contains("-preset slow"));
+        // Hardware encoders keep the CRF/CQ quality target and switch presets.
+        let nv_fast = encoder_args(HwEncoder::Nvenc, 0, 16).join(" ");
+        let nv_bal = encoder_args(HwEncoder::Nvenc, 1, 16).join(" ");
+        let nv_best = encoder_args(HwEncoder::Nvenc, 2, 16).join(" ");
+        assert!(nv_fast.contains("h264_nvenc") && nv_fast.contains("-preset p3") && nv_fast.contains("-cq 16") && nv_fast.contains("-b:v 0"));
+        assert!(nv_bal.contains("-preset p5") && nv_bal.contains("-rc-lookahead 32") && nv_bal.contains("-spatial-aq 1"));
+        assert!(nv_best.contains("-preset p7") && nv_best.contains("-cq 16"));
+        assert!(nv_bal.contains("-tune hq") && nv_bal.contains("-profile:v high"));
+        let qsv = encoder_args(HwEncoder::Qsv, 1, 16).join(" ");
+        assert!(qsv.contains("h264_qsv") && qsv.contains("-preset medium") && qsv.contains("-global_quality 16") && qsv.contains("-pix_fmt nv12"));
+        let amf = encoder_args(HwEncoder::Amf, 2, 16).join(" ");
+        assert!(amf.contains("h264_amf") && amf.contains("-quality quality") && amf.contains("-qp_i 16") && amf.contains("-qp_p 18"));
+        // A chosen encoder replaces libx264 in the real export command.
+        let tools = MediaTools { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into() };
+        let mut p = Project::new();
+        let aid = p.add_asset(Asset {
+            id: 0, name: "a.mp4".into(), path: PathBuf::from("/tmp/a.mp4"), kind: TrackKind::Video,
+            duration: 4.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, cache_key: "k".into(), is_image: false,
+        });
+        p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        let mut opts = ExportOptions::hd1080();
+        opts.encoder = HwEncoder::Nvenc;
+        opts.speed = 0;
+        let cmd = build_export_command(&tools, &p, opts, Path::new("out.mp4")).unwrap();
+        let all: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        let all = all.join(" ");
+        assert!(all.contains("h264_nvenc") && !all.contains("libx264"), "{all}");
+        assert!(all.contains("-preset p3") && all.contains("-cq 16"));
+        // Every hardware choice is distinct and CPU is the only fallback.
+        assert!(HwEncoder::Nvenc.is_hw() && HwEncoder::Qsv.is_hw() && HwEncoder::Amf.is_hw());
+        assert!(!HwEncoder::Cpu.is_hw() && !HwEncoder::Auto.is_hw());
+        assert_ne!(HwEncoder::Auto.id(), HwEncoder::Cpu.id());
     }
 
     #[test]

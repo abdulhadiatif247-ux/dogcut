@@ -83,12 +83,12 @@ const fn sp_base(name: &'static str) -> StylePreset {
     }
 }
 
-/// 26 CapCut-style preset styles. Every preset is a real look built from
+/// 36 CapCut-style preset styles. Every preset is a real look built from
 /// fill, stroke, drop shadow, glow, rounded background plate, 3D or gradient
 /// effect, its own weight, outline thickness, corner radius, contrast, letter
 /// spacing and typeface hint. The grid shows real "Aa" previews drawn by the
 /// same renderer that paints the preview and the exported MP4.
-pub const STYLE_PRESETS: [StylePreset; 26] = [
+pub const STYLE_PRESETS: [StylePreset; 36] = [
     // --- Row 1: plain and strong outline looks ---
     StylePreset {
         name: "Classic White",
@@ -473,6 +473,157 @@ pub const STYLE_PRESETS: [StylePreset; 26] = [
         font_style: 3,
         font_hint: "Segoe Script",
         ..sp_base("Script Pink")
+    },
+    // --- Row 5: hard shadows, glass plate, black-on-white and neon pink ---
+    StylePreset {
+        name: "Shadow Pop",
+        bold: true,
+        uppercase: true,
+        shadow: true,
+        shadow_color: [255, 40, 120],
+        shadow_off: 12.0,
+        shadow_blur: 0.0,
+        font_style: 2,
+        font_hint: "Impact",
+        ..sp_base("Shadow Pop")
+    },
+    StylePreset {
+        name: "Comic Pop",
+        fill: [255, 232, 40],
+        bold: true,
+        uppercase: true,
+        stroke: true,
+        stroke_w: 8.0,
+        stroke_color: [30, 80, 255],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 7.0,
+        shadow_blur: 0.0,
+        font_style: 1,
+        font_hint: "Impact",
+        ..sp_base("Comic Pop")
+    },
+    StylePreset {
+        name: "Glass Plate",
+        bg: true,
+        bg_color: [18, 18, 22],
+        bg_opacity: 0.55,
+        bg_radius: 34.0,
+        bg_padding: 26.0,
+        font_hint: "Segoe UI",
+        ..sp_base("Glass Plate")
+    },
+    StylePreset {
+        name: "Gold Plate",
+        fill: [26, 18, 6],
+        bold: true,
+        uppercase: true,
+        bg: true,
+        bg_color: [255, 196, 48],
+        bg_radius: 10.0,
+        bg_padding: 20.0,
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 4.0,
+        shadow_blur: 3.0,
+        char_spacing: 1.0,
+        font_hint: "Arial Bold",
+        ..sp_base("Gold Plate")
+    },
+    StylePreset {
+        name: "White Glow",
+        bold: true,
+        glow: true,
+        glow_color: [255, 255, 255],
+        glow_r: 30.0,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("White Glow")
+    },
+    StylePreset {
+        name: "Black Stroke",
+        fill: [16, 16, 18],
+        bold: true,
+        uppercase: true,
+        stroke: true,
+        stroke_w: 7.0,
+        stroke_color: [255, 255, 255],
+        shadow: true,
+        shadow_color: [0, 0, 0],
+        shadow_off: 4.0,
+        shadow_blur: 2.0,
+        font_style: 1,
+        font_hint: "Impact",
+        ..sp_base("Black Stroke")
+    },
+    // --- Row 6: pink neon, vaporwave, teal box and blue script ---
+    StylePreset {
+        name: "Pink Neon",
+        fill: [255, 225, 245],
+        bold: true,
+        italic: true,
+        stroke: true,
+        stroke_w: 5.0,
+        stroke_color: [255, 60, 170],
+        glow: true,
+        glow_color: [255, 40, 160],
+        glow_r: 30.0,
+        effect: 1,
+        font_hint: "Segoe UI Bold",
+        ..sp_base("Pink Neon")
+    },
+    StylePreset {
+        name: "Vaporwave",
+        fill: [150, 235, 255],
+        bold: true,
+        italic: true,
+        effect: 2,
+        stroke: true,
+        stroke_w: 5.0,
+        stroke_color: [255, 60, 200],
+        glow: true,
+        glow_color: [200, 60, 255],
+        glow_r: 24.0,
+        shadow: true,
+        shadow_color: [30, 0, 50],
+        shadow_off: 5.0,
+        shadow_blur: 5.0,
+        ..sp_base("Vaporwave")
+    },
+    StylePreset {
+        name: "Teal Box",
+        fill: [232, 255, 252],
+        bold: true,
+        uppercase: true,
+        bg: true,
+        bg_color: [10, 120, 120],
+        bg_radius: 6.0,
+        bg_padding: 18.0,
+        shadow: true,
+        shadow_color: [0, 20, 20],
+        shadow_off: 4.0,
+        shadow_blur: 3.0,
+        char_spacing: 1.2,
+        font_hint: "Arial Bold",
+        ..sp_base("Teal Box")
+    },
+    StylePreset {
+        name: "Script Blue",
+        fill: [150, 210, 255],
+        italic: true,
+        stroke: true,
+        stroke_w: 4.0,
+        stroke_color: [10, 30, 80],
+        glow: true,
+        glow_color: [60, 150, 255],
+        glow_r: 20.0,
+        shadow: true,
+        shadow_color: [0, 10, 40],
+        shadow_off: 4.0,
+        shadow_blur: 4.0,
+        char_spacing: 1.0,
+        font_style: 3,
+        font_hint: "Segoe Script",
+        ..sp_base("Script Blue")
     },
 ];
 
@@ -2585,7 +2736,7 @@ mod tests {
 
     #[test]
     fn presets_have_expected_counts() {
-        assert_eq!(STYLE_PRESETS.len(), 26);
+        assert_eq!(STYLE_PRESETS.len(), 36);
         assert_eq!(BUBBLES.len(), 16);
         assert_eq!(EFFECTS.len(), 16);
     }
@@ -2621,7 +2772,7 @@ mod tests {
         let total = hashes.len();
         hashes.sort();
         hashes.dedup();
-        assert!(hashes.len() >= 24, "preset previews are too similar: {} of {} unique", hashes.len(), total);
+        assert_eq!(hashes.len(), total, "preset previews are not all different: {} of {} unique", hashes.len(), total);
         let mut kinds: Vec<u32> = Vec::new();
         for p in STYLE_PRESETS.iter() {
             if p.bg { kinds.push(1); }

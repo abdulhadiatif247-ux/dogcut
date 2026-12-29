@@ -422,7 +422,7 @@ impl DogCutApp {
         });
         self.align_row(ui, oid, ov);
 
-        // Preset style grid: 26 tiles.
+        // Preset style grid: 36 tiles.
         ui.add_space(2.0);
         section_label(ui, "Preset style");
         let cols = 6usize;
@@ -1353,6 +1353,32 @@ impl DogCutApp {
             )),
         );
         ui.add_space(2.0);
+
+        // Icon-only clip tools: Fit, Fill, Reverse, Freeze, Speed.
+        if asset.as_ref().map(|a| a.kind == dogcut_core::model::TrackKind::Video).unwrap_or(false) {
+            let is_img = asset.as_ref().map(|a| a.is_image).unwrap_or(false);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, Icon::FitClip, Vec2::new(34.0, 27.0), clip.fit, "Fit: show the whole picture").clicked() {
+                    self.set_clip_fit(cid, true);
+                }
+                if icon_button(ui, Icon::FillClip, Vec2::new(34.0, 27.0), !clip.fit, "Fill: fill the frame and crop").clicked() {
+                    self.set_clip_fit(cid, false);
+                }
+                if !is_img {
+                    if icon_button(ui, Icon::Reverse, Vec2::new(34.0, 27.0), clip.reverse, "Reverse clip").clicked() {
+                        self.toggle_clip_reverse(cid);
+                    }
+                    if icon_button(ui, Icon::Freeze, Vec2::new(34.0, 27.0), false, "Freeze frame at playhead").clicked() {
+                        self.freeze_frame();
+                    }
+                }
+                if icon_button(ui, Icon::Speed, Vec2::new(34.0, 27.0), self.inspector_tab == InspectorTab::Speed, "Speed").clicked() {
+                    self.inspector_tab = InspectorTab::Speed;
+                }
+            });
+            ui.add_space(4.0);
+        }
 
         match self.inspector_tab {
             InspectorTab::Video => {

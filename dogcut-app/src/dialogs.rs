@@ -1,6 +1,6 @@
 use crate::app::{draw_drop_overlay, truncate_name, DogCutApp, MEM_TARGET_MB};
 use crate::theme::*;
-use dogcut_core::export::ExportOptions;
+use dogcut_core::export::{detect_hw_encoder, ExportOptions, HwEncoder};
 use eframe::egui::{
     self, Align, Align2, Color32, Layout, Pos2, Rect, Sense, Vec2,
 };
@@ -109,6 +109,15 @@ impl DogCutApp {
         if !self.show_export {
             return;
         }
+        // Check for a real hardware encoder once, in the background.
+        if self.hw_encoder.is_none() && self.hw_probe_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.hw_probe_rx = Some(rx);
+            let tools = self.tools.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(detect_hw_encoder(&tools));
+            });
+        }
         let mut open = self.show_export;
         let mut export_clicked = false;
         let mut close_after = false;
@@ -166,7 +175,7 @@ impl DogCutApp {
                 } else {
                     ui.label(egui::RichText::new("Export MP4").size(16.0).strong().color(text()));
                     ui.label(
-                        egui::RichText::new("H.264 video (preset medium) and AAC 192k audio. No watermark.")
+                        egui::RichText::new("H.264 video and AAC 192k audio. No watermark.")
                             .size(11.5)
                             .color(text_2()),
                     );
@@ -211,6 +220,21 @@ impl DogCutApp {
                             self.export_quality = 2;
                         }
                     });
+                    ui.add_space(6.0);
+                    section_label(ui, "Export speed");
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, name) in [(0u8, "Fast"), (1, "Balanced"), (2, "Best")] {
+                            if chip_button(ui, name, self.export_speed == i).clicked() {
+                                self.export_speed = i;
+                            }
+                        }
+                    });
+                    let enc_text = match self.hw_encoder {
+                        Some(HwEncoder::Cpu) => "CPU (x264) - no hardware encoder found".to_string(),
+                        Some(e) => format!("{} hardware (auto-picked)", e.label()),
+                        None => "checking hardware...".to_string(),
+                    };
+                    ui.label(egui::RichText::new(format!("Encoder: {enc_text}")).size(11.0).color(text_2()));
                     ui.add_space(8.0);
                     divider(ui);
                     ui.add_space(6.0);
@@ -224,6 +248,7 @@ impl DogCutApp {
                     };
                     ui.label(egui::RichText::new(format!("Length: {}", format_time(total))).size(12.0).color(text_2()));
                     ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, H.264 CRF {crf}, AAC 192k, MP4.")).size(11.5).color(text_3()));
+                    ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_text}.", dogcut_core::export::speed_name(self.export_speed))).size(11.5).color(text_3()));
                     ui.label(egui::RichText::new("Source is the original file size and frame rate. No scaling when it matches.").size(10.5).color(text_3()));
                     ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
                     ui.add_space(10.0);
@@ -250,6 +275,8 @@ impl DogCutApp {
             };
             let mut opts = ExportOptions::source(w, h, fps);
             opts.crf = export_crf(self.export_quality);
+            opts.speed = self.export_speed;
+            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
             let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
             let default_name = if self.export_size == 0 {
                 format!("{base}.mp4")

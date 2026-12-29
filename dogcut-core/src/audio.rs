@@ -118,6 +118,8 @@ pub struct MixClip {
     pub ramp: f32,
     pub span: f64,
     pub pitch_speed: bool,
+    /// Reverse the clip's own audio.
+    pub reverse: bool,
     pub audio_fade_in: f32,
     pub audio_fade_out: f32,
     pub nr: f32,
@@ -274,6 +276,7 @@ impl TimelineAudio {
                         ramp: clip.speed_ramp,
                         span: clip.source_span(),
                         pitch_speed: clip.pitch_speed,
+                        reverse: clip.reverse,
                         audio_fade_in: clip.audio_fade_in.max(clip.fade_in),
                         audio_fade_out: clip.audio_fade_out.max(clip.fade_out),
                         nr: clip.nr_amount,
@@ -315,10 +318,15 @@ impl TimelineAudio {
                 continue;
             }
             let local = t - c.start;
-            let (mut l, mut r) = if (!c.pitch_speed && (c.speed - 1.0).abs() > 0.001) || (c.curve != 0 && !c.pitch_speed) {
+            let (mut l, mut r) = if !c.reverse && ((!c.pitch_speed && (c.speed - 1.0).abs() > 0.001) || (c.curve != 0 && !c.pitch_speed)) {
                 c.granular_sample(local)
             } else {
                 let src_local = c.source_offset(local);
+                let src_local = if c.reverse {
+                    (c.span - src_local).clamp(0.0, c.span)
+                } else {
+                    src_local
+                };
                 let sf = ((c.in_point + src_local) * c.wav.sample_rate as f64) as i64;
                 (c.wav.sample(sf, 0), c.wav.sample(sf, 1))
             };
@@ -485,6 +493,7 @@ mod tests {
                 ramp: 0.0,
                 span: 0.1,
                 pitch_speed: true,
+                reverse: false,
                 audio_fade_in: 0.0,
                 audio_fade_out: 0.0,
                 nr: 0.0,

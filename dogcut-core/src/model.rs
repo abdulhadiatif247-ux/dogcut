@@ -131,6 +131,13 @@ pub struct Clip {
     /// Playback speed. 1.0 is normal speed.
     #[serde(default = "default_speed")]
     pub speed: f32,
+    /// Fit or Fill inside the canvas. True: Fit keeps the whole picture with
+    /// black bars. False (default): Fill covers the canvas and crops the edges.
+    #[serde(default)]
+    pub fit: bool,
+    /// Play the clip backwards (picture and own audio).
+    #[serde(default)]
+    pub reverse: bool,
     /// Fade in from black, in seconds.
     #[serde(default)]
     pub fade_in: f32,
@@ -858,6 +865,8 @@ impl Project {
             start,
             in_point,
             duration,
+            fit: false,
+            reverse: false,
             volume: volume.clamp(0.0, 2.0),
             scale: 1.0,
             pos_x: 0.0,
@@ -1256,6 +1265,52 @@ impl Project {
         self.overlays.iter_mut().find(|o| o.id == id)
     }
 
+    /// Add a freeze-frame still clip after `src_clip_id` on the same track.
+    /// The new clip copies the look of the source clip (fit, colour, mask,
+    /// transition) but plays at normal speed, forwards, with no audio.
+    pub fn add_freeze_copy(&mut self, src_clip_id: u64, asset_id: u64, duration: f64) -> Option<u64> {
+        let (ti, _) = self.locate_clip(src_clip_id)?;
+        let src = self.clip(src_clip_id)?.clone();
+        let mut start = src.end();
+        loop {
+            let next = self
+                .tracks
+                .get(ti)?
+                .clips
+                .iter()
+                .filter(|c| start < c.end() - 1e-6 && start + duration > c.start + 1e-6)
+                .map(|c| c.end())
+                .fold(0.0f64, f64::max);
+            if next <= 0.0 {
+                break;
+            }
+            start = next;
+        }
+        let id = self.new_id();
+        let mut c = src;
+        c.id = id;
+        c.asset_id = asset_id;
+        c.start = start;
+        c.in_point = 0.0;
+        c.duration = duration;
+        c.speed = 1.0;
+        c.speed_curve = 0;
+        c.speed_ramp = 0.0;
+        c.pitch_speed = false;
+        c.reverse = false;
+        c.muted = false;
+        c.volume = 1.0;
+        c.fade_in = 0.0;
+        c.fade_out = 0.0;
+        c.audio_fade_in = 0.0;
+        c.audio_fade_out = 0.0;
+        c.anim_in = 0;
+        c.anim_out = 0;
+        c.anim_loop = 0;
+        self.tracks[ti].clips.push(c);
+        Some(id)
+    }
+
     /// Add a copy of an overlay at `start` with a fresh id. Used by
     /// Duplicate and Paste for text, caption and sticker overlays.
     pub fn add_overlay_copy(&mut self, src: &Overlay, start: f64) -> u64 {
@@ -1402,6 +1457,35 @@ mod tests {
         assert!((q.total_duration() - 9.0).abs() < 1e-9);
         assert_eq!(q.overlays.len(), 1);
         assert_eq!(q.overlays[0].text, "Hello");
+    }
+
+    #[test]
+    fn freeze_frame_lands_after_source_and_keeps_look() {
+        let mut p = Project::new();
+        let aid = p.add_asset(asset(1, TrackKind::Video, 10.0));
+        let a = p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        let b = p.add_clip(0, aid, 2.0, 2.0, 3.0, 1.0).unwrap();
+        p.clip_mut(a).unwrap().fit = true;
+        p.clip_mut(a).unwrap().reverse = true;
+        p.clip_mut(a).unwrap().speed = 2.0;
+        let still = p.add_asset(asset(2, TrackKind::Video, 5.0));
+        let f = p.add_freeze_copy(a, still, 3.0).unwrap();
+        let c = p.clip(f).unwrap();
+        // The next clip is in the way, so the still lands after it.
+        assert!((c.start - 5.0).abs() < 1e-9, "freeze start {}", c.start);
+        assert!((c.duration - 3.0).abs() < 1e-9);
+        assert_eq!(c.asset_id, still);
+        assert!(c.fit, "freeze keeps the Fit choice of the source");
+        assert!(!c.reverse && (c.speed - 1.0).abs() < 1e-6);
+        assert_eq!(c.in_point, 0.0);
+        assert!(p.clip(b).is_some());
+        // No overlaps on the track.
+        let clips: Vec<&Clip> = p.tracks[0].clips.iter().collect();
+        for (i, x) in clips.iter().enumerate() {
+            for y in clips.iter().skip(i + 1) {
+                assert!(!(x.start < y.end() - 1e-6 && x.end() > y.start + 1e-6));
+            }
+        }
     }
 
     #[test]

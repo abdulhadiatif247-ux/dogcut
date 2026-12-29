@@ -1,4 +1,4 @@
-//! Render the 26 text preset tiles exactly as the app grid shows them.
+//! Render the 36 text preset tiles exactly as the app grid shows them.
 //! Usage: cargo run -p dogcut-core --example style_grid -- [out.png]
 
 use dogcut_core::art;
@@ -7,7 +7,7 @@ use image::{Rgba, RgbaImage};
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| "text-presets.png".to_string());
     let cols = 6usize;
-    let rows = 5usize;
+    let rows = art::STYLE_PRESETS.len().div_ceil(cols);
     let tile_w = 150u32;
     let tile_h = 92u32;
     let gap = 10u32;
