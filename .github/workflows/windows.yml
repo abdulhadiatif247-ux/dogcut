@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.12-selftest-report
+          name: DogCut-0.4.13-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.12-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.13-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,26 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.12-windows-x64
-          path: dist/DogCut-0.4.12-windows-x64.zip
+          name: DogCut-0.4.13-windows-x64
+          path: dist/DogCut-0.4.13-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.12
-          name: DogCut 0.4.12 - Media library, Replace clip, beat markers, batch export, templates
+          tag_name: v0.4.13
+          name: DogCut 0.4.13 - Subtitles, preview quality, version history, colour curves
           body: |
-            DogCut 0.4.12 for Windows x64. Everything from 0.4.11 is included, plus a better media library, Replace clip, beat markers, batch export and project templates.
+            DogCut 0.4.13 for Windows x64. Everything from 0.4.12 is included, plus subtitles, preview quality, project versions and colour curves.
 
-            - Media library: Import folder adds every video, photo and audio file in a folder at once. Search box, Favorites star and filter, sort by Name, Date or Length, and a small filmstrip on each video card.
-            - Replace clip: right-click a clip on the timeline and pick Replace clip. The clip keeps its place, length, trims, speed, keyframes, animation, filters and effects.
-            - Beat markers: on an audio clip click Detect beats in the Audio tab. Plain math puts blue B flags on the ruler. Toggle Snap to beats to snap clips and the playhead.
-            - Batch export: add several In/Out ranges with + Add range, then export them all in one run as name_01.mp4, name_02.mp4 and so on in one folder.
-            - Project templates: Save template keeps tracks, text styles, transitions and settings but asks for media again. Templates show as cards on the start screen next to Recent projects.
+            - Subtitles: Import .srt puts subtitle lines on the timeline as captions with the project caption style. Export .srt writes captions back to a subtitle file. The subtitle list shows start and end time, an edit box for the words, and Go to.
+            - Preview quality: a dropdown on the preview has Full, Half and Quarter. Half and Quarter use a smaller preview and cache frames on disk for a fast second play. Export stays at full quality.
+            - Project versions: each manual save keeps the previous save as a version, up to the last 10. Menu > Version history shows time and a short note, with Open and a confirmed Restore.
+            - Colour curves: Adjust tab RGB curve with All, Red, Green and Blue channels. Drag three points, or use Reset curve. Preview and export use the curve.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.12-windows-x64.zip
+          files: dist/DogCut-0.4.13-windows-x64.zip
           fail_on_unmatched_files: true
