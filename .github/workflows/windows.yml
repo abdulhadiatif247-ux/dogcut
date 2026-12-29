@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.6-selftest-report
+          name: DogCut-0.4.7-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.6-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.7-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.6-windows-x64
-          path: dist/DogCut-0.4.6-windows-x64.zip
+          name: DogCut-0.4.7-windows-x64
+          path: dist/DogCut-0.4.7-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.6
-          name: DogCut 0.4.6 - Crop, rotate and flip, canvas background, project recovery, extras
+          tag_name: v0.4.7
+          name: DogCut 0.4.7 - Clip keyframes, masks on preview, Remove colour, volume keys and Ducking
           body: |
-            DogCut 0.4.6 for Windows x64. Everything from 0.4.5 is included, plus the clip edit tools and project safety.
+            DogCut 0.4.7 for Windows x64. Everything from 0.4.6 is included, plus motion and sound keyframes.
 
-            - Clip edit tools: Crop icon opens a crop box on the preview with a thirds grid and four draggable corner handles, with check to apply and X or Esc to cancel. Rotate 90 left, Rotate 90 right, Flip horizontal, Flip vertical and Reset icons sit beside it. Preview and export use the same crop and rotation.
-            - Canvas / Background: give Fit clips CapCut-style bars. Default is a soft blurred copy of the clip, or pick one of ten colour swatches, or plain black, from Canvas / Background in the project details. Export follows it.
-            - Project safety: recovery file auto-saved every 30 seconds while there are unsaved changes, and a home-screen card offers to reopen the last unsaved project after a close without saving. Save, Save As and 50-step Undo/Redo.
-            - Extras: Duplicate button and Ctrl+D for the selected clip, split-all-at-playhead icon for all unlocked tracks, and a shortcut help panel from the ? icon (Space, Delete, Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+D and more).
-            - New unit tests for crop/rotate/flip and canvas background in preview and export. Clippy with -D warnings and all tests pass.
+            - Clip keyframes: a Keyframe tab on every clip. Add keyframes at the playhead for Position X, Position Y, Scale, Rotation and Opacity. Values animate in a straight line between keys. A diamond row under the clip on the timeline lets you click to jump, drag to move and right-click to delete. Preview and export share the same interpolation.
+            - Masks: Rectangle, Circle, Linear and Heart with Feather. The mask outline and corner handles show on the preview: drag inside to move, drag a corner to resize. Outside pixels turn transparent and the lower track shows through.
+            - Remove colour: pick a colour on the preview and tune Similarity and Smoothness to remove a green or blue background with plain math, no AI.
+            - Volume keyframes and Ducking: keyframe Volume percent at the playhead in the Audio tab, see the curve drawn on the clip, and turn Ducking on to drop the clip to 25 percent while a voice clip plays under it. Fade in and Fade out stay.
+            - New unit tests for keyframe interpolation, ducking gain and the export graph. Clippy with -D warnings and all tests pass.
 
             Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.6-windows-x64.zip
+          files: dist/DogCut-0.4.7-windows-x64.zip
           fail_on_unmatched_files: true
