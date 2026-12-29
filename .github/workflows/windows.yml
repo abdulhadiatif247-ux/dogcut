@@ -90,7 +90,7 @@ jobs:
             throw "Found a shell, launcher or inherited console handle in the source"
           }
           $launchers = Get-ChildItem -Path .\* -Recurse -File -Include *.bat, *.cmd, *.vbs, *.ps1 |
-            Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' }
+            Where-Object { $_.FullName -notmatch '\target\|\\.git\\' }
           if ($launchers) {
             $launchers | ForEach-Object { Write-Host $_.FullName }
             throw "Found a script launcher file; DogCut must not use one"
@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.5-selftest-report
+          name: DogCut-0.4.6-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.5-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.6-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,31 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.5-windows-x64
-          path: dist/DogCut-0.4.5-windows-x64.zip
+          name: DogCut-0.4.6-windows-x64
+          path: dist/DogCut-0.4.6-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.5
-          name: DogCut 0.4.5 - Timeline polish, inspector tabs, clip animations, fade handles
+          tag_name: v0.4.6
+          name: DogCut 0.4.6 - Crop, rotate and flip, canvas background, project recovery, extras
           body: |
-            DogCut 0.4.5 for Windows x64. Everything from 0.4.4 is included, plus the timeline and animation polish.
+            DogCut 0.4.6 for Windows x64. Everything from 0.4.5 is included, plus the clip edit tools and project safety.
 
-            - Timeline polish: magnet button for snapping (on by default) to the playhead, other clip edges and the start and end of the timeline. Zoom in, zoom out and the zoom slider keep the playhead in view. The fit icon zooms to fit the whole project. The playhead is a thin bright line with a dark edge so it stays visible over light clips.
-            - Clean clip inspector tabs: Video, Speed, Animation, Adjust and Audio (only when the file has sound). No AI tab on clips. Every earlier control still works in its tab.
-            - Basic animations: In, Out, Loop and Combo tabs for video and photo clips with Fade, Zoom In/Out, Slide Left/Right/Up/Down and more, plus a duration slider. Text blocks have In/Out with Fade, Pop, Slide and Typewriter. Preview and export share the same animation engine.
-            - Fade handles: small white circles at the top ends of every video and audio clip. Drag them to set fade in and fade out; dark ramps show the fade area. The value is also in the Animation tab. Preview and export use the same 45 percent cap.
-            - New unit tests for the animation presets, fade handle cap and zoom keeping the playhead in view. Clippy with -D warnings and all tests pass.
-
-            All 0.4.2 and earlier features stay:
-            - Clip quick menu, Ctrl+C/Ctrl+V clip copy and paste, Duplicate, clip mute, Undo/Redo icons in the top bar, export quality (CRF 16/20/24), Home/End keys.
-            - 36 real CapCut-style text presets with live previews, Effects, Transitions, Filters, Stickers and Captions panels, full text inspector, Transform and keyframes, text to speech, vector icons, four full app themes (Black, White, Light Azure, Light Rose), no AI in DogCut, no console window ever (PE subsystem 2), under 100 MB.
+            - Clip edit tools: Crop icon opens a crop box on the preview with a thirds grid and four draggable corner handles, with check to apply and X or Esc to cancel. Rotate 90 left, Rotate 90 right, Flip horizontal, Flip vertical and Reset icons sit beside it. Preview and export use the same crop and rotation.
+            - Canvas / Background: give Fit clips CapCut-style bars. Default is a soft blurred copy of the clip, or pick one of ten colour swatches, or plain black, from Canvas / Background in the project details. Export follows it.
+            - Project safety: recovery file auto-saved every 30 seconds while there are unsaved changes, and a home-screen card offers to reopen the last unsaved project after a close without saving. Save, Save As and 50-step Undo/Redo.
+            - Extras: Duplicate button and Ctrl+D for the selected clip, split-all-at-playhead icon for all unlocked tracks, and a shortcut help panel from the ? icon (Space, Delete, Ctrl+Z, Ctrl+Y, Ctrl+S, Ctrl+D and more).
+            - New unit tests for crop/rotate/flip and canvas background in preview and export. Clippy with -D warnings and all tests pass.
 
             Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.5-windows-x64.zip
+          files: dist/DogCut-0.4.6-windows-x64.zip
           fail_on_unmatched_files: true
