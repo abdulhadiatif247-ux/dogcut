@@ -128,7 +128,7 @@ impl DogCutApp {
             rect,
             6.0,
             Stroke::new(
-                if selected { 2.0 } else if hovered { 1.4 } else { 1.0 },
+                if selected { 2.0 } else if hovered { 1.4 } else { 1.0_f32 },
                 if selected { bright() } else if hovered { shade(150, 150, 152) } else { border_soft() },
             ),
         );
@@ -188,11 +188,11 @@ impl DogCutApp {
                 let p = ui.painter_at(rect);
                 if none {
                     rr_fill(&p, rect, 4.0, shade(44, 44, 46));
-                    p.line_segment([rect.left_top() + Vec2::new(5.0, 15.0), rect.right_bottom() - Vec2::new(5.0, 5.0)], Stroke::new(1.5, Color32::from_rgb(200, 90, 90)));
+                    p.line_segment([rect.left_top() + Vec2::new(5.0, 15.0), rect.right_bottom() - Vec2::new(5.0, 5.0)], Stroke::new(1.5_f32, Color32::from_rgb(200, 90, 90)));
                 } else {
                     rr_fill(&p, rect, 4.0, Color32::from_rgb(col[0], col[1], col[2]));
                 }
-                rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0 }, if active { bright() } else { shade(70, 70, 72) }));
+                rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0_f32 }, if active { bright() } else { shade(70, 70, 72) }));
                 if r.clicked() {
                     if none {
                         self.sticker_tint_amt = 0.0;
@@ -283,7 +283,7 @@ impl DogCutApp {
             };
             Frame::none()
                 .fill(shade(24, 24, 25))
-                .stroke(Stroke::new(1.0, border_soft()))
+                .stroke(Stroke::new(1.0_f32, border_soft()))
                 .rounding(Rounding::same(7.0))
                 .inner_margin(Margin::same(7.0))
                 .show(ui, |ui| {
@@ -337,7 +337,7 @@ impl DogCutApp {
         // Categories: All + the effect categories.
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(effects::CATEGORIES.iter().map(|s| s.to_string()));
-        ScrollArea::horizontal().id_source("fx_cats").show(ui, |ui| {
+        ScrollArea::horizontal().id_salt("fx_cats").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, cat) in cats.iter().enumerate() {
@@ -451,7 +451,7 @@ impl DogCutApp {
         // Categories.
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(transitions::CATEGORIES.iter().map(|s| s.to_string()));
-        ScrollArea::horizontal().id_source("tr_cats").show(ui, |ui| {
+        ScrollArea::horizontal().id_salt("tr_cats").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, cat) in cats.iter().enumerate() {
@@ -541,7 +541,7 @@ impl DogCutApp {
         ui.add_space(4.0);
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(filters::CATEGORIES.iter().map(|s| s.to_string()));
-        ScrollArea::horizontal().id_source("fl_cats").show(ui, |ui| {
+        ScrollArea::horizontal().id_salt("fl_cats").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, cat) in cats.iter().enumerate() {
@@ -698,7 +698,7 @@ impl DogCutApp {
                         &p,
                         rect,
                         8.0,
-                        Stroke::new(if selected { 2.0 } else if resp.hovered() { 1.4 } else { 1.0 }, bc),
+                        Stroke::new(if selected { 2.0 } else if resp.hovered() { 1.4 } else { 1.0_f32 }, bc),
                     );
                     if resp.hovered() {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -738,7 +738,7 @@ impl DogCutApp {
             }
             let fonts: Vec<(String, String)> = self.font_list.clone().unwrap_or_default();
             let cur_font = if ov.font_name.is_empty() { "Default font".to_string() } else { ov.font_name.clone() };
-            egui::ComboBox::from_id_source("caption_font")
+            egui::ComboBox::from_id_salt("caption_font")
                 .selected_text(truncate_name(&cur_font, 18))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
@@ -773,7 +773,7 @@ impl DogCutApp {
                     let (rect, r) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), Sense::click());
                     let p = ui.painter_at(rect);
                     rr_fill(&p, rect, 4.0, Color32::from_rgb(col[0], col[1], col[2]));
-                    rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0 }, if active { bright() } else { shade(70, 70, 72) }));
+                    rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0_f32 }, if active { bright() } else { shade(70, 70, 72) }));
                     if r.clicked() {
                         self.edit_overlay(oid, true, |o| o.color = col);
                     }
@@ -855,7 +855,7 @@ impl DogCutApp {
         for ov in &list {
             Frame::none()
                 .fill(shade(24, 24, 25))
-                .stroke(Stroke::new(1.0, border_soft()))
+                .stroke(Stroke::new(1.0_f32, border_soft()))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(Margin::symmetric(7.0, 5.0))
                 .show(ui, |ui| {
@@ -898,7 +898,7 @@ impl DogCutApp {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), Sense::hover());
             let p = ui.painter_at(rect);
             rr_fill(&p, rect, 9.0, shade(40, 40, 42));
-            rr_stroke(&p, rect, 9.0, Stroke::new(1.0, border_soft()));
+            rr_stroke(&p, rect, 9.0, Stroke::new(1.0_f32, border_soft()));
             p.circle_filled(Pos2::new(rect.left() + 9.0, rect.center().y), 5.5, shade(110, 110, 112));
             ui.label(egui::RichText::new("Off").size(11.0).color(text_3()));
         });

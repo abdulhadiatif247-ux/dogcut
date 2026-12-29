@@ -101,7 +101,7 @@ impl DogCutApp {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 150.0), Sense::hover());
                             let p = ui.painter_at(card);
                             rr_fill(&p, card, 10.0, shade(19, 19, 20));
-                            rr_stroke(&p, card, 10.0, Stroke::new(1.0, border_soft()));
+                            rr_stroke(&p, card, 10.0, Stroke::new(1.0_f32, border_soft()));
                             draw_icon(&p, Pos2::new(card.center().x, card.center().y - 26.0), Icon::Media, 34.0, text_3());
                             p.text(
                                 card.center() + Vec2::new(0.0, 12.0),
@@ -124,7 +124,7 @@ impl DogCutApp {
                             let card_w = ((col_w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
                             let thumb_h = ((card_w - 12.0) * 9.0 / 16.0).round();
                             let card_h = thumb_h + 54.0;
-                            let rows = (entries.len() + cols - 1) / cols;
+                            let rows = entries.len().div_ceil(cols);
                             let list_h = (rect.height() - 220.0).max(220.0);
 
                             ScrollArea::vertical()
@@ -302,7 +302,7 @@ impl DogCutApp {
                                                                 Color32::from_black_alpha(185)
                                                             },
                                                         );
-                                                        rr_stroke(&cp, r, 5.0, Stroke::new(1.0, shade(90, 90, 92)));
+                                                        rr_stroke(&cp, r, 5.0, Stroke::new(1.0_f32, shade(90, 90, 92)));
                                                         draw_icon(&cp, Pos2::new(r.left() + 14.0, r.center().y), icon, 12.0, Color32::WHITE);
                                                         cp.text(
                                                             Pos2::new(r.left() + 23.0, r.center().y),
@@ -323,7 +323,7 @@ impl DogCutApp {
                                                     }
                                                 }
                                                 if selected {
-                                                    rr_stroke(&p, card, 10.0, Stroke::new(1.6, border));
+                                                    rr_stroke(&p, card, 10.0, Stroke::new(1.6_f32, border));
                                                 }
 
                                                 if hovered {
@@ -459,7 +459,7 @@ impl DogCutApp {
             .show(ctx, |ui| {
                 Frame::none()
                     .fill(shade(25, 25, 26))
-                    .stroke(Stroke::new(1.0, border()))
+                    .stroke(Stroke::new(1.0_f32, border()))
                     .rounding(Rounding::same(7.0))
                     .inner_margin(Margin::same(5.0))
                     .show(ui, |ui| {
@@ -737,7 +737,7 @@ impl DogCutApp {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 140.0), Sense::hover());
                             let p = ui.painter_at(card);
                             rr_fill(&p, card, 9.0, shade(19, 19, 20));
-                            rr_stroke(&p, card, 9.0, Stroke::new(1.0, border_soft()));
+                            rr_stroke(&p, card, 9.0, Stroke::new(1.0_f32, border_soft()));
                             p.text(card.center() + Vec2::new(0.0, -12.0), Align2::CENTER_CENTER, "No videos found", FontId::new(15.0, egui::FontFamily::Proportional), text_2());
                             p.text(card.center() + Vec2::new(0.0, 14.0), Align2::CENTER_CENTER, "Use Browse files below to pick a video from anywhere on your computer.", FontId::new(12.0, egui::FontFamily::Proportional), text_3());
                         } else {
@@ -763,7 +763,7 @@ impl DogCutApp {
                                             &p,
                                             row,
                                             8.0,
-                                            Stroke::new(if is_sel { 1.6 } else { 1.0 }, if is_sel { text() } else if hovered { shade(80, 80, 82) } else { border_soft() }),
+                                            Stroke::new(if is_sel { 1.6 } else { 1.0_f32 }, if is_sel { text() } else if hovered { shade(80, 80, 82) } else { border_soft() }),
                                         );
                                         let mark = Rect::from_min_size(row.left_top() + Vec2::new(14.0, 13.0), Vec2::new(58.0, 36.0));
                                         rr_fill(&p, mark, 5.0, shade(36, 36, 38));

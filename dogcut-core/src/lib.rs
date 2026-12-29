@@ -4,6 +4,14 @@
 //! project model, media preparation, preview compositing, audio mixing and MP4
 //! export. A desktop or Android front end can reuse it.
 
+// Plain pixel-math helpers take many scalar arguments and return complex
+// tuples; index loops read better in this code than iterator chains.
+#![allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    clippy::needless_range_loop
+)]
+
 pub mod anim;
 pub mod captions;
 pub mod effects;

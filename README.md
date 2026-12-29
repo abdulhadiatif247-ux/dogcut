@@ -8,11 +8,22 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.1-windows-x64.zip`.
+1. Download `DogCut-0.4.2-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.2
+
+- **Clip quick menu.** Right-click a clip on the timeline for Split at playhead, Copy, Paste at playhead, Duplicate, Mute or Unmute clip audio, and Delete, each with an icon. Duplicate and Paste place the copy right after itself or at the next free spot, so clips never overlap. A muted clip shows a small Muted tag on the timeline.
+- **Copy and paste clips.** Ctrl+C copies the selected clip and Ctrl+V pastes it at the playhead on a track of the same kind. The clipboard stays inside DogCut: no system clipboard and no files.
+- **Undo and Redo icons in the top bar**, next to Menu, with tooltips. The timeline toolbar keeps its icons too.
+- **Export quality choice.** High (CRF 16), Standard (CRF 20) or Small file (CRF 24), with the chosen CRF shown in the output summary. Resolution and frame rate choices stay as before.
+- **Home and End keys** jump to the start or the end of the timeline.
+- **Theme menu** opens right under the palette button on both the home screen and the editor.
+- **Preview fix.** The "Add media to get started" hint no longer shows behind a text or sticker overlay on an empty project.
+- **Clean code.** All compiler warnings and all Clippy warnings are fixed in dogcut-app and dogcut-core (`cargo clippy --workspace --all-targets -- -D warnings` passes). Unused icon code is removed. All existing tools and behaviors are unchanged.
 
 ## What is in 0.4.1
 
@@ -148,12 +159,15 @@ Paid, cloud and AI items from CapCut are left out: no Pro, Share, AI avatars, AI
 | `Space` | Play / pause |
 | `S` | Split at playhead |
 | `Delete` or `Backspace` | Delete selected clip or selected text/sticker |
+| `Ctrl+C` | Copy selected clip |
+| `Ctrl+V` | Paste clip at playhead |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
 | `Ctrl+S` | Save project |
 | `Ctrl+O` | Open project |
 | `Ctrl+E` | Open Export |
 | `Left` / `Right` | Step one frame |
+| `Home` / `End` | Jump to start / end |
 | `Esc` | Close menu / back from New video |
 | `Shift` + mouse wheel | Scroll timeline time |
 
@@ -201,7 +215,7 @@ The GitHub Actions workflow `.github/workflows/windows.yml` downloads FFmpeg, bu
 
 - Phase 1 (done): import, timeline, trim, split, move, delete, snap, preview with audio, volume, undo/redo, save/open, export.
 - Phase 2 (done in 0.2.0): project home screen, new-video screen, CapCut-style layout, text, captions, stickers, effects, transitions, filters, speed, fades, adjust, high-quality export, logo.
-- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. 0.3.1: text and video animation tabs with In/Out/Loop presets (24 each), Mix In + Out combos, hover-animated tiles, duration and easing, keyframe blending. 0.3.2: video tools (basic transform, remove BG colour key with eyedropper and checkerboard, 7 mask shapes), speed curves and pitch toggle, audio effects, full adjust sliders with number boxes. 0.3.3: content panels built for real: 128 vector stickers with tint and search, 72 math video effects, 58 transitions on clip joins with timeline marker, 30 colour filters and manual captions with 8 style templates. 0.4.0: 26 real text preset styles with live previews, sample-scene effect/transition/filter tiles, rendered caption tiles, icon toolbars, softer rounded UI and four full app themes (Black, White, Light Azure, Light Rose). Still open: faster hardware export.
+- Phase 3 (done in 0.2.2): green screen, solid colour remover, background remover, watermark remover, remove silent parts, rounded UI, clean logo, snappy preview worker, empty project, multi-track drag and drop. 0.2.3: no console window anywhere, hidden child processes, CI proof. 0.3.0: project cards with thumbnails and cover frames, CapCut-style right sidebar, full text panel with presets, bubbles and effects, Transform with keyframes, offline text to speech, code-drawn avatars, vector icon set. 0.3.1: text and video animation tabs with In/Out/Loop presets (24 each), Mix In + Out combos, hover-animated tiles, duration and easing, keyframe blending. 0.3.2: video tools (basic transform, remove BG colour key with eyedropper and checkerboard, 7 mask shapes), speed curves and pitch toggle, audio effects, full adjust sliders with number boxes. 0.3.3: content panels built for real: 128 vector stickers with tint and search, 72 math video effects, 58 transitions on clip joins with timeline marker, 30 colour filters and manual captions with 8 style templates. 0.4.0: 26 real text preset styles with live previews, sample-scene effect/transition/filter tiles, rendered caption tiles, icon toolbars, softer rounded UI and four full app themes (Black, White, Light Azure, Light Rose). 0.4.1: clearer Light Azure and Light Rose themes on every surface. 0.4.2: timeline clip right-click menu (split, copy, paste, duplicate, mute, delete), Ctrl+C/Ctrl+V for clips, Undo/Redo icons in the top bar, export quality choice (CRF 16/20/24), Home/End keys, theme menu position fix, and all compiler and Clippy warnings fixed. Still open: faster hardware export.
 - Phase 4: a separate Android app that reuses `dogcut-core`.
 
 ## Project layout

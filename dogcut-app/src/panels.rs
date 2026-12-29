@@ -1,9 +1,9 @@
 use crate::app::{
-    sanitize_name, truncate_name, AssetDrag, DogCutApp, ToolTab,
+    truncate_name, AssetDrag, DogCutApp, ToolTab,
 };
 use crate::theme::*;
-use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, StickerShape, TrackKind, WatermarkMode};
-use crate::icons::{draw_icon, Icon};
+use crate::icons::draw_icon;
+use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, TrackKind, WatermarkMode};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
     ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -73,16 +73,16 @@ impl DogCutApp {
             &p,
             rect,
             8.0,
-            Stroke::new(1.0, if hovered { shade(104, 104, 106) } else { shade(60, 60, 62) }),
+            Stroke::new(1.0_f32, if hovered { shade(104, 104, 106) } else { shade(60, 60, 62) }),
         );
         let c = if compact {
             Pos2::new(rect.left() + 28.0, rect.center().y)
         } else {
             Pos2::new(rect.center().x, rect.top() + 40.0)
         };
-        p.circle_stroke(c, 11.0, Stroke::new(1.6, if hovered { text() } else { text_2() }));
-        p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.6, if hovered { text() } else { text_2() }));
-        p.line_segment([c + Vec2::new(0.0, -5.0), c + Vec2::new(0.0, 5.0)], Stroke::new(1.6, if hovered { text() } else { text_2() }));
+        p.circle_stroke(c, 11.0, Stroke::new(1.6_f32, if hovered { text() } else { text_2() }));
+        p.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], Stroke::new(1.6_f32, if hovered { text() } else { text_2() }));
+        p.line_segment([c + Vec2::new(0.0, -5.0), c + Vec2::new(0.0, 5.0)], Stroke::new(1.6_f32, if hovered { text() } else { text_2() }));
         if compact {
             p.text(Pos2::new(rect.left() + 50.0, rect.center().y - 8.0), Align2::LEFT_CENTER, title, FontId::new(13.0, egui::FontFamily::Proportional), text());
             p.text(Pos2::new(rect.left() + 50.0, rect.center().y + 9.0), Align2::LEFT_CENTER, subtitle, FontId::new(10.5, egui::FontFamily::Proportional), text_3());
@@ -114,7 +114,7 @@ impl DogCutApp {
                     let hovered = resp.hovered();
                     let p = ui.painter_at(rect);
                     rr_fill(&p, rect, 7.0, if hovered { shade(32, 32, 34) } else { shade(23, 23, 24) });
-                    rr_stroke(&p, rect, 7.0, Stroke::new(1.0, if hovered { shade(84, 84, 86) } else { border_soft() }));
+                    rr_stroke(&p, rect, 7.0, Stroke::new(1.0_f32, if hovered { shade(84, 84, 86) } else { border_soft() }));
                     let thumb_rect = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(72.0, 42.0));
                     rr_fill(&p, thumb_rect, 4.0, shade(12, 12, 13));
                     if asset.kind == TrackKind::Video {
@@ -131,8 +131,8 @@ impl DogCutApp {
                     } else {
                         let c = thumb_rect.center();
                         p.circle_filled(c + Vec2::new(-5.0, 7.0), 3.5, shade(150, 150, 150));
-                        p.line_segment([c + Vec2::new(-1.5, 7.0), c + Vec2::new(-1.5, -9.0)], Stroke::new(1.5, shade(150, 150, 150)));
-                        p.line_segment([c + Vec2::new(-1.5, -9.0), c + Vec2::new(8.0, -6.0)], Stroke::new(1.5, shade(150, 150, 150)));
+                        p.line_segment([c + Vec2::new(-1.5, 7.0), c + Vec2::new(-1.5, -9.0)], Stroke::new(1.5_f32, shade(150, 150, 150)));
+                        p.line_segment([c + Vec2::new(-1.5, -9.0), c + Vec2::new(8.0, -6.0)], Stroke::new(1.5_f32, shade(150, 150, 150)));
                     }
                     let kind = if asset.kind == TrackKind::Video { "Video" } else { "Audio" };
                     let info = if asset.kind == TrackKind::Video {
@@ -230,7 +230,7 @@ impl DogCutApp {
         for ov in overlays {
             Frame::none()
                 .fill(shade(24, 24, 25))
-                .stroke(Stroke::new(1.0, border_soft()))
+                .stroke(Stroke::new(1.0_f32, border_soft()))
                 .rounding(Rounding::same(7.0))
                 .inner_margin(Margin::same(8.0))
                 .show(ui, |ui| {
@@ -375,7 +375,7 @@ impl DogCutApp {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(30.0, 22.0), Sense::hover());
         let p = ui.painter_at(rect);
         rr_fill(&p, rect, 4.0, Color32::from_rgb(color[0], color[1], color[2]));
-        rr_stroke(&p, rect, 4.0, Stroke::new(1.0, shade(90, 90, 92)));
+        rr_stroke(&p, rect, 4.0, Stroke::new(1.0_f32, shade(90, 90, 92)));
     }
 
     fn color_key_tab(&mut self, ui: &mut Ui) {
@@ -793,23 +793,6 @@ impl DogCutApp {
     }
 }
 
-/// A calm note with a vector icon for tools that are planned for a later
-/// round. No dead buttons: only the note and the icon.
-fn coming_next(ui: &mut Ui, icon: Icon, text: &str) {
-    ui.add_space(10.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
-    let p = ui.painter_at(rect);
-    rr_fill(&p, rect, 7.0, shade(24, 24, 26));
-    rr_stroke(&p, rect, 7.0, Stroke::new(1.0, border_soft()));
-    draw_icon(&p, Pos2::new(rect.left() + 22.0, rect.center().y), icon, 17.0, text_3());
-    let gal = p.layout(
-        text.to_owned(),
-        FontId::new(10.5, egui::FontFamily::Proportional),
-        text_3(),
-        (rect.width() - 48.0).max(60.0),
-    );
-    p.galley(Pos2::new(rect.left() + 40.0, rect.center().y - gal.size().y / 2.0), gal, text_3());
-}
 
 #[allow(dead_code)]
 fn _keep(_: (Pos2, Rect, Frame, Sense)) {}

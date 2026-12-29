@@ -5,7 +5,7 @@
 //!
 //! Run with: cargo run -p dogcut-core --example fix_logo
 
-use image::{Rgba, RgbaImage};
+use image::Rgba;
 use std::collections::VecDeque;
 
 fn lum(p: &Rgba<u8>) -> f32 {
@@ -15,7 +15,7 @@ fn lum(p: &Rgba<u8>) -> f32 {
 fn main() {
     let src_path = std::env::args().nth(1).unwrap_or_else(|| "assets/logo.png".into());
     let dst_path = std::env::args().nth(2).unwrap_or_else(|| "assets/logo.png".into());
-    let mut img = image::open(&src_path).expect("open logo").to_rgba8();
+    let img = image::open(&src_path).expect("open logo").to_rgba8();
     let (w, h) = img.dimensions();
     let n = (w * h) as usize;
 

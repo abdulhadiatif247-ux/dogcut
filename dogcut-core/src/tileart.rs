@@ -161,7 +161,7 @@ pub fn tile_image(kind_clip: bool, fx: &Fx, w: usize, h: usize) -> Vec<u8> {
     let mut taps: Vec<(f32, f32, f32)> = Vec::new();
     if blur > 0.6 {
         let r = blur.min(9.0);
-        let d = r * 0.7071;
+        let d = r * std::f32::consts::FRAC_1_SQRT_2;
         let wgt = 1.0 / 9.0;
         taps.extend_from_slice(&[
             (0.0, 0.0, wgt),

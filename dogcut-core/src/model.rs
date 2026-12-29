@@ -298,8 +298,10 @@ pub enum OverlayKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum StickerShape {
     Square,
+    #[default]
     Circle,
     Triangle,
     Star,
@@ -310,11 +312,6 @@ pub enum StickerShape {
     AvatarStar,
 }
 
-impl Default for StickerShape {
-    fn default() -> Self {
-        StickerShape::Circle
-    }
-}
 
 fn default_gray() -> u8 {
     240
@@ -955,6 +952,48 @@ impl Project {
         Some(self.tracks[ti].clips.remove(ci))
     }
 
+    /// Add a copy of `clip` on `track`, at `start` when that spot is free or
+    /// after the clips that block it. Returns the new clip id.
+    pub fn add_clip_copy(&mut self, clip: &Clip, track: usize, start: f64) -> Option<u64> {
+        if track >= self.tracks.len() {
+            return None;
+        }
+        let duration = clip.duration.max(0.05);
+        let mut at = start.max(0.0);
+        loop {
+            let blockers: Vec<f64> = self.tracks[track]
+                .clips
+                .iter()
+                .filter(|c| at < c.end() - 1e-6 && at + duration > c.start + 1e-6)
+                .map(Clip::end)
+                .collect();
+            if blockers.is_empty() {
+                break;
+            }
+            let next = blockers.into_iter().fold(at, f64::max);
+            if next <= at + 1e-9 {
+                break;
+            }
+            at = next;
+        }
+        let id = self.new_id();
+        let mut copy = clip.clone();
+        copy.id = id;
+        copy.start = at;
+        copy.duration = duration;
+        self.tracks[track].clips.push(copy);
+        self.tracks[track].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Some(id)
+    }
+
+    /// Duplicate a clip right after itself (or at the end of its track when
+    /// the next clip is in the way). Returns the new clip id.
+    pub fn duplicate_clip(&mut self, clip_id: u64) -> Option<u64> {
+        let (track, index) = self.locate_clip(clip_id)?;
+        let clip = self.tracks[track].clips[index].clone();
+        self.add_clip_copy(&clip, track, clip.end())
+    }
+
     /// Split a clip at a timeline time. Returns (left id, right id).
     pub fn split_clip(&mut self, clip_id: u64, timeline_time: f64) -> Option<(u64, u64)> {
         let (ti, ci) = self.locate_clip(clip_id)?;
@@ -1256,6 +1295,32 @@ mod tests {
         assert!((q.total_duration() - 9.0).abs() < 1e-9);
         assert_eq!(q.overlays.len(), 1);
         assert_eq!(q.overlays[0].text, "Hello");
+    }
+
+    #[test]
+    fn duplicate_and_copy_never_overlap() {
+        let mut p = Project::new();
+        let aid = p.add_asset(asset(1, TrackKind::Video, 10.0));
+        let a = p.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        let b = p.add_clip(0, aid, 2.0, 2.0, 3.0, 1.0).unwrap();
+        // The next clip is in the way, so the copy lands after it.
+        let dup = p.duplicate_clip(a).unwrap();
+        let d = p.clip(dup).unwrap();
+        assert!((d.start - 5.0).abs() < 1e-9, "copy start {}", d.start);
+        assert!((d.duration - 2.0).abs() < 1e-9);
+        assert_eq!(d.asset_id, aid);
+        // A copy pasted on top of a clip slides to the next free spot too.
+        let copy = p.clip(b).unwrap().clone();
+        let pasted = p.add_clip_copy(&copy, 0, 1.0).unwrap();
+        let pstart = p.clip(pasted).unwrap().start;
+        assert!((pstart - 7.0).abs() < 1e-9, "paste start {}", pstart);
+        // No two clips on the track overlap.
+        let clips: Vec<&Clip> = p.tracks[0].clips.iter().collect();
+        for (i, x) in clips.iter().enumerate() {
+            for y in clips.iter().skip(i + 1) {
+                assert!(!(x.start < y.end() - 1e-6 && x.end() > y.start + 1e-6));
+            }
+        }
     }
 
     #[test]

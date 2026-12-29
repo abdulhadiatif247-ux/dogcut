@@ -6,7 +6,7 @@ use crate::app::{sanitize_name, truncate_name, DogCutApp, InspectorTab};
 use crate::icons::{draw_icon, icon_button, icon_tab, Icon};
 use crate::theme::*;
 use dogcut_core::art;
-use dogcut_core::model::{Clip, KeyMode, Overlay, OverlayKind, StickerShape, TrackKind};
+use dogcut_core::model::{Clip, KeyMode, Overlay, OverlayKind, StickerShape};
 use dogcut_core::tools;
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
@@ -290,7 +290,7 @@ impl DogCutApp {
             let mut pick: Option<(String, String)> = None;
             Frame::none()
                 .fill(shade(25, 25, 26))
-                .stroke(Stroke::new(1.0, border()))
+                .stroke(Stroke::new(1.0_f32, border()))
                 .rounding(Rounding::same(7.0))
                 .inner_margin(Margin::same(5.0))
                 .show(ui, |ui| {
@@ -905,7 +905,7 @@ impl DogCutApp {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::hover());
                 let p = ui.painter_at(r);
                 rr_fill(&p, r, 4.0, Color32::from_rgb(current[0], current[1], current[2]));
-                rr_stroke(&p, r, 4.0, Stroke::new(1.0, shade(96, 96, 98)));
+                rr_stroke(&p, r, 4.0, Stroke::new(1.0_f32, shade(96, 96, 98)));
             });
         });
         ui.horizontal_wrapped(|ui| {
@@ -919,7 +919,7 @@ impl DogCutApp {
                     &p,
                     r,
                     4.0,
-                    Stroke::new(if sel { 2.0 } else { 1.0 }, if sel { bright() } else { shade(80, 80, 82) }),
+                    Stroke::new(if sel { 2.0 } else { 1.0_f32 }, if sel { bright() } else { shade(80, 80, 82) }),
                 );
                 if resp.clicked() {
                     chosen = Some(c);
@@ -1090,9 +1090,9 @@ impl DogCutApp {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 168.0), Sense::hover());
         let p = ui.painter_at(rect);
         rr_fill(&p, rect, 10.0, shade(23, 23, 25));
-        rr_stroke(&p, rect, 10.0, Stroke::new(1.0, border_soft()));
+        rr_stroke(&p, rect, 10.0, Stroke::new(1.0_f32, border_soft()));
         let c = Pos2::new(rect.center().x, rect.top() + 44.0);
-        p.circle_stroke(c, 24.0, Stroke::new(1.3, border()));
+        p.circle_stroke(c, 24.0, Stroke::new(1.3_f32, border()));
         draw_icon(&p, c, icon, 26.0, text_2());
         p.text(
             Pos2::new(rect.center().x, rect.top() + 88.0),
@@ -1126,7 +1126,7 @@ impl DogCutApp {
         section_label(ui, "Text");
         Frame::none()
             .fill(shade(13, 13, 14))
-            .stroke(Stroke::new(1.0, border_soft()))
+            .stroke(Stroke::new(1.0_f32, border_soft()))
             .rounding(Rounding::same(6.0))
             .inner_margin(Margin::same(8.0))
             .show(ui, |ui| {
@@ -1154,7 +1154,7 @@ impl DogCutApp {
                 self.tts_voice = 0;
             }
             let current = voices.get(self.tts_voice).map(|v| v.name.clone()).unwrap_or_default();
-            egui::ComboBox::from_id_source("tts_voice_box")
+            egui::ComboBox::from_id_salt("tts_voice_box")
                 .width(ui.available_width().min(272.0))
                 .selected_text(truncate_name(&current, 30))
                 .show_ui(ui, |ui| {
@@ -1220,10 +1220,10 @@ impl DogCutApp {
                         &p,
                         rect,
                         8.0,
-                        Stroke::new(1.0, if resp.hovered() { shade(96, 96, 98) } else { border_soft() }),
+                        Stroke::new(1.0_f32, if resp.hovered() { shade(96, 96, 98) } else { border_soft() }),
                     );
                     let c = Pos2::new(rect.center().x, rect.top() + 32.0);
-                    p.circle_stroke(c, 19.0, Stroke::new(1.2, shade(60, 60, 62)));
+                    p.circle_stroke(c, 19.0, Stroke::new(1.2_f32, shade(60, 60, 62)));
                     draw_icon(&p, c, *icon, 22.0, text());
                     p.text(
                         Pos2::new(rect.center().x, rect.bottom() - 18.0),
@@ -1307,11 +1307,11 @@ impl DogCutApp {
                     let p = ui.painter_at(rect);
                     if none {
                         rr_fill(&p, rect, 4.0, shade(44, 44, 46));
-                        p.line_segment([rect.left_top() + Vec2::new(5.0, 15.0), rect.right_bottom() - Vec2::new(5.0, 5.0)], Stroke::new(1.5, Color32::from_rgb(200, 90, 90)));
+                        p.line_segment([rect.left_top() + Vec2::new(5.0, 15.0), rect.right_bottom() - Vec2::new(5.0, 5.0)], Stroke::new(1.5_f32, Color32::from_rgb(200, 90, 90)));
                     } else {
                         rr_fill(&p, rect, 4.0, Color32::from_rgb(col[0], col[1], col[2]));
                     }
-                    rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0 }, if active { bright() } else { shade(70, 70, 72) }));
+                    rr_stroke(&p, rect, 4.0, Stroke::new(if active { 2.0 } else { 1.0_f32 }, if active { bright() } else { shade(70, 70, 72) }));
                     if r.clicked() {
                         self.edit_overlay(oid, true, |o| {
                             o.tint = col;
@@ -1358,7 +1358,7 @@ impl DogCutApp {
             InspectorTab::Video => {
                 let sub = self.video_sub.min(3);
                 if let Some(v) = text_sub_tabs(ui, sub, &["Basic", "Remove BG", "Mask", "Retouch"]) {
-                    self.video_sub = v as u8;
+                    self.video_sub = v;
                 }
                 ui.add_space(5.0);
                 match sub {
@@ -1670,7 +1670,7 @@ fn check_row(ui: &mut Ui, label: &str, checked: bool) -> bool {
         &p,
         bx,
         3.5,
-        Stroke::new(1.0, if checked { text() } else { shade(92, 92, 94) }),
+        Stroke::new(1.0_f32, if checked { text() } else { shade(92, 92, 94) }),
     );
     if checked {
         draw_icon(&p, bx.center(), Icon::Check, 11.0, on_primary());
@@ -1758,7 +1758,7 @@ fn draw_style_tile(
         p,
         rect,
         8.0,
-        Stroke::new(if selected { 2.0 } else if hovered { 1.4 } else { 1.0 }, border),
+        Stroke::new(if selected { 2.0 } else if hovered { 1.4 } else { 1.0_f32 }, border),
     );
 }
 
@@ -1771,7 +1771,7 @@ fn draw_bubble_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
     } else {
         shade(48, 48, 50)
     };
-    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0 }, border));
+    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0_f32 }, border));
     let c = rect.center();
     let w = rect.width() * 0.62;
     let h = rect.height() * 0.42;
@@ -1786,7 +1786,7 @@ fn draw_bubble_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
         None
     };
     let stroke_col = Color32::from_rgb(b.stroke_color[0], b.stroke_color[1], b.stroke_color[2]);
-    let st = Stroke::new(1.5, stroke_col);
+    let st = Stroke::new(1.5_f32, stroke_col);
     let text_col = Color32::from_rgb(b.fill[0], b.fill[1], b.fill[2]);
     let box_r = Rect::from_center_size(c, Vec2::new(w, h));
     match b.shape {
@@ -1888,18 +1888,18 @@ fn draw_bubble_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
             for dx in [-0.42f32, 0.42] {
                 p.line_segment(
                     [Pos2::new(c.x + w * dx, r.top()), Pos2::new(c.x + w * dx, r.bottom())],
-                    Stroke::new(1.0, Color32::from_rgb(120, 110, 90)),
+                    Stroke::new(1.0_f32, Color32::from_rgb(120, 110, 90)),
                 );
             }
         }
         10 => {
             let r = Rect::from_center_size(c, Vec2::new(w, h));
-            rr_stroke(p, r, 3.0, Stroke::new(2.0, Color32::from_rgb(110, 255, 170)));
+            rr_stroke(p, r, 3.0, Stroke::new(2.0_f32, Color32::from_rgb(110, 255, 170)));
             rr_fill(p, r.shrink(1.0), 3.0, Color32::from_rgba_unmultiplied(16, 18, 20, 200));
         }
         11 => {
             let r = Rect::from_center_size(c, Vec2::new(w, h));
-            rr_stroke(p, r, 2.0, Stroke::new(1.6, stroke_col));
+            rr_stroke(p, r, 2.0, Stroke::new(1.6_f32, stroke_col));
         }
         _ => {
             if let Some(f) = fill {
@@ -1922,7 +1922,7 @@ fn draw_effect_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
     } else {
         shade(48, 48, 50)
     };
-    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0 }, border));
+    rr_stroke(p, rect, 6.0, Stroke::new(if selected { 1.6 } else { 1.0_f32 }, border));
     let c = rect.center();
     let font = FontId::new(14.0, egui::FontFamily::Proportional);
     let t = |dx: f32, dy: f32, col: Color32| {
@@ -2020,7 +2020,7 @@ fn draw_effect_tile(p: &egui::Painter, rect: Rect, id: u32, selected: bool, hove
                 let y = -7.0 + i as f32 * 4.5;
                 p.line_segment(
                     [Pos2::new(c.x - 11.0, c.y + y), Pos2::new(c.x + 11.0, c.y + y)],
-                    Stroke::new(1.0, shade(40, 40, 42)),
+                    Stroke::new(1.0_f32, shade(40, 40, 42)),
                 );
             }
         }
@@ -2066,7 +2066,7 @@ fn anim_sub_tabs(ui: &mut Ui, is_clip: bool, current: u8) -> Option<u8> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
     let p = ui.painter_at(rect);
     rr_fill(&p, rect, 8.0, shade(24, 24, 26));
-    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, border_soft()));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0_f32, border_soft()));
     let seg_w = rect.width() / items.len() as f32;
     let mut clicked = None;
     for (i, (id, icon, label)) in items.iter().enumerate() {
@@ -2133,7 +2133,7 @@ fn draw_anim_tile(
         rect,
         8.0,
         Stroke::new(
-            if selected { 2.0 } else { 1.0 },
+            if selected { 2.0 } else { 1.0_f32 },
             if selected { bright() } else { border_soft() },
         ),
     );
@@ -2152,11 +2152,11 @@ fn draw_anim_tile(
         // None tile: circle with a slash.
         let c = img_rect.center();
         let rr = img_rect.height().min(img_rect.width()) * 0.28;
-        p.circle_stroke(c, rr, Stroke::new(1.6, text_2()));
+        p.circle_stroke(c, rr, Stroke::new(1.6_f32, text_2()));
         let d = rr * 0.7;
         p.line_segment(
             [Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)],
-            Stroke::new(1.6, text_2()),
+            Stroke::new(1.6_f32, text_2()),
         );
     }
     let name = truncate_name(label, max_chars);
@@ -2274,7 +2274,7 @@ impl DogCutApp {
 
         if is_clip && sub == 3 {
             use dogcut_core::anim::{COMBOS, video_in, video_out};
-            let rows = (COMBOS.len() + cols - 1) / cols;
+            let rows = COMBOS.len().div_ceil(cols);
             for row in 0..rows {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
@@ -2333,7 +2333,7 @@ impl DogCutApp {
             _ => vals.a_loop,
         };
         let mut new_cur: Option<u32> = None;
-        let rows = (25 + cols - 1) / cols;
+        let rows = 25_usize.div_ceil(cols);
         let kind_tag = if is_clip { "v" } else { "t" };
         for row in 0..rows {
             ui.horizontal(|ui| {
@@ -2859,7 +2859,7 @@ impl DogCutApp {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
         let p = ui.painter_at(rect);
         rr_fill(&p, rect, 7.0, shade(24, 24, 26));
-        rr_stroke(&p, rect, 7.0, Stroke::new(1.0, border_soft()));
+        rr_stroke(&p, rect, 7.0, Stroke::new(1.0_f32, border_soft()));
         draw_icon(&p, Pos2::new(rect.left() + 18.0, rect.center().y), icon, 15.0, text_3());
         let gal = p.layout(
             text.to_owned(),
@@ -2881,7 +2881,7 @@ fn text_sub_tabs(ui: &mut Ui, current: u8, items: &[&str]) -> Option<u8> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
     let p = ui.painter_at(rect);
     rr_fill(&p, rect, 8.0, shade(24, 24, 26));
-    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, border_soft()));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0_f32, border_soft()));
     let seg_w = rect.width() / items.len() as f32;
     let mut clicked = None;
     for (i, label) in items.iter().enumerate() {
@@ -2929,7 +2929,7 @@ fn mask_shape_tiles(ui: &mut Ui, current: u8) -> Option<u8> {
                 shade(24, 24, 26)
             };
             rr_fill(&p, rect, 7.0, fill);
-            rr_stroke(&p, rect, 7.0, Stroke::new(1.0, if active { fill } else { border_soft() }));
+            rr_stroke(&p, rect, 7.0, Stroke::new(1.0_f32, if active { fill } else { border_soft() }));
             let col = if active { on_primary() } else { text_2() };
             draw_shape_glyph(&p, rect.center(), 10.0, shape, col);
             if r.on_hover_text(MASK_LABELS[shape as usize]).clicked() {
@@ -2943,7 +2943,7 @@ fn mask_shape_tiles(ui: &mut Ui, current: u8) -> Option<u8> {
 const MASK_LABELS: [&str; 8] = ["None", "Linear", "Mirror", "Circle", "Rectangle", "Heart", "Star", "Triangle"];
 
 fn draw_shape_glyph(p: &egui::Painter, c: Pos2, r: f32, shape: u8, col: Color32) {
-    let s = Stroke::new(1.4, col);
+    let s = Stroke::new(1.4_f32, col);
     match shape {
         0 => {
             p.circle_stroke(c, r * 0.85, s);
@@ -3008,18 +3008,18 @@ fn draw_shape_glyph(p: &egui::Painter, c: Pos2, r: f32, shape: u8, col: Color32)
 /// Small speed curve graph drawn with painter lines.
 fn draw_curve_preview(ui: &mut Ui, curve: u8, ramp: f32) {
     ui.add_space(4.0);
-    let w = ui.available_width().min(300.0).max(80.0);
+    let w = ui.available_width().clamp(80.0, 300.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
     let p = ui.painter_at(rect);
     rr_fill(&p, rect, 8.0, shade(23, 23, 25));
-    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, border_soft()));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0_f32, border_soft()));
     let weights = tools::curve_weights(curve, ramp);
     let max_w = weights.iter().cloned().fold(1.0f32, f32::max);
     let plot = rect.shrink2(Vec2::new(10.0, 9.0));
     let base_y = plot.bottom() - (1.0 / max_w) * plot.height();
     p.line_segment(
         [Pos2::new(plot.left(), base_y), Pos2::new(plot.right(), base_y)],
-        Stroke::new(1.0, shade(70, 70, 74)),
+        Stroke::new(1.0_f32, shade(70, 70, 74)),
     );
     let mut pts: Vec<Pos2> = Vec::new();
     if curve == 0 {
@@ -3035,7 +3035,7 @@ fn draw_curve_preview(ui: &mut Ui, curve: u8, ramp: f32) {
             pts.push(Pos2::new(plot.left() + u * plot.width(), y));
         }
     }
-    p.add(egui::Shape::line(pts, Stroke::new(1.9, shade(236, 236, 236))));
+    p.add(egui::Shape::line(pts, Stroke::new(1.9_f32, shade(236, 236, 236))));
     p.text(
         Pos2::new(plot.left() + 2.0, plot.top() + 1.0),
         Align2::LEFT_TOP,

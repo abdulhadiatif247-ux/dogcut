@@ -485,7 +485,7 @@ pub fn style_preset(id: u32) -> Option<&'static StylePreset> {
 }
 
 thread_local! {
-    static FONT_LIST: RefCell<Option<Vec<(String, String)>>> = RefCell::new(None);
+    static FONT_LIST: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
 }
 
 fn font_list_cached() -> Vec<(String, String)> {
@@ -1082,7 +1082,7 @@ fn distance_field(mask: &[f32], w: usize, h: usize) -> Vec<f32> {
     if !any {
         return d;
     }
-    let diag = 1.41421356f32;
+    let diag = std::f32::consts::SQRT_2;
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
@@ -1248,7 +1248,7 @@ fn layout_text(ov: &Overlay, out_h: u32) -> TextLayout {
     if ov.caption_two_lines && lines.len() == 1 {
         let words: Vec<&str> = lines[0].split(' ').filter(|w| !w.is_empty()).collect();
         if words.len() > 1 {
-            let mid = (words.len() + 1) / 2;
+            let mid = words.len().div_ceil(2);
             lines = vec![words[..mid].join(" "), words[mid..].join(" ")];
         }
     }
@@ -1307,14 +1307,14 @@ fn layout_text(ov: &Overlay, out_h: u32) -> TextLayout {
             out_glyphs.push(GlyphDraw {
                 x: gx,
                 y: gy,
-                m: m.clone(),
+                m: *m,
                 bmp: bmp.clone(),
             });
             if bold_off > 0.0 {
                 out_glyphs.push(GlyphDraw {
                     x: gx + bold_off,
                     y: gy,
-                    m: m.clone(),
+                    m: *m,
                     bmp: bmp.clone(),
                 });
             }
@@ -1737,7 +1737,7 @@ fn build_text_layer(ov: &Overlay, _out_w: u32, out_h: u32, key: u64) -> OverlayL
                 }
                 if effect == 11 {
                     // Film grain: salt and pepper holes and bright specks.
-                    let hsh = hash2(x as u32 / 1, y as u32);
+                    let hsh = hash2(x as u32, y as u32);
                     if hsh < 0.045 {
                         m *= 0.15;
                     } else if hsh > 0.965 {
@@ -1786,7 +1786,7 @@ fn build_text_layer(ov: &Overlay, _out_w: u32, out_h: u32, key: u64) -> OverlayL
                     }
                     12 => {
                         // Chrome: bands across the letter height.
-                        let band = ((fy * 3.0).fract());
+                        let band = (fy * 3.0).fract();
                         let stops = [
                             Col::from_u8([255, 255, 255]),
                             Col::from_u8([160, 176, 196]),
@@ -2016,7 +2016,7 @@ fn bubble_sdf(shape: u32, p: Pt, c: Pt, hw: f32, hh: f32, radius: f32, block_h: 
         12 => sd_box(p, c, hw, hh, r.max(6.0)),
         13 => {
             // Tape: strip with jagged ends.
-            let jag = ((p.1 * 0.55).sin() * 3.0);
+            let jag = (p.1 * 0.55).sin() * 3.0;
             sd_box((p.0, p.1), c, hw * 1.02 + jag, hh * 0.70, 1.5)
         }
         14 => {
@@ -2291,7 +2291,7 @@ pub fn draw_layer(canvas: &mut RgbaImage, layer: &OverlayLayer, ov: &Overlay, t_
     let mut taps: Vec<(f32, f32, f32)> = Vec::new();
     if blur_canvas > 0.6 {
         let r = blur_canvas.min(48.0);
-        let d = r * 0.7071;
+        let d = r * std::f32::consts::FRAC_1_SQRT_2;
         let w = 1.0 / 9.0;
         taps.extend_from_slice(&[
             (0.0, 0.0, w), (r, 0.0, w), (-r, 0.0, w), (0.0, r, w), (0.0, -r, w),
@@ -2431,7 +2431,6 @@ fn reveal_visible(layer: &OverlayLayer, sx: f32, sy: f32, frac: f32) -> bool {
     for (i, l) in layer.lines.iter().enumerate() {
         if sy >= l.0 && sy <= l.1 {
             best = i;
-            best_d = 0.0;
             break;
         }
         let d = (l.0 - sy).abs().min((l.1 - sy).abs());

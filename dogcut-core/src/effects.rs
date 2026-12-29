@@ -724,7 +724,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
                 let sb = l * 0.74;
                 let n = (hash((u * wf) as u32, (v * hf) as u32, 101 + frame_no) - 0.5) * 46.0 * k;
                 let sep = [sr * flick + n, sg * flick + n, sb * flick + n];
-                let vig = 1.0 - k * 0.55 * smooth(0.35, 0.85, ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / 0.7071);
+                let vig = 1.0 - k * 0.55 * smooth(0.35, 0.85, ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / std::f32::consts::FRAC_1_SQRT_2);
                 [c[0] + (sep[0] - c[0]) * k, (c[1] + (sep[1] - c[1]) * k) * vig, (c[2] + (sep[2] - c[2]) * k) * vig]
             });
             // Vertical scratches.
@@ -732,7 +732,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
                 let sx = (fract(hash(s, frame_no / 3, 103)) * wf) as i32;
                 if hash(s, frame_no, 104) > 0.45 {
                     for y in 0..h {
-                        if hash(s, y as u32 / 6 + frame_no, 105) > 0.35 {
+                        if hash(s, y / 6 + frame_no, 105) > 0.35 {
                             add_light(frame, sx, y as i32, [235.0, 225.0, 200.0], k * 0.35);
                         }
                     }
@@ -788,7 +788,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
             grade(frame, |c, u, v| {
                 let l = 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
                 let s = [l * 1.18 + 22.0, l * 1.02 + 10.0, l * 0.76];
-                let vig = 1.0 - k * 0.5 * smooth(0.3, 0.85, ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / 0.7071);
+                let vig = 1.0 - k * 0.5 * smooth(0.3, 0.85, ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / std::f32::consts::FRAC_1_SQRT_2);
                 [c[0] + (s[0] - c[0]) * k, (c[1] + (s[1] - c[1]) * k) * vig, (c[2] + (s[2] - c[2]) * k) * vig]
             });
             let _ = lift;
@@ -937,12 +937,12 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
                 // Sample tone from the cell colour, then print dark dots.
                 let cell_l = l;
                 let ink = (1.0 - cell_l) * 255.0;
-                let out = [
+                
+                [
                     (c[0] * (1.0 - 0.85 * k)) + if dot > 0.5 { -ink * k * 0.85 } else { ink * k * 0.35 },
                     (c[1] * (1.0 - 0.85 * k)) + if dot > 0.5 { -ink * k * 0.85 } else { ink * k * 0.35 },
                     (c[2] * (1.0 - 0.85 * k)) + if dot > 0.5 { -ink * k * 0.85 } else { ink * k * 0.35 },
-                ];
-                out
+                ]
             });
         }
         32 => {
@@ -1022,12 +1022,12 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
             });
             grade(frame, |c, u, v| {
                 let caust = ((u * 22.0 + tt * 1.2).sin() * (v * 17.0 - tt * 0.9).sin()).abs().powf(2.0);
-                let o = [
+                
+                [
                     c[0] * (1.0 - 0.42 * k) + caust * 70.0 * k,
                     c[1] * (1.0 - 0.10 * k) + caust * 95.0 * k,
                     c[2] * (1.0 + 0.05 * k) + caust * 80.0 * k,
-                ];
-                o
+                ]
             });
         }
         37 => {
@@ -1172,7 +1172,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
                     let breathe = 1.0 + (tt * 1.6).sin() * 0.06 * k;
                     let su = 0.5 + dx * breathe / c.max(0.35) * 0.85;
                     let sv = 0.5 + (v - 0.5) * breathe;
-                    let mut cc = if su >= 0.0 && su <= 1.0 && sv >= 0.0 && sv <= 1.0 {
+                    let mut cc = if (0.0..=1.0).contains(&su) && (0.0..=1.0).contains(&sv) {
                         sample(&src, su, sv)
                     } else {
                         [14.0, 14.0, 18.0]
@@ -1258,7 +1258,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
             // Vignette mask.
             let strength = speed.clamp(0.3, 3.0);
             grade(frame, |c, u, v| {
-                let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / 0.7071;
+                let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / std::f32::consts::FRAC_1_SQRT_2;
                 let m = 1.0 - smooth(0.55 / strength.max(0.5), 0.95, r);
                 let mm = 1.0 - k * (1.0 - m);
                 [c[0] * mm, c[1] * mm, c[2] * mm]
@@ -1331,8 +1331,8 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
             let src = frame.clone();
             let bs = 16u32;
             let seed = (tt * 6.0) as u32;
-            let bw = (w + bs - 1) / bs;
-            let bh = (h + bs - 1) / bs;
+            let bw = w.div_ceil(bs);
+            let bh = h.div_ceil(bs);
             for by in 0..bh {
                 for bx in 0..bw {
                     if hash(bx, by, seed + 151) > 0.72 {
@@ -1425,7 +1425,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
         59 => {
             // Mirror: left half reflected onto the right, sliding with time.
             let src = frame.clone();
-            let flip = ((tt * 0.5).sin() * 0.5 + 0.5) as f32;
+            let flip = (tt * 0.5).sin() * 0.5 + 0.5;
             grade(frame, |c, u, v| {
                 let ml = u.min(1.0 - u);
                 let m = sample(&src, 0.5 - ml, v);
@@ -1493,7 +1493,7 @@ pub fn apply_effect(frame: &mut RgbaImage, id: u16, t: f32, intensity: f32, spee
         65 => {
             // Disco ball: rotating bright spots.
             let n = 26;
-            grade(frame, |c, u, v| {
+            grade(frame, |c, _u, _v| {
                 let mut o = [c[0] * (1.0 - 0.35 * k), c[1] * (1.0 - 0.35 * k), c[2] * (1.0 - 0.30 * k)];
                 let _ = &mut o;
                 o

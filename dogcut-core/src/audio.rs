@@ -165,8 +165,8 @@ impl MixClip {
             }
             let win = 0.5 * (1.0 - (2.0 * std::f64::consts::PI * age as f64 / N).cos());
             let f = (src_start + age) as f64;
-            let l = self.wav.sample(f.floor() as i64, 0) as f32;
-            let r = self.wav.sample(f.floor() as i64, 1) as f32;
+            let l = self.wav.sample(f.floor() as i64, 0);
+            let r = self.wav.sample(f.floor() as i64, 1);
             out.0 += l * win as f32;
             out.1 += r * win as f32;
         }
@@ -256,8 +256,10 @@ impl TimelineAudio {
                 }
                 if let Some(wav) = bank.get(&clip.asset_id) {
                     let speed = clip.speed.clamp(0.05, 10.0);
-                    let mut fx = AudioFx::default();
-                    fx.delay = vec![[0.0; 2]; 2880];
+                    let fx = AudioFx {
+                        delay: vec![[0.0; 2]; 2880],
+                        ..AudioFx::default()
+                    };
                     clips.push(MixClip {
                         wav: wav.clone(),
                         start: clip.start,
@@ -331,13 +333,7 @@ impl TimelineAudio {
 
 #[inline]
 fn soft_limit(x: f32) -> f32 {
-    if x > 1.0 {
-        1.0
-    } else if x < -1.0 {
-        -1.0
-    } else {
-        x
-    }
+    x.clamp(-1.0, 1.0)
 }
 
 /// Find the parts of a source range that are louder than `threshold_db`.
@@ -454,7 +450,7 @@ mod tests {
         b.extend_from_slice(b"data");
         b.extend_from_slice(&(data_len as u32).to_le_bytes());
         for i in 0..frames {
-            let loud = i < 24000 || i >= 48000;
+            let loud = !(24000..48000).contains(&i);
             let v: i16 = if loud { 16000 } else { 0 };
             b.extend_from_slice(&v.to_le_bytes());
             b.extend_from_slice(&v.to_le_bytes());

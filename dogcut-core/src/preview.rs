@@ -169,7 +169,7 @@ impl PreviewEngine {
         });
         let mut canvas = RgbaImage::from_pixel(width, height, image::Rgba([8, 9, 10, 255]));
         if keyed_active {
-            let cell = (height / 18).max(8) as u32;
+            let cell = (height / 18).max(8);
             for (x, y, px) in canvas.enumerate_pixels_mut() {
                 let on = ((x / cell) + (y / cell)) % 2 == 0;
                 *px = if on {
@@ -288,7 +288,7 @@ impl PreviewEngine {
                     }
                 }
                 if let Some((_, m)) = self.mask_cache.get(&key) {
-                    for (i, px) in frame.as_mut().chunks_exact_mut(4).enumerate() {
+                    for (i, px) in frame.as_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
                         px[3] = (px[3] as u32 * m[i] as u32 / 255) as u8;
                     }
                 }

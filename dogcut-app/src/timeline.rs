@@ -3,7 +3,7 @@ use crate::app::{
     RULER_H, TRACK_GAP, TRACK_H,
 };
 use crate::theme::*;
-use crate::icons::{draw_icon, icon_button, Icon};
+use crate::icons::{icon_button, icon_menu_row, Icon};
 use dogcut_core::model::{Clip, Overlay, OverlayKind, StickerShape, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
@@ -85,6 +85,89 @@ impl DogCutApp {
                 ui.add_space(3.0);
                 self.draw_timeline(ui);
             });
+    }
+
+    /// Quick menu for a clip (right-click on the timeline).
+    pub(crate) fn clip_menu(&mut self, ctx: &egui::Context) {
+        let Some((clip_id, pos)) = self.clip_menu else {
+            return;
+        };
+        let Some(clip) = self.project.clip(clip_id).cloned() else {
+            self.clip_menu = None;
+            return;
+        };
+        let has_audio = self
+            .project
+            .asset(clip.asset_id)
+            .map(|a| a.has_audio)
+            .unwrap_or(false);
+        let screen = ctx.screen_rect();
+        let menu_pos = Pos2::new(
+            pos.x.min(screen.right() - 200.0).max(6.0),
+            pos.y.min(screen.bottom() - 240.0).max(6.0),
+        );
+        let mut act: Option<&str> = None;
+        let area = egui::Area::new(egui::Id::new("dogcut_clip_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu_pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0_f32, border()))
+                    .rounding(Rounding::same(7.0))
+                    .inner_margin(Margin::same(5.0))
+                    .show(ui, |ui| {
+                        ui.set_width(190.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if icon_menu_row(ui, Icon::Scissors, "Split at playhead", "S") {
+                            act = Some("split");
+                        }
+                        if icon_menu_row(ui, Icon::Copy, "Copy", "Ctrl+C") {
+                            act = Some("copy");
+                        }
+                        if self.clip_clipboard.is_some()
+                            && icon_menu_row(ui, Icon::Plus, "Paste at playhead", "Ctrl+V")
+                        {
+                            act = Some("paste");
+                        }
+                        if icon_menu_row(ui, Icon::Duplicate, "Duplicate", "") {
+                            act = Some("duplicate");
+                        }
+                        if has_audio {
+                            let label = if clip.muted { "Unmute clip audio" } else { "Mute clip audio" };
+                            if icon_menu_row(ui, Icon::Audio, label, "") {
+                                act = Some("mute");
+                            }
+                        }
+                        if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
+                            act = Some("delete");
+                        }
+                    });
+            });
+        if let Some(a) = act {
+            self.clip_menu = None;
+            match a {
+                "split" => {
+                    self.selected_clip = Some(clip_id);
+                    self.timed("Split", |s| s.split_selected());
+                }
+                "copy" => self.copy_clip(clip_id),
+                "paste" => self.paste_clip(),
+                "duplicate" => self.duplicate_clip(clip_id),
+                "mute" => self.toggle_clip_mute(clip_id),
+                "delete" => {
+                    self.selected_clip = Some(clip_id);
+                    self.timed("Delete clip", |s| s.delete_selection());
+                }
+                _ => {}
+            }
+        } else {
+            let pointer = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(Pos2::ZERO);
+            let clicked_out = ctx.input(|i| i.pointer.primary_pressed()) && !area.response.rect.contains(pointer);
+            if clicked_out || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.clip_menu = None;
+            }
+        }
     }
 
     fn draw_timeline(&mut self, ui: &mut Ui) {
@@ -171,7 +254,7 @@ impl DogCutApp {
         );
         lane_painter.line_segment(
             [Pos2::new(content_left, area.top() + RULER_H), Pos2::new(content_right, area.top() + RULER_H)],
-            Stroke::new(1.0, border_soft()),
+            Stroke::new(1.0_f32, border_soft()),
         );
 
         // Ruler ticks.
@@ -191,11 +274,11 @@ impl DogCutApp {
         let first = (t0 / step).floor() * step;
         let mut t = first;
         while t <= t1 + step {
-            let x = content_left + t as f32 * self.zoom - self.scroll_x;
+            let x = content_left + t * self.zoom - self.scroll_x;
             if x >= content_left - 1.0 && x <= content_right + 1.0 {
                 lane_painter.line_segment(
                     [Pos2::new(x, area.top() + RULER_H - 6.0), Pos2::new(x, area.top() + RULER_H)],
-                    Stroke::new(1.0, shade(84, 84, 86)),
+                    Stroke::new(1.0_f32, shade(84, 84, 86)),
                 );
                 lane_painter.text(
                     Pos2::new(x + 4.0, area.top() + 7.0),
@@ -223,7 +306,7 @@ impl DogCutApp {
             if y + TRACK_H >= area.top() + RULER_H && y <= area.bottom() + 4.0 {
                 let header = Rect::from_min_size(Pos2::new(area.left() + 2.0, y), Vec2::new(HEADER_W - 8.0, TRACK_H));
                 rr_fill(&hp, header, 5.0, shade(28, 28, 30));
-                rr_stroke(&hp, header, 5.0, Stroke::new(1.0, border_soft()));
+                rr_stroke(&hp, header, 5.0, Stroke::new(1.0_f32, border_soft()));
                 hp.text(
                     Pos2::new(header.left() + 10.0, header.center().y - 7.0),
                     Align2::LEFT_CENTER,
@@ -244,7 +327,7 @@ impl DogCutApp {
                 lane_painter.rect_filled(lane, Rounding::ZERO, shade(23, 23, 24));
                 lane_painter.line_segment(
                     [Pos2::new(lane.left(), lane.bottom()), Pos2::new(lane.right(), lane.bottom())],
-                    Stroke::new(1.0, border_soft()),
+                    Stroke::new(1.0_f32, border_soft()),
                 );
 
                 for ov in &project.overlays {
@@ -263,7 +346,7 @@ impl DogCutApp {
                         &content_painter,
                         rect,
                         4.0,
-                        Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { text() } else { shade(88, 88, 90) }),
+                        Stroke::new(if selected { 1.6 } else { 1.0_f32 }, if selected { text() } else { shade(88, 88, 90) }),
                     );
                     let label = match ov.kind {
                         OverlayKind::Sticker => {
@@ -338,7 +421,7 @@ impl DogCutApp {
             // Track header.
             let header = Rect::from_min_size(Pos2::new(area.left() + 2.0, y), Vec2::new(HEADER_W - 8.0, TRACK_H));
             rr_fill(&hp, header, 5.0, shade(28, 28, 30));
-            rr_stroke(&hp, header, 5.0, Stroke::new(1.0, border_soft()));
+            rr_stroke(&hp, header, 5.0, Stroke::new(1.0_f32, border_soft()));
             hp.text(
                 Pos2::new(header.left() + 10.0, header.center().y - 7.0),
                 Align2::LEFT_CENTER,
@@ -360,7 +443,7 @@ impl DogCutApp {
             lane_painter.rect_filled(lane, Rounding::ZERO, shade(23, 23, 24));
             lane_painter.line_segment(
                 [Pos2::new(lane.left(), lane.bottom()), Pos2::new(lane.right(), lane.bottom())],
-                Stroke::new(1.0, border_soft()),
+                Stroke::new(1.0_f32, border_soft()),
             );
 
             // Clips.
@@ -412,7 +495,7 @@ impl DogCutApp {
                         let h = 2.0 + (((clip.id as u32).wrapping_mul(31).wrapping_add(k.wrapping_mul(17))) % 9) as f32;
                         clip_painter.line_segment(
                             [Pos2::new(bx, mid - h), Pos2::new(bx, mid + h)],
-                            Stroke::new(1.0, shade(112, 112, 114)),
+                            Stroke::new(1.0_f32, shade(112, 112, 114)),
                         );
                         bx += 4.0;
                         k += 1;
@@ -422,7 +505,7 @@ impl DogCutApp {
                     &content_painter,
                     rect,
                     4.0,
-                    Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { text() } else { shade(74, 74, 76) }),
+                    Stroke::new(if selected { 1.6 } else { 1.0_f32 }, if selected { text() } else { shade(74, 74, 76) }),
                 );
                 // Visible trim grips on the selected clip.
                 if selected && rect.width() > EDGE * 2.0 + 6.0 {
@@ -462,6 +545,15 @@ impl DogCutApp {
                             shade(225, 225, 225),
                         );
                     }
+                    if clip.muted && w > 70.0 {
+                        cpx.text(
+                            Pos2::new(rect.right() - 6.0, rect.top() + 8.0),
+                            Align2::RIGHT_CENTER,
+                            "Muted",
+                            FontId::new(9.0, egui::FontFamily::Proportional),
+                            shade(236, 192, 120),
+                        );
+                    }
                 }
                 // 0.3.3 join marker, transition band and the hover + button.
                 if kind == TrackKind::Video {
@@ -488,7 +580,7 @@ impl DogCutApp {
                                 content_painter.add(egui::Shape::convex_polygon(
                                     vec![c + Vec2::new(0.0, -r), c + Vec2::new(r, 0.0), c + Vec2::new(0.0, r), c + Vec2::new(-r, 0.0)],
                                     shade(236, 236, 236),
-                                    Stroke::new(1.0, shade(20, 20, 20)),
+                                    Stroke::new(1.0_f32, shade(20, 20, 20)),
                                 ));
                                 content_painter.add(egui::Shape::convex_polygon(
                                     vec![c + Vec2::new(0.0, -3.6), c + Vec2::new(3.6, 0.0), c + Vec2::new(0.0, 3.6), c + Vec2::new(-3.6, 0.0)],
@@ -506,11 +598,11 @@ impl DogCutApp {
                                 let above = !content_painter.clip_rect().contains(c);
                                 let c = if above { Pos2::new(jx, y + TRACK_H * 0.5) } else { c };
                                 content_painter.circle_filled(c, br, shade(246, 246, 246));
-                                content_painter.circle_stroke(c, br, Stroke::new(1.0, shade(24, 24, 24)));
+                                content_painter.circle_stroke(c, br, Stroke::new(1.0_f32, shade(24, 24, 24)));
                                 let plus = if jdef.is_some() { 0.0 } else { 1.0 };
                                 let _ = plus;
-                                content_painter.line_segment([c + Vec2::new(-3.6, 0.0), c + Vec2::new(3.6, 0.0)], Stroke::new(1.6, shade(22, 22, 24)));
-                                content_painter.line_segment([c + Vec2::new(0.0, -3.6), c + Vec2::new(0.0, 3.6)], Stroke::new(1.6, shade(22, 22, 24)));
+                                content_painter.line_segment([c + Vec2::new(-3.6, 0.0), c + Vec2::new(3.6, 0.0)], Stroke::new(1.6_f32, shade(22, 22, 24)));
+                                content_painter.line_segment([c + Vec2::new(0.0, -3.6), c + Vec2::new(0.0, 3.6)], Stroke::new(1.6_f32, shade(22, 22, 24)));
                                 join_btn_hits.push((clip.id, Rect::from_center_size(c, Vec2::splat(22.0))));
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 content_painter.text(
@@ -550,7 +642,7 @@ impl DogCutApp {
         if px >= content_left - 0.5 && px <= content_right + 0.5 {
             content_painter.line_segment(
                 [Pos2::new(px, area.top() + 3.0), Pos2::new(px, area.bottom() - 2.0)],
-                Stroke::new(1.5, text()),
+                Stroke::new(1.5_f32, text()),
             );
             content_painter.add(egui::Shape::convex_polygon(
                 vec![
@@ -567,6 +659,30 @@ impl DogCutApp {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
+
+        // Right-click a clip to open its quick menu (split, copy, paste,
+        // duplicate, mute, delete).
+        if ui.input(|i| i.pointer.secondary_clicked()) {
+            if let Some(pos) = pointer {
+                if area.contains(pos) {
+                    if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
+                        self.pause();
+                        self.selected_clip = Some(hit.clip_id);
+                        self.selected_track = Some(hit.track);
+                        self.selected_overlay = None;
+                        self.drag = None;
+                        self.overlay_drag = None;
+                        self.clip_menu = Some((hit.clip_id, pos));
+                    } else {
+                        self.clip_menu = None;
+                    }
+                } else {
+                    self.clip_menu = None;
+                }
+            }
+        } else if pressed {
+            self.clip_menu = None;
+        }
 
         if pressed {
             if let Some(pos) = pointer {
@@ -626,11 +742,9 @@ impl DogCutApp {
                                 clip_id: hit.clip_id,
                                 mode,
                                 press_x: pos.x,
-                                press_y: pos.y,
                                 origin_start: clip.start,
                                 origin_in: clip.in_point,
                                 origin_dur: clip.duration,
-                                origin_track: hit.track,
                                 speed: clip.speed.max(0.1) as f64,
                                 before: self.project.clone(),
                             });

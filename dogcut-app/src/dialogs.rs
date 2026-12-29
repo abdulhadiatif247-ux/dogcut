@@ -7,6 +7,15 @@ use eframe::egui::{
 #[cfg(not(windows))]
 use crate::rfd;
 
+/// H.264 quality for the three export choices: 0 High, 1 Standard, 2 Small file.
+fn export_crf(quality: u8) -> u8 {
+    match quality {
+        1 => 20,
+        2 => 24,
+        _ => 16,
+    }
+}
+
 impl DogCutApp {
     pub(crate) fn performance_window(&mut self, ctx: &egui::Context) {
         if !self.show_perf {
@@ -157,7 +166,7 @@ impl DogCutApp {
                 } else {
                     ui.label(egui::RichText::new("Export MP4").size(16.0).strong().color(text()));
                     ui.label(
-                        egui::RichText::new("High quality H.264 (CRF 16, preset medium) and AAC 192k audio. No watermark.")
+                        egui::RichText::new("H.264 video (preset medium) and AAC 192k audio. No watermark.")
                             .size(11.5)
                             .color(text_2()),
                     );
@@ -187,10 +196,24 @@ impl DogCutApp {
                             self.export_fps = 2;
                         }
                     });
+                    ui.add_space(6.0);
+                    section_label(ui, "Quality");
+                    ui.horizontal_wrapped(|ui| {
+                        if chip_button(ui, "High  CRF 16", self.export_quality == 0).clicked() {
+                            self.export_quality = 0;
+                        }
+                        if chip_button(ui, "Standard  CRF 20", self.export_quality == 1).clicked() {
+                            self.export_quality = 1;
+                        }
+                        if chip_button(ui, "Small file  CRF 24", self.export_quality == 2).clicked() {
+                            self.export_quality = 2;
+                        }
+                    });
                     ui.add_space(8.0);
                     divider(ui);
                     ui.add_space(6.0);
                     let total = self.total_duration();
+                    let crf = export_crf(self.export_quality);
                     let (w, h) = match self.export_size {
                         0 => (self.project.width, self.project.height),
                         1 => (1920, 1080),
@@ -202,7 +225,7 @@ impl DogCutApp {
                         _ => 60,
                     };
                     ui.label(egui::RichText::new(format!("Length: {}", format_time(total))).size(12.0).color(text_2()));
-                    ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, H.264 CRF 16, AAC 192k, MP4.")).size(11.5).color(text_3()));
+                    ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, H.264 CRF {crf}, AAC 192k, MP4.")).size(11.5).color(text_3()));
                     ui.label(egui::RichText::new("Source is the original file size and frame rate. No scaling when it matches.").size(10.5).color(text_3()));
                     ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
                     ui.add_space(10.0);
@@ -231,7 +254,8 @@ impl DogCutApp {
                 1 => 30,
                 _ => 60,
             };
-            let opts = ExportOptions::source(w, h, fps);
+            let mut opts = ExportOptions::source(w, h, fps);
+            opts.crf = export_crf(self.export_quality);
             let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
             let default_name = if self.export_size == 0 {
                 format!("{base}.mp4")

@@ -117,7 +117,7 @@ pub fn apply_filter_rgba(buf: &mut [u8], id: u16, strength: f32) {
     if s <= 0.001 {
         return;
     }
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         if px[3] == 0 {
             continue;
         }

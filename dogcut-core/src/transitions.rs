@@ -531,7 +531,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             let base = blend_imgs(a, b, p);
             let q = bump * 0.45;
             mask_mix(&base, &white_img(w, h), |u, v| {
-                let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / 0.7071;
+                let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() / std::f32::consts::FRAC_1_SQRT_2;
                 q * (1.0 - d).max(0.0)
             })
         }
@@ -596,7 +596,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             }
             out
         }
-        21 | 3 => {
+        21 => {
             // Shutter: picture closes to black, swaps, opens again.
             let q = 1.0 - (2.0 * p - 1.0).abs();
             let base = if p < 0.5 { a.clone() } else { b.clone() };
@@ -626,7 +626,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
                 |u, v| (u - (p * 41.0).sin() * q * 0.4, v - (p * 59.0 + 2.0).cos() * q),
             )
         }
-        26 | 27 | 28 | 29 => {
+        26..=29 => {
             // 3D turns: the picture turns about a vertical or horizontal axis
             // with a soft shade, swaps at the thin edge, then opens again.
             let mut out = RgbaImage::new(w, h);
@@ -650,7 +650,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
                     } else if diagonal {
                         (0.5 + (u - 0.5) / sq, 0.5 + (v - 0.5) / sq)
                     } else {
-                        (0.5 + (u - 0.5) / sq, 0.5 + (v - 0.5) / sq)
+                        (0.5 + (u - 0.5) / sq, v)
                     };
                     let shade = 0.5 + 0.5 * sq;
                     let c = samp(src, su, sv);
@@ -720,7 +720,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             }
             out
         }
-        34 | 35 | 36 | 37 => {
+        34..=37 => {
             // Slide: B slides in over a static A.
             let mut out = RgbaImage::new(w, h);
             let (w2, h2) = (w as f32, h as f32);
@@ -735,7 +735,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
                         36 => (u, v + p),          // B enters from the bottom
                         _ => (u, v - (1.0 - p)),   // B enters from the top
                     };
-                    if du >= 0.0 && du < 1.0 && dv >= 0.0 && dv < 1.0 {
+                    if (0.0..1.0).contains(&du) && (0.0..1.0).contains(&dv) {
                         put(&mut out, idx, samp(b, du, dv));
                     } else {
                         put(&mut out, idx, get_px(a, idx));
@@ -781,7 +781,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             }
             out
         }
-        40 | 41 | 42 | 43 | 44 => {
+        40..=44 => {
             let soft = 0.10;
             mask_mix(a, b, |u, v| {
                 let d = match kind {
@@ -803,7 +803,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             // Luma-style diagonal wipe with a soft brightness edge.
             let soft = 0.25;
             mask_mix(a, b, |u, v| {
-                let d = (u * 0.65 + v * 0.35);
+                let d = u * 0.65 + v * 0.35;
                 ((p * (1.0 + soft) - d) / soft).clamp(0.0, 1.0)
             })
         }
@@ -840,7 +840,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
                     let idx = (y * w + x) as usize;
                     let su = u - k;
                     let sv = v - k;
-                    if su >= 0.0 && su < 1.0 && sv >= 0.0 && sv < 1.0 {
+                    if (0.0..1.0).contains(&su) && (0.0..1.0).contains(&sv) {
                         put(&mut out, idx, samp(b, su, sv));
                     } else {
                         put(&mut out, idx, get_px(a, idx));

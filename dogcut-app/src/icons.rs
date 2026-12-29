@@ -11,7 +11,6 @@ pub enum Icon {
     Menu,
     Media,
     Audio,
-    Music,
     Text,
     Stickers,
     Effects,
@@ -31,17 +30,11 @@ pub enum Icon {
     Tracking,
     Tts,
     Avatar,
-    Eye,
-    EyeOff,
-    Lock,
-    Unlock,
     Trash,
     Copy,
     Scissors,
     Plus,
     Minus,
-    Play,
-    Pause,
     Diamond,
     DiamondFilled,
     Undo,
@@ -53,13 +46,10 @@ pub enum Icon {
     Cover,
     Folder,
     Star,
-    Cloud,
-    Sparkle,
-    Wave,
     Smile,
     Robot,
     Check,
-    Close,
+    Sparkle,
     ChevronDown,
     ChevronRight,
     AlignLeft,
@@ -72,26 +62,12 @@ pub enum Icon {
     Bold,
     Underline,
     Italic,
-    Search,
     Info,
-    Mic,
-    Record,
     Reset,
     Fit,
-    ZoomIn,
-    ZoomOut,
-    Layers,
-    Volume,
     Home,
-    Settings,
-    Up,
-    Down,
-    Drag,
     ArrowLeft,
     ArrowRight,
-    FlipH,
-    FlipV,
-    LockOpen,
     Snap,
     Palette,
     VideoPlus,
@@ -102,7 +78,7 @@ pub enum Icon {
 pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32) {
     let w = (s * 0.085).clamp(1.25, 2.1);
     let st = Stroke::new(w, color);
-    let thin = Stroke::new((w * 0.8).max(1.0), color);
+    let _thin = Stroke::new((w * 0.8).max(1.0), color);
     let pt = |x: f32, y: f32| Pos2::new(c.x + x * s, c.y + y * s);
     let line = |a: (f32, f32), b: (f32, f32)| {
         p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], st);
@@ -140,20 +116,12 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             rect(-0.38, -0.28, 0.38, 0.28, 0.09);
             fill_poly(&[(-0.10, -0.14), (0.18, 0.0), (-0.10, 0.14)]);
         }
-        Icon::Audio | Icon::Volume => {
+        Icon::Audio => {
             disc(-0.20, 0.24, 0.11);
             line((-0.09, 0.24), (-0.09, -0.28));
             line((-0.09, -0.28), (0.26, -0.20));
             line((0.26, -0.20), (0.26, 0.16));
             disc(0.16, 0.16, 0.09);
-        }
-        Icon::Music => {
-            line((-0.20, 0.20), (-0.20, -0.28));
-            line((-0.20, -0.28), (0.24, -0.22));
-            line((0.24, -0.22), (0.24, 0.14));
-            disc(-0.30, 0.22, 0.10);
-            disc(0.14, 0.16, 0.10);
-            line((-0.20, -0.12), (0.24, -0.06));
         }
         Icon::Text => {
             line((-0.30, -0.26), (0.30, -0.26));
@@ -292,41 +260,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((0.0, 0.04), (0.22, 0.12));
             line((0.22, 0.12), (0.32, 0.34));
         }
-        Icon::Eye => {
-            line((-0.42, 0.0), (-0.20, -0.20));
-            line((-0.20, -0.20), (0.0, -0.24));
-            line((0.0, -0.24), (0.20, -0.20));
-            line((0.20, -0.20), (0.42, 0.0));
-            line((0.42, 0.0), (0.20, 0.20));
-            line((0.20, 0.20), (0.0, 0.24));
-            line((0.0, 0.24), (-0.20, 0.20));
-            line((-0.20, 0.20), (-0.42, 0.0));
-            disc(0.0, 0.0, 0.10);
-        }
-        Icon::EyeOff => {
-            line((-0.42, 0.0), (-0.20, -0.20));
-            line((-0.20, -0.20), (0.0, -0.24));
-            line((0.0, -0.24), (0.20, -0.20));
-            line((0.20, -0.20), (0.42, 0.0));
-            line((-0.40, 0.34), (0.40, -0.34));
-        }
-        Icon::Lock => {
-            rect(-0.28, -0.04, 0.28, 0.34, 0.07);
-            line((-0.18, -0.04), (-0.18, -0.20));
-            line((-0.18, -0.20), (-0.08, -0.32));
-            line((-0.08, -0.32), (0.08, -0.32));
-            line((0.08, -0.32), (0.18, -0.20));
-            line((0.18, -0.20), (0.18, -0.04));
-            disc(0.0, 0.12, 0.06);
-        }
-        Icon::Unlock | Icon::LockOpen => {
-            rect(-0.28, -0.04, 0.28, 0.34, 0.07);
-            line((-0.18, -0.04), (-0.18, -0.22));
-            line((-0.18, -0.22), (-0.08, -0.34));
-            line((-0.08, -0.34), (0.08, -0.34));
-            line((0.08, -0.34), (0.18, -0.24));
-            disc(0.0, 0.12, 0.06);
-        }
         Icon::Trash => {
             line((-0.30, -0.24), (0.30, -0.24));
             line((-0.10, -0.24), (-0.06, -0.34));
@@ -356,11 +289,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
         Icon::Minus => {
             line((-0.30, 0.0), (0.30, 0.0));
         }
-        Icon::Play => fill_poly(&[(-0.22, -0.30), (0.32, 0.0), (-0.22, 0.30)]),
-        Icon::Pause => {
-            fill_rect(-0.24, -0.28, -0.06, 0.28, 0.03);
-            fill_rect(0.06, -0.28, 0.24, 0.28, 0.03);
-        }
         Icon::Diamond => {
             poly(&[(0.0, -0.32), (0.30, 0.0), (0.0, 0.32), (-0.30, 0.0)]);
         }
@@ -385,6 +313,9 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((-0.32, 0.02), (-0.30, 0.26));
             line((-0.30, 0.26), (-0.10, 0.34));
             line((-0.10, 0.34), (0.20, 0.34));
+        }
+        Icon::Sparkle => {
+            fill_poly(&[(0.0, -0.36), (0.10, -0.10), (0.36, 0.0), (0.10, 0.10), (0.0, 0.36), (-0.10, 0.10), (-0.36, 0.0), (-0.10, -0.10)]);
         }
         Icon::Open => {
             rect(-0.38, -0.20, 0.38, 0.30, 0.06);
@@ -431,26 +362,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             }
             poly(&pts);
         }
-        Icon::Cloud => {
-            circle(-0.20, 0.10, 0.16);
-            circle(0.0, -0.02, 0.22);
-            circle(0.22, 0.10, 0.15);
-            line((-0.36, 0.24), (0.36, 0.24));
-        }
-        Icon::Sparkle => {
-            line((0.0, -0.34), (0.0, 0.34));
-            line((-0.34, 0.0), (0.34, 0.0));
-            line((-0.20, -0.20), (0.20, 0.20));
-            line((0.20, -0.20), (-0.20, 0.20));
-        }
-        Icon::Wave => {
-            line((-0.38, 0.0), (-0.24, -0.24));
-            line((-0.24, -0.24), (-0.10, 0.24));
-            line((-0.10, 0.24), (0.04, -0.24));
-            line((0.04, -0.24), (0.18, 0.24));
-            line((0.18, 0.24), (0.30, -0.10));
-            line((0.30, -0.10), (0.38, 0.0));
-        }
         Icon::Smile => {
             circle(0.0, 0.0, 0.34);
             disc(-0.12, -0.10, 0.055);
@@ -473,10 +384,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((-0.30, 0.02), (-0.08, 0.24));
             line((-0.08, 0.24), (0.30, -0.22));
         }
-        Icon::Close => {
-            line((-0.26, -0.26), (0.26, 0.26));
-            line((0.26, -0.26), (-0.26, 0.26));
-        }
         Icon::ChevronDown => {
             line((-0.26, -0.12), (0.0, 0.16));
             line((0.0, 0.16), (0.26, -0.12));
@@ -484,19 +391,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
         Icon::ChevronRight => {
             line((-0.12, -0.26), (0.16, 0.0));
             line((0.16, 0.0), (-0.12, 0.26));
-        }
-        Icon::Up => {
-            line((-0.26, 0.12), (0.0, -0.16));
-            line((0.0, -0.16), (0.26, 0.12));
-        }
-        Icon::Down => {
-            line((-0.26, -0.12), (0.0, 0.16));
-            line((0.0, 0.16), (0.26, -0.12));
-        }
-        Icon::Drag => {
-            line((-0.28, -0.14), (0.28, -0.14));
-            line((-0.28, 0.0), (0.28, 0.0));
-            line((-0.28, 0.14), (0.28, 0.14));
         }
         Icon::ArrowLeft => {
             line((0.30, 0.0), (-0.30, 0.0));
@@ -573,28 +467,10 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((-0.16, -0.30), (0.24, -0.30));
             line((-0.24, 0.30), (0.16, 0.30));
         }
-        Icon::Search => {
-            circle(-0.08, -0.08, 0.24);
-            line((0.10, 0.10), (0.32, 0.32));
-        }
         Icon::Info => {
             circle(0.0, 0.0, 0.34);
             disc(0.0, -0.16, 0.05);
             line((0.0, -0.02), (0.0, 0.20));
-        }
-        Icon::Mic => {
-            rect(-0.12, -0.34, 0.12, 0.06, 0.12);
-            line((-0.22, -0.04), (-0.22, 0.06));
-            line((-0.22, 0.06), (-0.10, 0.20));
-            line((-0.10, 0.20), (0.10, 0.20));
-            line((0.10, 0.20), (0.22, 0.06));
-            line((0.22, 0.06), (0.22, -0.04));
-            line((0.0, 0.20), (0.0, 0.36));
-            line((-0.16, 0.36), (0.16, 0.36));
-        }
-        Icon::Record => {
-            circle(0.0, 0.0, 0.34);
-            disc(0.0, 0.0, 0.16);
         }
         Icon::Reset => {
             line((0.26, -0.26), (0.0, -0.32));
@@ -613,16 +489,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             poly(&[(0.32, 0.16), (0.32, 0.32), (0.16, 0.32)]);
             poly(&[(-0.16, 0.32), (-0.32, 0.32), (-0.32, 0.16)]);
         }
-        Icon::ZoomIn => {
-            line((-0.28, 0.0), (0.28, 0.0));
-            line((0.0, -0.28), (0.0, 0.28));
-        }
-        Icon::ZoomOut => line((-0.28, 0.0), (0.28, 0.0)),
-        Icon::Layers => {
-            poly(&[(0.0, -0.34), (0.38, -0.12), (0.0, 0.10), (-0.38, -0.12)]);
-            line((-0.38, 0.08), (0.0, 0.30));
-            line((0.0, 0.30), (0.38, 0.08));
-        }
         Icon::Home => {
             poly(&[(-0.36, 0.0), (0.0, -0.32), (0.36, 0.0)]);
             line((-0.26, -0.06), (-0.26, 0.30));
@@ -631,24 +497,6 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((-0.06, 0.30), (-0.06, 0.10));
             line((-0.06, 0.10), (0.06, 0.10));
             line((0.06, 0.10), (0.06, 0.30));
-        }
-        Icon::Settings => {
-            circle(0.0, 0.0, 0.13);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::PI / 4.0;
-                line((a.cos() * 0.24, a.sin() * 0.24), (a.cos() * 0.36, a.sin() * 0.36));
-            }
-            circle(0.0, 0.0, 0.24);
-        }
-        Icon::FlipH => {
-            line((0.0, -0.34), (0.0, 0.34));
-            poly(&[(-0.12, -0.22), (-0.36, 0.24), (-0.12, 0.24)]);
-            poly(&[(0.12, -0.22), (0.36, 0.24), (0.12, 0.24)]);
-        }
-        Icon::FlipV => {
-            line((-0.34, 0.0), (0.34, 0.0));
-            poly(&[(-0.22, -0.12), (0.24, -0.36), (0.24, -0.12)]);
-            poly(&[(-0.22, 0.12), (0.24, 0.36), (0.24, 0.12)]);
         }
         Icon::Snap => {
             // Magnet: a soft U shape with two poles.
@@ -781,34 +629,3 @@ pub fn icon_menu_row(ui: &mut Ui, icon: Icon, label: &str, hint: &str) -> bool {
     resp.clicked()
 }
 
-/// Segmented chip with a small icon and a label (text sub-tabs, etc.).
-pub fn icon_segment(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    let text_color = if active { on_primary() } else { text_2() };
-    let gal = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::new(11.5, egui::FontFamily::Proportional), text_color);
-    let w = gal.size().x + 34.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
-    let p = ui.painter_at(rect);
-    let fill = if active {
-        shade(228, 228, 228)
-    } else if resp.hovered() {
-        hover()
-    } else {
-        raised()
-    };
-    rr_fill(&p, rect, 6.0, fill);
-    let ic = if active { on_primary() } else { text_2() };
-    draw_icon(&p, Pos2::new(rect.left() + 14.0, rect.center().y), icon, 13.0, ic);
-    p.text(
-        Pos2::new(rect.left() + 26.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::new(11.5, egui::FontFamily::Proportional),
-        text_color,
-    );
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
-}

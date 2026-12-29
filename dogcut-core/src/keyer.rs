@@ -169,7 +169,7 @@ fn apply_chroma(
 /// Return (index of a clearly dominant key channel, its gap over the others).
 fn dominant_channel(c: [u8; 3]) -> (Option<usize>, i32) {
     let mut sorted = [(c[0] as i32, 0usize), (c[1] as i32, 1usize), (c[2] as i32, 2usize)];
-    sorted.sort_by(|a, b| b.0.cmp(&a.0));
+    sorted.sort_by_key(|e| std::cmp::Reverse(e.0));
     let gap = sorted[0].0 - sorted[1].0;
     if gap >= 18 && sorted[0].0 >= 60 {
         (Some(sorted[0].1), gap)
@@ -181,7 +181,7 @@ fn dominant_channel(c: [u8; 3]) -> (Option<usize>, i32) {
 fn apply_background(buf: &mut [u8], w: u32, h: u32, tolerance: f32, feather: f32) {
     let wi = w as usize;
     let hi = h as usize;
-    let border = ((w.min(h) / 40).max(2)).min(16) as usize;
+    let border = (w.min(h) / 40).clamp(2, 16) as usize;
     let step = ((w.min(h) / 180).max(1)) as usize;
     let mut sum = [0.0f64; 3];
     let mut sum_sq = [0.0f64; 3];
@@ -197,11 +197,10 @@ fn apply_background(buf: &mut [u8], w: u32, h: u32, tolerance: f32, feather: f32
     };
     for y in 0..hi {
         for x in 0..wi {
-            if x < border || x >= wi.saturating_sub(border) || y < border || y >= hi.saturating_sub(border) {
-                if x % step == 0 && y % step == 0 {
+            if (x < border || x >= wi.saturating_sub(border) || y < border || y >= hi.saturating_sub(border))
+                && x % step == 0 && y % step == 0 {
                     add(x, y, &mut sum, &mut sum_sq, &mut count);
                 }
-            }
         }
     }
     if count < 1.0 {
@@ -475,7 +474,7 @@ mod tests {
         let (w, h) = (64, 64);
         let mut buf = frame(w, h, [0, 177, 64], [220, 190, 170], 12);
         apply_keyer_rgba(&mut buf, w, h, KeyMode::Chroma, [0, 177, 64], 0.35, 0.15, 0.6);
-        let corner = (0 * 4) as usize;
+        let corner = 0usize;
         assert_eq!(buf[corner + 3], 0, "green corner should be cut");
         let c = ((32 * w + 32) * 4) as usize;
         assert_eq!(buf[c + 3], 255, "subject should stay");

@@ -85,7 +85,6 @@ pub fn sticker_name(id: u16) -> &'static str {
 // ---------------------------------------------------------------------------
 
 const WHITE: [u8; 3] = [250, 250, 250];
-const BLACK: [u8; 3] = [24, 24, 28];
 const DARK: [u8; 3] = [42, 44, 56];
 const RED: [u8; 3] = [236, 62, 74];
 const PINK: [u8; 3] = [255, 112, 150];
@@ -287,10 +286,6 @@ impl Canvas {
 
     fn rrect(&mut self, cx: f32, cy: f32, hw: f32, hh: f32, r: f32, col: [u8; 3]) {
         self.rrect_impl(cx, cy, hw, hh, r, col, 1.0, 0.0);
-    }
-
-    fn rrect_a(&mut self, cx: f32, cy: f32, hw: f32, hh: f32, r: f32, col: [u8; 3], a: f32) {
-        self.rrect_impl(cx, cy, hw, hh, r, col, a, 0.0);
     }
 
     fn rrect_ring(&mut self, cx: f32, cy: f32, hw: f32, hh: f32, r: f32, w: f32, col: [u8; 3]) {
@@ -636,8 +631,8 @@ fn draw(c: &mut Canvas, id: u16) {
         }
         34 => {
             face_base(c, YELLOW);
-            c.arc(-0.28, -0.12, 0.13, 3.14, 6.28, 0.075, DARK);
-            c.arc(0.28, -0.12, 0.13, 3.14, 6.28, 0.075, DARK);
+            c.arc(-0.28, -0.12, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
+            c.arc(0.28, -0.12, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
             c.fill(DARK, 1.0, |x, y| sd_poly(x, y, &[(-0.4, 0.16), (0.4, 0.16), (0.26, 0.52), (0.0, 0.58), (-0.26, 0.52)]));
             c.fill(WHITE, 1.0, |x, y| sd_box(x, y, 0.0, 0.22, 0.3, 0.07, 0.04));
             c.fill(RED, 1.0, |x, y| sd_box(x, y, 0.0, 0.4, 0.16, 0.09, 0.06));
@@ -645,7 +640,7 @@ fn draw(c: &mut Canvas, id: u16) {
         35 => {
             face_base(c, YELLOW);
             eye(c, -0.28, -0.14, 0.09);
-            c.arc(0.28, -0.06, 0.14, 3.14, 6.28, 0.075, DARK);
+            c.arc(0.28, -0.06, 0.14, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
             c.arc(0.0, 0.1, 0.4, 0.34, 2.8, 0.09, DARK);
         }
         36 => {
@@ -684,8 +679,8 @@ fn draw(c: &mut Canvas, id: u16) {
         }
         41 => {
             face_base(c, YELLOW);
-            c.arc(-0.26, -0.08, 0.13, 3.14, 6.28, 0.075, DARK);
-            c.arc(0.26, -0.08, 0.13, 3.14, 6.28, 0.075, DARK);
+            c.arc(-0.26, -0.08, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
+            c.arc(0.26, -0.08, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
             c.fill(SKY, 1.0, |x, y| sd_poly(x, y, &[(-0.28, 0.04), (0.28, 0.04), (0.2, 0.42), (0.0, 0.5), (-0.2, 0.42)]));
             c.arc(0.0, 0.56, 0.18, 3.5, 5.9, 0.08, DARK);
             c.disc(-0.56, -0.02, 0.07, SKY);
@@ -711,8 +706,8 @@ fn draw(c: &mut Canvas, id: u16) {
         }
         44 => {
             face_base(c, YELLOW);
-            c.arc(-0.26, -0.06, 0.13, 3.14, 6.28, 0.075, DARK);
-            c.arc(0.26, -0.06, 0.13, 3.14, 6.28, 0.075, DARK);
+            c.arc(-0.26, -0.06, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
+            c.arc(0.26, -0.06, 0.13, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
             c.disc_a(-0.5, 0.12, 0.16, [255, 110, 130], 0.75);
             c.disc_a(0.5, 0.12, 0.16, [255, 110, 130], 0.75);
             c.arc(0.0, 0.14, 0.3, 0.5, 2.64, 0.075, DARK);
@@ -729,8 +724,8 @@ fn draw(c: &mut Canvas, id: u16) {
         }
         46 => {
             face_base(c, YELLOW);
-            c.arc(-0.26, -0.12, 0.14, 3.14, 6.28, 0.075, DARK);
-            c.arc(0.26, -0.12, 0.14, 3.14, 6.28, 0.075, DARK);
+            c.arc(-0.26, -0.12, 0.14, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
+            c.arc(0.26, -0.12, 0.14, std::f32::consts::PI, std::f32::consts::TAU, 0.075, DARK);
             c.disc(0.0, 0.32, 0.2, DARK);
             c.fill(WHITE, 1.0, |x, y| sd_box(x, y, 0.0, 0.22, 0.16, 0.04, 0.03));
         }
@@ -817,7 +812,7 @@ fn draw(c: &mut Canvas, id: u16) {
             c.rrect(0.26, 0.0, 0.11, 0.36, 0.06, WHITE);
         }
         62 => {
-            c.arc(0.0, 0.08, 0.5, 3.14, 6.28, 0.14, GOLD);
+            c.arc(0.0, 0.08, 0.5, std::f32::consts::PI, std::f32::consts::TAU, 0.14, GOLD);
             c.rrect(-0.5, 0.16, 0.1, 0.24, 0.06, GOLD);
             c.rrect(0.5, 0.16, 0.1, 0.24, 0.06, GOLD);
             c.rrect(0.0, 0.2, 0.62, 0.1, 0.06, GOLD);
@@ -885,9 +880,9 @@ fn draw(c: &mut Canvas, id: u16) {
             c.star(-0.16, 0.62, 0.1, 0.04, 4, 0.0, WHITE);
         }
         71 => {
-            c.arc(0.0, 0.0, 0.8, 3.14, 6.28, 0.14, RED);
+            c.arc(0.0, 0.0, 0.8, std::f32::consts::PI, std::f32::consts::TAU, 0.14, RED);
             c.line(0.0, 0.0, 0.0, 0.82, 0.08, DARK);
-            c.arc(0.0, 0.82, 0.16, 3.14, 6.28, 0.08, DARK);
+            c.arc(0.0, 0.82, 0.16, std::f32::consts::PI, std::f32::consts::TAU, 0.08, DARK);
             c.disc(-0.4, 0.24, 0.07, [120, 200, 255]);
             c.disc(0.4, 0.42, 0.06, [120, 200, 255]);
         }

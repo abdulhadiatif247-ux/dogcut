@@ -352,7 +352,7 @@ pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
                 if vig > 0.001 {
                     let dx = (x as f32 + 0.5) / wf - 0.5;
                     let dy = (y as f32 + 0.5) / hf - 0.5;
-                    let rr = (dx * dx + dy * dy).sqrt() / 0.7071;
+                    let rr = (dx * dx + dy * dy).sqrt() / std::f32::consts::FRAC_1_SQRT_2;
                     let k = 1.0 - vig * 0.90 * smoothstep(0.30, 0.80, rr);
                     r *= k;
                     g *= k;

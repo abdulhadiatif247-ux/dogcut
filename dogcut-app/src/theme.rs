@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, Color32, FontFamily, FontId, Frame, Margin, Response, RichText, Rounding, Stroke,
-    TextStyle, Ui,
+    self, Color32, FontFamily, FontId, Margin, Response, RichText, Rounding, Stroke, TextStyle,
+    Ui,
 };
 use eframe::egui::epaint::{Mesh, Vertex, WHITE_UV};
 use std::cell::Cell;
@@ -17,18 +17,15 @@ use std::cell::Cell;
 // ----------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Default)]
 pub enum ThemeKind {
+    #[default]
     Black,
     White,
     LightAzure,
     LightRose,
 }
 
-impl Default for ThemeKind {
-    fn default() -> Self {
-        ThemeKind::Black
-    }
-}
 
 impl ThemeKind {
     pub const ALL: [ThemeKind; 4] = [
@@ -163,7 +160,7 @@ const ROSE_PALETTE: Palette = Palette {
 };
 
 thread_local! {
-    static CURRENT: Cell<ThemeKind> = Cell::new(ThemeKind::Black);
+    static CURRENT: Cell<ThemeKind> = const { Cell::new(ThemeKind::Black) };
 }
 
 pub fn current() -> ThemeKind {
@@ -251,7 +248,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     v.override_text_color = Some(p.text);
     v.panel_fill = p.panel;
     v.window_fill = p.panel_2;
-    v.window_stroke = Stroke::new(1.0, p.border_soft);
+    v.window_stroke = Stroke::new(1.0_f32, p.border_soft);
     v.window_rounding = Rounding::same(12.0);
     v.menu_rounding = Rounding::same(10.0);
     v.window_shadow = egui::epaint::Shadow {
@@ -277,32 +274,32 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.panel_2;
     v.selection.bg_fill = if kind.is_light() { p.active } else { shade(68, 68, 70) };
-    v.selection.stroke = Stroke::new(1.0, p.text);
+    v.selection.stroke = Stroke::new(1.0_f32, p.text);
     v.hyperlink_color = p.text;
     v.widgets.noninteractive.bg_fill = p.panel_2;
     v.widgets.noninteractive.weak_bg_fill = p.panel_2;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_soft);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.noninteractive.rounding = Rounding::same(8.0);
     v.widgets.inactive.bg_fill = p.raised;
     v.widgets.inactive.weak_bg_fill = p.raised;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_soft);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.inactive.rounding = Rounding::same(8.0);
     v.widgets.hovered.bg_fill = p.hover;
     v.widgets.hovered.weak_bg_fill = p.hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.hovered.rounding = Rounding::same(8.0);
     v.widgets.active.bg_fill = p.active;
     v.widgets.active.weak_bg_fill = p.active;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, p.border);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.border);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.active.rounding = Rounding::same(8.0);
     v.widgets.open.bg_fill = p.raised;
     v.widgets.open.weak_bg_fill = p.raised;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, p.border_soft);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, p.text);
+    v.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.border_soft);
+    v.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text);
     v.widgets.open.rounding = Rounding::same(8.0);
     style.visuals = v;
     ctx.set_style(style);
@@ -625,10 +622,6 @@ pub fn gradient_rect(painter: &egui::Painter, rect: egui::Rect, top: Color32, bo
     rr_gradient(painter, rect, radius, top, bottom);
 }
 
-pub fn panel_frame() -> Frame {
-    Frame::none().fill(panel()).inner_margin(Margin::same(12.0))
-}
-
 pub fn section_label(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
     ui.label(RichText::new(text.to_uppercase()).size(10.0).color(text_3()).strong());
@@ -721,7 +714,7 @@ pub fn chip_button(ui: &mut Ui, label: &str, selected: bool) -> Response {
     };
     let painter = ui.painter_at(rect);
     rr_fill(&painter, rect, 8.0, fill);
-    rr_stroke(&painter, rect, 8.0, Stroke::new(1.0, if selected { shade(228, 228, 228) } else { border_soft() }));
+    rr_stroke(&painter, rect, 8.0, Stroke::new(1.0_f32, if selected { shade(228, 228, 228) } else { border_soft() }));
     painter.galley(rect.center() - galley.size() / 2.0, galley, text_color);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -767,8 +760,10 @@ use eframe::egui::Sense;
 
 /// Rasterise the paint output of one headless frame and return RGBA pixels.
 fn render(ctx: &egui::Context, size: usize, paint: impl FnOnce(&egui::Painter)) -> Vec<[u8; 4]> {
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size as f32, size as f32)));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size as f32, size as f32))),
+            ..Default::default()
+        };
         let mut paint = Some(paint);
         let output = ctx.run(input, |ctx| {
             if let Some(f) = paint.take() {
@@ -783,7 +778,7 @@ fn render(ctx: &egui::Context, size: usize, paint: impl FnOnce(&egui::Painter)) 
                 if mesh.texture_id != egui::TextureId::Managed(0) {
                     continue;
                 }
-                for tri in mesh.indices.chunks_exact(3) {
+                for tri in mesh.indices.as_chunks::<3>().0 {
                     let v: Vec<_> = tri.iter().map(|&i| mesh.vertices[i as usize]).collect();
                     raster_tri(&v, &mut px, size, size);
                 }
@@ -838,46 +833,6 @@ fn rounded_helpers_do_not_leak_and_are_antialiased() {
     }
 }
 
-/// Render a whole headless frame (flat colour shapes and text) to an image.
-/// Used by the visual review test; textured meshes (logo, thumbnails,
-/// preview video) are skipped because this is a CPU rasteriser.
-#[cfg(test)]
-pub(crate) fn render_output(
-    ctx: &egui::Context,
-    w: usize,
-    h: usize,
-    run: impl FnOnce(&egui::Context),
-) -> image::RgbaImage {
-    let mut input = egui::RawInput::default();
-    input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32)));
-    let mut run = Some(run);
-    let output = ctx.run(input, |c| {
-        if let Some(f) = run.take() {
-            f(c);
-        }
-    });
-    let prims = ctx.tessellate(output.shapes, 1.0);
-    let mut px = vec![[0u8; 4]; w * h];
-    for prim in prims {
-        if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
-            if mesh.texture_id != egui::TextureId::Managed(0) {
-                continue;
-            }
-            for tri in mesh.indices.chunks_exact(3) {
-                let v: Vec<_> = tri.iter().map(|&i| mesh.vertices[i as usize]).collect();
-                raster_tri(&v, &mut px, w, h);
-            }
-        }
-    }
-    image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
-        let p = px[y as usize * w + x as usize];
-        if p[3] == 0 {
-            image::Rgba([11, 11, 12, 255])
-        } else {
-            image::Rgba([p[0], p[1], p[2], 255])
-        }
-    })
-}
 
 /// Headless check used by the app self-test: draws rounded fills, gradients,
 /// strokes and a built-in egui rounded rectangle, rasterises the real paint
@@ -899,7 +854,7 @@ pub fn rounded_corner_check() -> Result<(), String> {
         return Err("fill leaked outside the rounded shape".into());
     }
     let edge = solid[11 * size + 11][3];
-    if edge <= 20 || edge >= 255 {
+    if !(21..255).contains(&edge) {
         return Err(format!("rounded edge is not anti-aliased (alpha {edge})"));
     }
     if solid[32 * size + 32][3] != 255 {
@@ -920,7 +875,7 @@ pub fn rounded_corner_check() -> Result<(), String> {
     // Rounded stroke: the corner pixel outside the arc stays empty and the
     // arc itself is painted.
     let ring = render(&ctx, size, |p| {
-        rr_stroke(p, rect, 12.0, Stroke::new(2.0, Color32::WHITE))
+        rr_stroke(p, rect, 12.0, Stroke::new(2.0_f32, Color32::WHITE))
     });
     if ring[8 * size + 8][3] != 0 {
         return Err("stroke leaked at a rounded corner".into());

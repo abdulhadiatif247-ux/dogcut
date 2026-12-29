@@ -77,7 +77,7 @@ pub fn list_projects(dir: &Path) -> Vec<ProjectCard> {
             cover_frame: project.cover_frame,
         });
     }
-    out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    out.sort_by_key(|c| std::cmp::Reverse(c.modified));
     out
 }
 

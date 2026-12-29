@@ -7,11 +7,11 @@ use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
 };
-use dogcut_core::model::{Asset, KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
+use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use dogcut_core::preview::{synthetic_frame, Mjpeg, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Frame, Margin, Pos2, Rect, Rounding, Sense, Stroke,
+    self, Color32, ColorImage, FontId, Frame, Margin, Pos2, Rect, Rounding, Sense, Stroke,
     TextureHandle, TextureOptions, Vec2,
 };
 #[cfg(not(windows))]
@@ -146,11 +146,9 @@ pub(crate) struct DragState {
     pub clip_id: u64,
     pub mode: DragMode,
     pub press_x: f32,
-    pub press_y: f32,
     pub origin_start: f64,
     pub origin_in: f64,
     pub origin_dur: f64,
-    pub origin_track: usize,
     pub speed: f64,
     pub before: Project,
 }
@@ -299,6 +297,7 @@ pub struct DogCutApp {
     pub(crate) show_export: bool,
     pub(crate) export_size: u8,
     pub(crate) export_fps: u8,
+    pub(crate) export_quality: u8,
     pub(crate) export_rx: Option<Receiver<ExportMsg>>,
     pub(crate) exporting: Option<ExportState>,
     pub(crate) export_result: Option<Result<PathBuf, String>>,
@@ -308,7 +307,6 @@ pub struct DogCutApp {
     pub(crate) mem_last: Instant,
     pub(crate) mem_test: Option<MemTest>,
     pub(crate) mem_report: Option<String>,
-    pub(crate) started: Instant,
     pub(crate) active_tab: ToolTab,
     pub(crate) inspector_tab: InspectorTab,
     pub(crate) renaming: bool,
@@ -320,7 +318,6 @@ pub struct DogCutApp {
     pub(crate) action_times: Vec<(String, f64)>,
     pub(crate) menu_open: bool,
     pub(crate) fit_pending: bool,
-    pub(crate) recent_imported: HashSet<PathBuf>,
     pub(crate) pick_color_mode: bool,
     pub(crate) box_draw_mode: bool,
     pub(crate) box_drag_start: Option<(f32, f32)>,
@@ -383,6 +380,10 @@ pub struct DogCutApp {
     // 0.4.0: full app themes (Black, White, Light Azure, Light Rose).
     pub(crate) theme_kind: ThemeKind,
     pub(crate) theme_menu_open: bool,
+    pub(crate) theme_menu_pos: Option<Pos2>,
+    // Timeline clip menu and clipboard.
+    pub(crate) clip_menu: Option<(u64, Pos2)>,
+    pub(crate) clip_clipboard: Option<Clip>,
 }
 
 impl DogCutApp {
@@ -460,6 +461,7 @@ impl DogCutApp {
             show_export: false,
             export_size: 0,
             export_fps: 0,
+            export_quality: 0,
             export_rx: None,
             exporting: None,
             export_result: None,
@@ -469,7 +471,6 @@ impl DogCutApp {
             mem_last: Instant::now(),
             mem_test: None,
             mem_report: None,
-            started: Instant::now(),
             active_tab: ToolTab::Media,
             inspector_tab: InspectorTab::Video,
             renaming: false,
@@ -481,7 +482,6 @@ impl DogCutApp {
             action_times: Vec::new(),
             menu_open: false,
             fit_pending: false,
-            recent_imported: HashSet::new(),
             pick_color_mode: false,
             box_draw_mode: false,
             box_drag_start: None,
@@ -534,6 +534,9 @@ impl DogCutApp {
             content_tex: HashMap::new(),
             theme_kind: saved_theme,
             theme_menu_open: false,
+            theme_menu_pos: None,
+            clip_menu: None,
+            clip_clipboard: None,
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -546,8 +549,12 @@ impl DogCutApp {
 
     pub(crate) fn theme_button(&mut self, ui: &mut egui::Ui) {
         let tip = format!("Theme: {}", self.theme_kind.label());
-        if crate::icons::icon_button(ui, Icon::Palette, egui::vec2(30.0, 28.0), self.theme_menu_open, &tip).clicked() {
+        let resp = crate::icons::icon_button(ui, Icon::Palette, egui::vec2(30.0, 28.0), self.theme_menu_open, &tip);
+        if resp.clicked() {
             self.theme_menu_open = !self.theme_menu_open;
+            if self.theme_menu_open {
+                self.theme_menu_pos = Some(Pos2::new(resp.rect.right(), resp.rect.bottom()));
+            }
         }
     }
 
@@ -565,7 +572,11 @@ impl DogCutApp {
             return;
         }
         let screen = ctx.screen_rect();
-        let pos = Pos2::new((screen.right() - 214.0).max(8.0), 48.0);
+        let (ax, ay) = self
+            .theme_menu_pos
+            .map(|p| (p.x - 212.0, p.y + 4.0))
+            .unwrap_or((screen.right() - 214.0, 48.0));
+        let pos = Pos2::new(ax.clamp(8.0, (screen.right() - 212.0).max(8.0)), ay.clamp(8.0, (screen.bottom() - 190.0).max(8.0)));
         let mut pick: Option<ThemeKind> = None;
         egui::Area::new(egui::Id::new("dogcut_theme_menu"))
             .order(egui::Order::Foreground)
@@ -573,7 +584,7 @@ impl DogCutApp {
             .show(ctx, |ui| {
                 Frame::none()
                     .fill(panel_2())
-                    .stroke(Stroke::new(1.0, border_soft()))
+                    .stroke(Stroke::new(1.0_f32, border_soft()))
                     .rounding(Rounding::same(12.0))
                     .inner_margin(Margin::same(8.0))
                     .show(ui, |ui| {
@@ -591,7 +602,7 @@ impl DogCutApp {
                             }
                             let dot_c = Pos2::new(rect.left() + 16.0, rect.center().y);
                             p.circle_filled(dot_c, 7.0, k.dot());
-                            p.circle_stroke(dot_c, 7.0, Stroke::new(1.0, border()));
+                            p.circle_stroke(dot_c, 7.0, Stroke::new(1.0_f32, border()));
                             p.text(
                                 Pos2::new(rect.left() + 32.0, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
@@ -1221,7 +1232,7 @@ impl DogCutApp {
             .map(|(i, _)| i)
             .collect();
         let mut order: Vec<usize> = Vec::new();
-        let mut push = |v: usize, order: &mut Vec<usize>| {
+        let push = |v: usize, order: &mut Vec<usize>| {
             if !order.contains(&v) {
                 order.push(v);
             }
@@ -1333,7 +1344,7 @@ impl DogCutApp {
         let galley = painter.layout_no_wrap(label, FontId::new(12.0, egui::FontFamily::Proportional), text());
         let rect = Rect::from_min_size(drag.pos + egui::vec2(14.0, 10.0), galley.size() + egui::vec2(20.0, 12.0));
         rr_fill(&painter, rect, 6.0, shade(34, 34, 36));
-        rr_stroke(&painter, rect, 6.0, egui::Stroke::new(1.0, shade(120, 120, 122)));
+        rr_stroke(&painter, rect, 6.0, egui::Stroke::new(1.0_f32, shade(120, 120, 122)));
         painter.galley(rect.min + egui::vec2(10.0, 6.0), galley, text());
     }
 
@@ -1413,6 +1424,80 @@ impl DogCutApp {
 
     pub(crate) fn nudge_playhead(&mut self, delta: f64) {
         self.seek(self.playhead + delta);
+    }
+
+    /// Copy a clip to the in-app clipboard (no system clipboard, no files).
+    pub(crate) fn copy_clip(&mut self, id: u64) {
+        if let Some(clip) = self.project.clip(id).cloned() {
+            self.clip_clipboard = Some(clip);
+            self.status = "Clip copied".into();
+        }
+    }
+
+    /// Paste the copied clip at the playhead on a track of the same kind.
+    pub(crate) fn paste_clip(&mut self) {
+        self.pause();
+        let Some(clip) = self.clip_clipboard.clone() else {
+            self.status = "Copy a clip first".into();
+            return;
+        };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else {
+            return;
+        };
+        let want = if asset.kind == TrackKind::Audio {
+            TrackKind::Audio
+        } else {
+            TrackKind::Video
+        };
+        let track = self
+            .selected_track
+            .filter(|&t| self.project.tracks.get(t).map(|tr| tr.kind == want).unwrap_or(false))
+            .or_else(|| self.project.tracks.iter().position(|t| t.kind == want));
+        let Some(track) = track else {
+            self.status = "Add a track of this kind first".into();
+            return;
+        };
+        self.push_undo();
+        match self.project.add_clip_copy(&clip, track, self.playhead) {
+            Some(id) => {
+                self.selected_clip = Some(id);
+                self.selected_track = Some(track);
+                self.selected_overlay = None;
+                self.drag = None;
+                self.status = "Clip pasted".into();
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.auto_save();
+            }
+            None => {
+                self.undo.pop();
+            }
+        }
+    }
+
+    /// Duplicate a clip right after itself.
+    pub(crate) fn duplicate_clip(&mut self, id: u64) {
+        self.pause();
+        self.push_undo();
+        match self.project.duplicate_clip(id) {
+            Some(new_id) => {
+                self.selected_clip = Some(new_id);
+                self.selected_overlay = None;
+                self.drag = None;
+                self.status = "Clip duplicated".into();
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.auto_save();
+            }
+            None => {
+                self.undo.pop();
+            }
+        }
+    }
+
+    /// Mute or unmute a clip's own audio.
+    pub(crate) fn toggle_clip_mute(&mut self, id: u64) {
+        let muted = self.project.clip(id).map(|c| c.muted).unwrap_or(false);
+        self.edit_clip(id, |c| c.muted = !muted);
+        self.status = if muted { "Clip audio on" } else { "Clip audio muted" }.into();
     }
 
     pub(crate) fn fit_timeline(&mut self) {
@@ -2144,7 +2229,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, left, right, esc) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, left, right, home, end, esc) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -2155,8 +2240,12 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::Y),
                 i.key_pressed(egui::Key::E),
                 i.key_pressed(egui::Key::O),
+                i.key_pressed(egui::Key::C),
+                i.key_pressed(egui::Key::V),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::Home),
+                i.key_pressed(egui::Key::End),
                 i.key_pressed(egui::Key::Escape),
             )
         });
@@ -2182,6 +2271,12 @@ impl DogCutApp {
             self.undo();
         } else if (command && z && shift) || (command && y) {
             self.redo();
+        } else if command && c {
+            if let Some(id) = self.selected_clip {
+                self.copy_clip(id);
+            }
+        } else if command && v {
+            self.paste_clip();
         } else if space {
             let ctx = ctx.clone();
             self.timed("Play", |s| s.toggle_play(&ctx));
@@ -2193,6 +2288,12 @@ impl DogCutApp {
             self.nudge_playhead(-1.0 / self.project.fps.max(1) as f64);
         } else if right && !command {
             self.nudge_playhead(1.0 / self.project.fps.max(1) as f64);
+        } else if home && !command {
+            self.pause();
+            self.seek(0.0);
+        } else if end && !command {
+            self.pause();
+            self.seek(self.total_duration());
         }
     }
 
@@ -2504,7 +2605,7 @@ fn scan_user_videos(projects_dir: &Path) -> Vec<VideoFile> {
             files.push((modified, VideoFile { path, name, size }));
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files.into_iter().take(80).map(|(_, f)| f).collect()
 }
 
@@ -2533,7 +2634,7 @@ pub(crate) fn draw_drop_overlay(ctx: &egui::Context) {
     painter.rect_filled(screen, egui::Rounding::ZERO, Color32::from_black_alpha(170));
     let card = Rect::from_center_size(screen.center(), egui::vec2(420.0, 130.0));
     rr_fill(&painter, card, 10.0, shade(22, 22, 23));
-    rr_stroke(&painter, card, 10.0, egui::Stroke::new(1.5, shade(150, 150, 150)));
+    rr_stroke(&painter, card, 10.0, egui::Stroke::new(1.5_f32, shade(150, 150, 150)));
     painter.text(card.center() + egui::vec2(0.0, -12.0), egui::Align2::CENTER_CENTER, "Drop to import", FontId::new(22.0, egui::FontFamily::Proportional), text());
     painter.text(card.center() + egui::vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "Photos, videos and audio files", FontId::new(12.5, egui::FontFamily::Proportional), text_2());
 }
@@ -2932,8 +3033,10 @@ pub(crate) fn run_frame(ctx: &egui::Context, app: &mut DogCutApp) {
 }
 
 pub(crate) fn run_frame_size(ctx: &egui::Context, app: &mut DogCutApp, w: f32, h: f32) {
-    let mut input = egui::RawInput::default();
-    input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h)));
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w, h))),
+        ..Default::default()
+    };
     let _ = ctx.run(input, |ctx| app.ui_root(ctx));
 }
 
@@ -3140,7 +3243,7 @@ mod visual_tests {
         ppp: f32,
         bg: Color32,
     ) {
-        for (i, p) in fb.chunks_exact_mut(4).enumerate() {
+        for (i, p) in fb.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let _ = i;
             p[0] = bg.r();
             p[1] = bg.g();
@@ -3155,7 +3258,7 @@ mod visual_tests {
             let cy0 = (clip.min.y * ppp).floor().max(0.0) as i32;
             let cx1 = (clip.max.x * ppp).ceil().min(w as f32) as i32;
             let cy1 = (clip.max.y * ppp).ceil().min(h as f32) as i32;
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let v: [Vertex; 3] = [
                     mesh.vertices[tri[0] as usize],
                     mesh.vertices[tri[1] as usize],
@@ -3219,8 +3322,10 @@ mod visual_tests {
         w: usize,
         h: usize,
     ) -> image::RgbaImage {
-        let mut input = egui::RawInput::default();
-        input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32)));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            ..Default::default()
+        };
         let out = ctx.run(input, |c| app.ui_root(c));
         apply_textures(texes, &out);
         let prims = ctx.tessellate(out.shapes, 1.0);

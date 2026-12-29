@@ -51,17 +51,14 @@ impl DogCutApp {
                 }
 
                 // Preview zoom controls (top right).
-                let mut zoom_out = false;
-                let mut zoom_in = false;
-                let mut zoom_fit = false;
                 let btn_w = 28.0;
                 let fit_w = 28.0;
                 let plus = Rect::from_min_size(Pos2::new(top.right() - 12.0 - btn_w, top.top() + 4.0), Vec2::new(btn_w, 26.0));
                 let fit = Rect::from_min_size(Pos2::new(plus.left() - 2.0 - fit_w, top.top() + 4.0), Vec2::new(fit_w, 26.0));
                 let minus = Rect::from_min_size(Pos2::new(fit.left() - 2.0 - btn_w, top.top() + 4.0), Vec2::new(btn_w, 26.0));
-                zoom_out = preview_icon_button(ui, minus, "pv_zoom_out", Icon::Minus, false, "Zoom out");
-                zoom_fit = preview_icon_button(ui, fit, "pv_zoom_fit", Icon::Fit, (self.preview_zoom - 1.0).abs() < 0.01, "Fit to window");
-                zoom_in = preview_icon_button(ui, plus, "pv_zoom_in", Icon::Plus, false, "Zoom in");
+                let zoom_out = preview_icon_button(ui, minus, "pv_zoom_out", Icon::Minus, false, "Zoom out");
+                let zoom_fit = preview_icon_button(ui, fit, "pv_zoom_fit", Icon::Fit, (self.preview_zoom - 1.0).abs() < 0.01, "Fit to window");
+                let zoom_in = preview_icon_button(ui, plus, "pv_zoom_in", Icon::Plus, false, "Zoom in");
                 if zoom_out {
                     self.preview_zoom = (self.preview_zoom * 0.85).clamp(0.5, 2.0);
                 }
@@ -95,7 +92,7 @@ impl DogCutApp {
                         Color32::WHITE,
                     );
                 }
-                rr_stroke(&cp, canvas.expand(1.5), 3.5, Stroke::new(1.0, shade(42, 42, 43)));
+                rr_stroke(&cp, canvas.expand(1.5), 3.5, Stroke::new(1.0_f32, shade(42, 42, 43)));
 
                 // Overlays (text, captions, stickers, avatars) are drawn into
                 // the preview frame by the shared art renderer, so the preview
@@ -117,7 +114,7 @@ impl DogCutApp {
                     if let Some((_, r)) = hits.iter().find(|(id, _)| *id == sel) {
                         let op = ui.painter().with_clip_rect(clip_rect);
                         let outline = r.expand(3.0).intersect(clip_rect);
-                        rr_stroke(&op, outline, 3.0, Stroke::new(1.4, shade(235, 235, 235)));
+                        rr_stroke(&op, outline, 3.0, Stroke::new(1.4_f32, shade(235, 235, 235)));
                         for corner in [outline.left_top(), outline.right_top(), outline.left_bottom(), outline.right_bottom()] {
                             rr_fill(&op, Rect::from_center_size(corner, Vec2::splat(6.0)), 3.0, Color32::WHITE);
                         }
@@ -125,7 +122,7 @@ impl DogCutApp {
                 }
                 self.overlay_hits = hits;
 
-                if self.project.assets.is_empty() {
+                if self.project.assets.is_empty() && self.project.overlays.is_empty() {
                     painter.text(
                         canvas.center() + Vec2::new(0.0, -10.0),
                         Align2::CENTER_CENTER,
@@ -158,7 +155,7 @@ impl DogCutApp {
                         Vec2::new((bx[2] * canvas.width()).max(4.0), (bx[3] * canvas.height()).max(4.0)),
                     );
                     let op = ui.painter().with_clip_rect(clip_rect);
-                    rr_stroke(&op, wr, 0.0, Stroke::new(1.5, Color32::WHITE));
+                    rr_stroke(&op, wr, 0.0, Stroke::new(1.5_f32, Color32::WHITE));
                     for corner in [wr.left_top(), wr.right_top(), wr.left_bottom(), wr.right_bottom()] {
                         rr_fill(&op, Rect::from_center_size(corner, Vec2::splat(5.0)), 1.0, Color32::WHITE);
                     }
@@ -354,7 +351,7 @@ impl DogCutApp {
 
                 let tp = ui.painter_at(prev_rect);
                 let prev_col = if prev_resp.hovered() { text() } else { text_2() };
-                tp.line_segment([Pos2::new(prev_rect.center().x - 4.0, prev_rect.center().y - 5.0), Pos2::new(prev_rect.center().x - 4.0, prev_rect.center().y + 5.0)], Stroke::new(1.8, prev_col));
+                tp.line_segment([Pos2::new(prev_rect.center().x - 4.0, prev_rect.center().y - 5.0), Pos2::new(prev_rect.center().x - 4.0, prev_rect.center().y + 5.0)], Stroke::new(1.8_f32, prev_col));
                 tp.add(egui::Shape::convex_polygon(
                     vec![
                         Pos2::new(prev_rect.center().x + 4.0, prev_rect.center().y - 5.0),
@@ -388,7 +385,7 @@ impl DogCutApp {
 
                 let np = ui.painter_at(next_rect);
                 let next_col = if next_resp.hovered() { text() } else { text_2() };
-                np.line_segment([Pos2::new(next_rect.center().x + 4.0, next_rect.center().y - 5.0), Pos2::new(next_rect.center().x + 4.0, next_rect.center().y + 5.0)], Stroke::new(1.8, next_col));
+                np.line_segment([Pos2::new(next_rect.center().x + 4.0, next_rect.center().y - 5.0), Pos2::new(next_rect.center().x + 4.0, next_rect.center().y + 5.0)], Stroke::new(1.8_f32, next_col));
                 np.add(egui::Shape::convex_polygon(
                     vec![
                         Pos2::new(next_rect.center().x - 4.0, next_rect.center().y - 5.0),
@@ -444,7 +441,7 @@ fn preview_icon_button(
         shade(27, 27, 28)
     };
     rr_fill(&p, rect, 8.0, fill);
-    rr_stroke(&p, rect, 8.0, Stroke::new(1.0, border_soft()));
+    rr_stroke(&p, rect, 8.0, Stroke::new(1.0_f32, border_soft()));
     draw_icon(&p, rect.center(), icon, 14.0, if resp.hovered() || active { text() } else { text_2() });
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

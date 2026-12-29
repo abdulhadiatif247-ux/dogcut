@@ -202,7 +202,7 @@ fn render_keyed_clip(
         let t_line = clip.start + crate::tools::local_for_source_offset(clip, frame_idx as f64 / fps as f64);
         let ff = fade_at(clip, t_line);
         if ff < 0.999 {
-            for px in buf.chunks_exact_mut(4) {
+            for px in buf.as_chunks_mut::<4>().0 {
                 px[3] = (px[3] as f32 * ff).round().clamp(0.0, 255.0) as u8;
             }
         }
@@ -674,7 +674,7 @@ fn build_export_command_inner(
     // --- Video composite ---
     let video_count = clips.iter().filter(|c| c.is_video).count();
     let mut bg = "bg0".to_string();
-    filters.push(format!("[0:v]format=yuva444p[bg0]"));
+    filters.push("[0:v]format=yuva444p[bg0]".to_string());
     let mut vn = 0usize;
     for c in clips.iter().filter(|c| c.is_video) {
         let clip = c.clip;
@@ -933,7 +933,7 @@ fn build_export_command_inner(
                         // blurred copy. Nearby colours outside the box mix into
                         // the fill, so a solid watermark does not stay white.
                         // Keep the radius valid for half-size yuv420p chroma.
-                        let r = (mw.max(mh) as u32)
+                        let r = mw.max(mh)
                             .clamp(8, 48)
                             .min((w.min(h) / 4).max(1));
                         filters.push(format!(
@@ -948,8 +948,7 @@ fn build_export_command_inner(
     }
 
     // Sticker, text and caption overlays (full-frame PNGs at 0,0).
-    let mut sn = 0usize;
-    for st in &overlay_inputs {
+    for (sn, st) in overlay_inputs.iter().enumerate() {
         let overlay = st.overlay;
         filters.push(format!(
             "[{}:v]format=rgba,setpts=PTS-STARTPTS+{}/TB[st{sn}]",
@@ -961,7 +960,6 @@ fn build_export_command_inner(
             "[{base_label}][st{sn}]overlay=x=0:y=0:eof_action=pass:shortest=0:format=yuv444[{next_bg}]"
         ));
         base_label = next_bg;
-        sn += 1;
     }
     filters.push(format!("[{base_label}]format=yuv420p[vout]"));
 
@@ -1338,7 +1336,7 @@ fn run_transition_pass(
         let c = ring.front().map(|f| f.0).unwrap_or(0);
         emit(c, &ring, &mut mix_out, &mut e_in)?;
         ring.pop_front();
-        if c % fps as usize == 0 {
+        if c.is_multiple_of(fps as usize) {
             on_progress((c as f64 * dt / total.max(0.01)).clamp(0.0, 1.0) as f32, String::new());
         }
     }
@@ -1380,7 +1378,7 @@ pub fn export_video(
     if need_trans {
         std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
         let inter = tmp_dir.join("intermediate.mkv");
-        let out_abs = if final_out.is_absolute() { final_out.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(final_out) };
+        let _out_abs = if final_out.is_absolute() { final_out.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(final_out) };
         let _ = std::fs::remove_file(&inter);
         let cmd1 = match build_export_command_inner(tools, project, opts, &inter, true) {
             Ok(c) => c,
@@ -1559,7 +1557,7 @@ fn push_clip_terms(
     out: &mut AnimTerms,
 ) {
     use crate::anim::Curve::{One, Zero};
-    let mut add = |c: &crate::anim::Curve, zero_means_off: bool, dst: &mut Vec<String>| {
+    let add = |c: &crate::anim::Curve, zero_means_off: bool, dst: &mut Vec<String>| {
         let active = if zero_means_off {
             !matches!(c, Zero)
         } else {

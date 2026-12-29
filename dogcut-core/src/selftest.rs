@@ -1145,7 +1145,7 @@ fn raw_frame_diff(a: &[u8], b: &[u8]) -> f64 {
 fn frame_centroid(frame: &[u8], w: u32) -> (f64, usize) {
     let mut sum = 0.0f64;
     let mut count = 0usize;
-    for (i, px) in frame.chunks_exact(3).enumerate() {
+    for (i, px) in frame.as_chunks::<3>().0.iter().enumerate() {
         if px[0].max(px[1]).max(px[2]) > 50 {
             sum += (i as u32 % w) as f64;
             count += 1;
@@ -1208,7 +1208,7 @@ fn test_animation_export_checks(
                 if let Some(c) = p.clip_mut(cid) {
                     c.fade_in = 0.0;
                     c.fade_out = 0.0;
-                    if let Some((sub, id)) = kind {
+                    if let Some((sub, _id)) = kind {
                         let id = i as u32 + 1;
                         let _ = id;
                         match sub {
@@ -1517,8 +1517,8 @@ fn test_animation_export_checks(
     Ok((true, true, true))
 }
 
-/// 0.3.0: project cards (real thumbnails), cover frame picking, rename,
-/// duplicate and delete, all through the shared library helpers.
+// 0.3.0: project cards (real thumbnails), cover frame picking, rename,
+// duplicate and delete, all through the shared library helpers.
 // ---------------------------------------------------------------------------
 // 0.3.2 video tools checks: every control must change the exported frames
 // or audio; masks and colour key must cut pixels; speed changes duration and
@@ -1568,7 +1568,7 @@ fn decode_audio_mono(tools: &MediaTools, path: &Path) -> Result<Vec<f32>, String
         return Err(format!("Audio decode failed for {}", path.display()));
     }
     let mut v = Vec::with_capacity(out.stdout.len() / 2);
-    for ch in out.stdout.chunks_exact(2) {
+    for ch in out.stdout.as_chunks::<2>().0 {
         v.push(i16::from_le_bytes([ch[0], ch[1]]) as f32 / 32768.0);
     }
     Ok(v)
@@ -2431,9 +2431,9 @@ pub fn run_self_test(tools: &MediaTools, cache_dir: &Path, work_dir: &Path) -> R
         empty_flow_ok,
         text_styles_ok,
         text_keyframes_ok,
-        anim_video_ok: anim_video_ok,
-        anim_text_ok: anim_text_ok,
-        anim_controls_ok: anim_controls_ok,
+        anim_video_ok,
+        anim_text_ok,
+        anim_controls_ok,
         video_tools_ok,
         speed_tools_ok,
         audio_tools_ok,

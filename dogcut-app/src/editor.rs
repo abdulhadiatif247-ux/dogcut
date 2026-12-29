@@ -30,6 +30,7 @@ impl DogCutApp {
     pub(crate) fn editor_ui(&mut self, ctx: &egui::Context) {
         self.top_bar(ctx);
         self.timeline_panel(ctx);
+        self.clip_menu(ctx);
         self.tool_column(ctx);
         if self.tool_panel_visible {
             self.tool_panel(ctx);
@@ -61,6 +62,13 @@ impl DogCutApp {
                     }
                     if ghost_button(ui, "Menu", self.menu_open).clicked() {
                         self.menu_open = !self.menu_open;
+                    }
+                    ui.add_space(2.0);
+                    if icon_button(ui, Icon::Undo, Vec2::splat(28.0), false, "Undo (Ctrl+Z)").clicked() {
+                        self.undo();
+                    }
+                    if icon_button(ui, Icon::Redo, Vec2::splat(28.0), false, "Redo (Ctrl+Y)").clicked() {
+                        self.redo();
                     }
                     ui.add_space(2.0);
                     if let Some(logo) = self.logo_tex.clone() {
@@ -122,7 +130,7 @@ impl DogCutApp {
             .show(ctx, |ui| {
                 Frame::none()
                     .fill(shade(25, 25, 26))
-                    .stroke(Stroke::new(1.0, border()))
+                    .stroke(Stroke::new(1.0_f32, border()))
                     .rounding(Rounding::same(7.0))
                     .inner_margin(Margin::same(6.0))
                     .show(ui, |ui| {
@@ -166,7 +174,10 @@ impl DogCutApp {
                                         self.show_export = true;
                                     }
                                     "About DogCut" => {
-                                        self.status = "DogCut 0.3.0. Free, GPLv3, local only. No AI models, no account, no ads, no telemetry. No console window, ever.".into();
+                                        self.status = format!(
+                                            "DogCut {}. Free, GPLv3, local only. No AI models, no account, no ads, no telemetry. No console window, ever.",
+                                            env!("CARGO_PKG_VERSION")
+                                        );
                                     }
                                     _ => {}
                                 }

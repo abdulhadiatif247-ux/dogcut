@@ -18,7 +18,7 @@ pub fn preview_fps(source_fps: f64) -> f64 {
     if source_fps <= 0.0 {
         30.0
     } else {
-        source_fps.min(PROXY_MAX_FPS).max(1.0)
+        source_fps.clamp(1.0, PROXY_MAX_FPS)
     }
 }
 
