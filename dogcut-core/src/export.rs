@@ -902,7 +902,7 @@ fn build_export_command_inner(
             cur_label = format!("msk{vn}");
         }
         let scale = clip.scale.clamp(0.05, 4.0);
-        if (scale - 1.0).abs() > 0.001 {
+        if clip.keyframes.is_empty() && (scale - 1.0).abs() > 0.001 {
             chain.push(format!("scale=iw*{scale:.6}:ih*{scale:.6}:flags=lanczos"));
         }
         let keyed = clip.key_mode != KeyMode::None || clip.has_panel_fx();
@@ -928,7 +928,7 @@ fn build_export_command_inner(
         let has_wipe = !at.wipes.is_empty();
         let static_rot = clip.rotation;
         let rot_deg = at.sum(&at.rot);
-        if has_wipe || rot_deg.is_some() || static_rot.abs() > 0.01 {
+        if has_wipe || rot_deg.is_some() || static_rot.abs() > 0.01 || !clip.keyframes.is_empty() {
             chain.push("format=rgba".into());
         }
         // Split the chain around the wipe masks (each wipe needs its own
@@ -1047,13 +1047,16 @@ fn build_export_command_inner(
             bg = covered;
         }
         let next_bg = format!("bg{}", vn + 1);
+        let kf_var = format!("(t-{:.6})", clip.start);
+        let kx = kf_expr(clip, &kf_var, |k| k.x).unwrap_or_else(|| format!("{:.6}", clip.pos_x));
+        let ky = kf_expr(clip, &kf_var, |k| k.y).unwrap_or_else(|| format!("{:.6}", clip.pos_y));
         let pos_x = match at_ov.sum(&at_ov.dx) {
-            Some(dx) => format!("(main_w-overlay_w)/2+{:.6}*main_w+({dx})*main_w", clip.pos_x),
-            None => format!("(main_w-overlay_w)/2+{:.6}*main_w", clip.pos_x),
+            Some(dx) => format!("(main_w-overlay_w)/2+({kx})*main_w+({dx})*main_w"),
+            None => format!("(main_w-overlay_w)/2+({kx})*main_w"),
         };
         let pos_y = match at_ov.sum(&at_ov.dy) {
-            Some(dy) => format!("(main_h-overlay_h)/2+{:.6}*main_h+({dy})*main_h", clip.pos_y),
-            None => format!("(main_h-overlay_h)/2+{:.6}*main_h", clip.pos_y),
+            Some(dy) => format!("(main_h-overlay_h)/2+({ky})*main_h+({dy})*main_h"),
+            None => format!("(main_h-overlay_h)/2+({ky})*main_h"),
         };
         if clip.blend == 1 || clip.blend == 2 {
             // Blend modes: put the placed clip on a neutral full canvas, then
@@ -1158,15 +1161,48 @@ fn build_export_command_inner(
     filters.push(format!("[{base_label}]format=yuv420p[vout]"));
 
     // --- Audio mix ---
+    // Voice clips duck music that has Ducking on.
+    let mut voice_spans: Vec<(u64, f64, f64)> = Vec::new();
+    for track in project.tracks.iter().filter(|t| !t.hidden && !t.muted) {
+        for clip in &track.clips {
+            if clip.muted || (clip.volume <= 0.0001 && clip.keyframes.is_empty()) {
+                continue;
+            }
+            let Some(asset) = project.asset(clip.asset_id) else { continue };
+            if asset.kind != TrackKind::Video && asset.kind != TrackKind::Audio {
+                continue;
+            }
+            if crate::model::is_voice_clip(&asset.name, clip.voice_boost) {
+                voice_spans.push((clip.id, clip.start, clip.start + clip.duration));
+            }
+        }
+    }
     let mut an = 0usize;
-    for c in clips.iter().filter(|c| c.asset.has_audio && !c.clip.muted && c.clip.volume > 0.0001) {
+    for c in clips.iter().filter(|c| c.asset.has_audio && !c.clip.muted && (!c.clip.keyframes.is_empty() || c.clip.volume > 0.0001)) {
         let clip = c.clip;
         let src_len = clip.source_span().max(0.02);
         let aidx = c.audio_input.unwrap_or(c.video_input);
         let curve_on = clip.speed_curve != 0;
         let mut post: Vec<String> = Vec::new();
         post.extend(crate::tools::audio_fx_filters(clip));
-        post.push(format!("volume={:.4}", clip.volume.clamp(0.0, 2.0)));
+        if !clip.keyframes.is_empty() || clip.duck {
+            let mut e = kf_expr(clip, "t", |k| k.volume.clamp(0.0, 2.0))
+                .unwrap_or_else(|| format!("{:.4}", clip.volume.clamp(0.0, 2.0)));
+            if clip.duck {
+                for (vid, vs, ve) in &voice_spans {
+                    if *vid == clip.id || *ve <= clip.start || *vs >= clip.start + clip.duration {
+                        continue;
+                    }
+                    e = format!(
+                        "({e})*if(between(t+{:.6},{:.6},{:.6}),0.25,1)",
+                        clip.start, vs, ve
+                    );
+                }
+            }
+            post.push(format!("volume='{e}':eval=frame"));
+        } else {
+            post.push(format!("volume={:.4}", clip.volume.clamp(0.0, 2.0)));
+        }
         let fi = clip.audio_fade_in.max(clip.fade_in);
         let fo = clip.audio_fade_out.max(clip.fade_out);
         if fi > 0.001 {
@@ -1685,6 +1721,30 @@ fn parse_time(line: &str) -> Option<f64> {
 // 0.3.1 clip animation expressions (mirror `anim::clip_fx` and the preview)
 // ---------------------------------------------------------------------------
 
+/// FFmpeg expression for one keyframed clip value, linear between keys.
+/// `var` is the time variable in seconds (clip-local for tail filters).
+fn kf_expr(clip: &crate::model::Clip, var: &str, get: impl Fn(&crate::model::ClipKeyframe) -> f32) -> Option<String> {
+    if clip.keyframes.is_empty() {
+        return None;
+    }
+    let mut ks: Vec<&crate::model::ClipKeyframe> = clip.keyframes.iter().collect();
+    ks.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if ks.len() == 1 {
+        return Some(format!("{:.6}", get(ks[0])));
+    }
+    let mut expr = format!("{:.6}", get(ks[ks.len() - 1]));
+    for i in (0..ks.len() - 1).rev() {
+        let (a, b) = (ks[i], ks[i + 1]);
+        let span = (b.time - a.time).max(1e-6);
+        let (va, vb) = (get(a), get(b));
+        let seg = format!("({va:.6}+({vb:.6}-{va:.6})*(({var})-{:.6})/{span:.6})", a.time);
+        expr = format!("if(lt({var},{:.6}),{seg},{expr})", b.time);
+    }
+    let first = ks[0];
+    expr = format!("if(lt({var},{:.6}),{:.6},{expr})", first.time, get(first));
+    Some(expr)
+}
+
 #[derive(Default)]
 struct AnimTerms {
     zx: Vec<String>,
@@ -1803,17 +1863,20 @@ fn tail_build(
     need_temp_cwd: &mut bool,
 ) -> Result<Vec<String>, String> {
     let mut tail: Vec<String> = Vec::new();
+    let kf_rot = kf_expr(clip, "t", |k| k.rotation);
+    let rot_base = kf_rot.clone().unwrap_or_else(|| format!("{static_rot:.4}"));
+    let has_base_rot = kf_rot.is_some() || static_rot.abs() > 0.01;
     let rot_expr = match at.sum(&at.rot) {
         Some(expr) => {
-            if static_rot.abs() > 0.01 {
-                format!("({expr}+{static_rot:.4})")
+            if has_base_rot {
+                format!("({expr}+({rot_base}))")
             } else {
                 expr
             }
         }
         None => {
-            if static_rot.abs() > 0.01 {
-                format!("{static_rot:.4}")
+            if has_base_rot {
+                rot_base
             } else {
                 String::new()
             }
@@ -1824,7 +1887,28 @@ fn tail_build(
     }
     tail.push("format=yuva444p".into());
     let opacity = clip.opacity.clamp(0.0, 1.0);
-    if opacity < 0.999 {
+    let kf_op_on = !clip.keyframes.is_empty()
+        && (clip.keyframes.iter().any(|k| (k.opacity.clamp(0.0, 1.0) - opacity).abs() > 0.001)
+            || {
+                let v0 = clip.keyframes[0].opacity;
+                clip.keyframes.iter().any(|k| (k.opacity - v0).abs() > 0.001)
+            });
+    if kf_op_on {
+        std::fs::create_dir_all(tmp_dir).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+        let name = format!("kfop{vn}.sched");
+        let mut txt = String::new();
+        let frames = ((clip.duration * fps as f64).ceil() as usize).max(1) + 1;
+        for fi in 0..frames {
+            let t = (fi as f64 / fps as f64).min(clip.duration.max(0.0));
+            let a = clip.state_at(t).4.clamp(0.0, 1.0);
+            txt.push_str(&format!("{t:.4} colorchannelmixer@kfa{vn} aa {a:.4};\n"));
+        }
+        std::fs::write(tmp_dir.join(&name), txt)
+            .map_err(|e| format!("Could not write keyframe opacity schedule: {e}"))?;
+        *need_temp_cwd = true;
+        tail.push(format!("sendcmd=f={name}"));
+        tail.push(format!("colorchannelmixer@kfa{vn}=aa=1"));
+    } else if opacity < 0.999 {
         tail.push(format!("colorchannelmixer=aa={opacity:.4}"));
     }
     if at.sum(&at.blur).is_some() {
@@ -1868,9 +1952,20 @@ fn tail_build(
     // filters such as fade that do not reinitialize).
     let mx = at.mul(&at.zx);
     let my = at.mul(&at.zy);
-    if mx.is_some() || my.is_some() {
-        let zx = mx.unwrap_or_else(|| "1".to_string());
-        let zy = my.unwrap_or_else(|| "1".to_string());
+    let kf_scale = kf_expr(clip, "t", |k| k.scale).map(|e| format!("clip(({e}),0.05,4)"));
+    if mx.is_some() || my.is_some() || kf_scale.is_some() {
+        let zx = match (&mx, &kf_scale) {
+            (Some(m), Some(k)) => format!("({m})*({k})"),
+            (Some(m), None) => m.clone(),
+            (None, Some(k)) => k.clone(),
+            _ => "1".to_string(),
+        };
+        let zy = match (&my, &kf_scale) {
+            (Some(m), Some(k)) => format!("({m})*({k})"),
+            (Some(m), None) => m.clone(),
+            (None, Some(k)) => k.clone(),
+            _ => "1".to_string(),
+        };
         tail.push(format!(
             "scale=w='max(2,trunc(iw*{zx}/2)*2)':h='max(2,trunc(ih*{zy}/2)*2)':eval=frame:flags=lanczos"
         ));
@@ -1961,6 +2056,61 @@ mod tests {
         // Picture is reversed and the clip audio is reversed too.
         assert!(rev.contains("trim=duration=2.000000,reverse"), "{rev}");
         assert!(rev.contains("[1:a]atrim=duration=2.000000,asetpts=PTS-STARTPTS,areverse"), "{rev}");
+    }
+
+    #[test]
+    fn keyframes_and_ducking_reach_the_export_graph() {
+        let tools = MediaTools { ffmpeg: "ffmpeg".into(), ffprobe: "ffprobe".into() };
+        let mut p = Project::new();
+        let v = p.add_asset(Asset {
+            id: 0, name: "a.mp4".into(), path: PathBuf::from("/tmp/a.mp4"), kind: TrackKind::Video,
+            duration: 8.0, width: 1920, height: 1080, fps: 30.0, has_audio: true, cache_key: "k".into(), is_image: false,
+        });
+        let music = p.add_asset(Asset {
+            id: 0, name: "music.wav".into(), path: PathBuf::from("/tmp/music.wav"), kind: TrackKind::Audio,
+            duration: 8.0, width: 0, height: 0, fps: 0.0, has_audio: true, cache_key: "m".into(), is_image: false,
+        });
+        let voice = p.add_asset(Asset {
+            id: 0, name: "voice-01.wav".into(), path: PathBuf::from("/tmp/voice-01.wav"), kind: TrackKind::Audio,
+            duration: 8.0, width: 0, height: 0, fps: 0.0, has_audio: true, cache_key: "v".into(), is_image: false,
+        });
+        let cid = p.add_clip(0, v, 0.0, 0.0, 2.0, 1.0).unwrap();
+        {
+            let c = p.clip_mut(cid).unwrap();
+            let i0 = c.set_keyframe_at(0.0);
+            c.keyframes[i0].x = -0.2;
+            c.keyframes[i0].opacity = 1.0;
+            c.keyframes[i0].volume = 0.2;
+            let i1 = c.set_keyframe_at(2.0);
+            c.keyframes[i1].x = 0.2;
+            c.keyframes[i1].scale = 1.5;
+            c.keyframes[i1].rotation = 30.0;
+            c.keyframes[i1].opacity = 0.2;
+            c.keyframes[i1].volume = 1.0;
+        }
+        let vt = p.add_track(TrackKind::Audio);
+        let m = p.add_clip(2, music, 0.0, 0.0, 4.0, 1.0).unwrap();
+        p.clip_mut(m).unwrap().duck = true;
+        p.add_clip(vt, voice, 1.0, 0.0, 1.0, 1.0).unwrap();
+        let cmd = build_export_command(&tools, &p, ExportOptions::hd1080(), Path::new("out.mp4")).unwrap();
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        let mut g = args.join(" ");
+        if let Some(i) = args.iter().position(|a| a == "-/filter_complex" || a == "-filter_complex_script") {
+            if let Some(path) = args.get(i + 1) {
+                if let Ok(txt) = std::fs::read_to_string(path) {
+                    g.push(' ');
+                    g.push_str(&txt);
+                }
+            }
+        }
+        // Motion keys: overlay position, dynamic scale, rotate and opacity schedule.
+        assert!(g.contains("main_w-overlay_w)/2+(") && g.contains("main_h-overlay_h)/2+("), "{g}");
+        assert!(g.contains("clip((") && g.contains("eval=frame:flags=lanczos"), "{g}");
+        assert!(g.contains("rotate=angle=") && g.contains("*PI/180"), "{g}");
+        assert!(g.contains("sendcmd=f=kfop") && g.contains("colorchannelmixer@kfa"), "{g}");
+        // Volume keys and ducking to 25 percent under the voice clip.
+        assert!(g.contains("volume='") && g.contains(":eval=frame"), "{g}");
+        assert!(g.contains("*if(between(t+0.000000,1.000000,2.000000),0.25,1)"), "{g}");
     }
 
     #[test]

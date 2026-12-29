@@ -107,6 +107,34 @@ fn default_pitch_speed() -> bool {
     false
 }
 
+/// Keyframe for clip motion and sound. `time` is seconds from clip start.
+/// Values hold before the first key and after the last; between keys they
+/// change in a straight line.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ClipKeyframe {
+    #[serde(default)]
+    pub time: f64,
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default = "one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default = "one")]
+    pub opacity: f32,
+    #[serde(default = "one")]
+    pub volume: f32,
+}
+
+/// True when a clip counts as voice for Ducking: its file name says voice, or
+/// Voice boost is on.
+pub fn is_voice_clip(asset_name: &str, voice_boost: f32) -> bool {
+    let n = asset_name.to_ascii_lowercase();
+    n.starts_with("voice") || n.contains("voice-") || n.contains("voiceover") || voice_boost > 0.1
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clip {
     pub id: u64,
@@ -295,6 +323,12 @@ pub struct Clip {
     pub transition_in: u16,
     #[serde(default = "default_trans_dur")]
     pub transition_dur: f32,
+    /// 0.4.7 keyframes: position, scale, rotation, opacity and volume.
+    #[serde(default)]
+    pub keyframes: Vec<ClipKeyframe>,
+    /// 0.4.7 Ducking: drop to 25 percent while a voice clip plays.
+    #[serde(default)]
+    pub duck: bool,
 }
 
 impl Clip {
@@ -310,6 +344,70 @@ impl Clip {
     /// True when the clip has a crop box, quarter turn or flip.
     pub fn has_source_xform(&self) -> bool {
         self.crop_on || self.rotate90 % 4 != 0 || self.flip_h || self.flip_v
+    }
+
+    /// Resolved values at `local` seconds from the clip start, in a straight
+    /// line between keyframes. Returns (pos_x, pos_y, scale, rotation,
+    /// opacity, volume). Preview, audio mixer and export all use this.
+    pub fn state_at(&self, local: f64) -> (f32, f32, f32, f32, f32, f32) {
+        let base = (self.pos_x, self.pos_y, self.scale, self.rotation, self.opacity, self.volume);
+        if self.keyframes.is_empty() {
+            return base;
+        }
+        let mut ks: Vec<&ClipKeyframe> = self.keyframes.iter().collect();
+        ks.sort_by(|a, b| a.time.total_cmp(&b.time));
+        let pick = |k: &ClipKeyframe| (k.x, k.y, k.scale, k.rotation, k.opacity, k.volume);
+        if local <= ks[0].time {
+            return pick(ks[0]);
+        }
+        let last = ks[ks.len() - 1];
+        if local >= last.time {
+            return pick(last);
+        }
+        for w in ks.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if local >= a.time && local <= b.time {
+                let span = (b.time - a.time).max(1e-9);
+                let u = ((local - a.time) / span) as f32;
+                let (pa, pb) = (pick(a), pick(b));
+                return (
+                    pa.0 + (pb.0 - pa.0) * u,
+                    pa.1 + (pb.1 - pa.1) * u,
+                    pa.2 + (pb.2 - pa.2) * u,
+                    pa.3 + (pb.3 - pa.3) * u,
+                    pa.4 + (pb.4 - pa.4) * u,
+                    pa.5 + (pb.5 - pa.5) * u,
+                );
+            }
+        }
+        pick(last)
+    }
+
+    /// Index of the keyframe at `local` seconds (within one frame), if any.
+    pub fn keyframe_index_at(&self, local: f64) -> Option<usize> {
+        self.keyframes.iter().position(|k| (k.time - local).abs() < 0.035)
+    }
+
+    /// Add a keyframe at `local` with the values the clip shows there. When a
+    /// keyframe already sits there, it is kept. Returns the keyframe index.
+    pub fn set_keyframe_at(&mut self, local: f64) -> usize {
+        let t = local.clamp(0.0, self.duration.max(0.0));
+        if let Some(i) = self.keyframe_index_at(t) {
+            return i;
+        }
+        let (x, y, scale, rotation, opacity, volume) = self.state_at(t);
+        self.keyframes.push(ClipKeyframe { time: t, x, y, scale, rotation, opacity, volume });
+        self.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.keyframes.iter().position(|k| (k.time - t).abs() < 1e-9).unwrap_or(0)
+    }
+
+    pub fn remove_keyframe_at(&mut self, local: f64) -> bool {
+        if let Some(i) = self.keyframe_index_at(local) {
+            self.keyframes.remove(i);
+            true
+        } else {
+            false
+        }
     }
 
     /// Length of source media that this clip uses, in source seconds.
@@ -968,6 +1066,8 @@ impl Project {
             filter_strength: 0.0,
             transition_in: 0,
             transition_dur: default_trans_dur(),
+            keyframes: Vec::new(),
+            duck: false,
         });
         Some(id)
     }
@@ -1617,5 +1717,40 @@ mod tests {
         assert_eq!(c.speed, 1.0);
         assert_eq!(c.saturation, 1.0);
         assert!(p.overlays.is_empty());
+    }
+
+    #[test]
+    fn clip_keyframes_interpolate_in_a_straight_line() {
+        let mut p = Project::new();
+        let aid = p.add_asset(asset(1, TrackKind::Video, 10.0));
+        let cid = p.add_clip(0, aid, 0.0, 0.0, 4.0, 1.0).unwrap();
+        let c = p.clip_mut(cid).unwrap();
+        c.pos_x = 0.1;
+        assert_eq!(c.state_at(2.0), (0.1, 0.0, 1.0, 0.0, 1.0, 1.0));
+        let i0 = c.set_keyframe_at(0.0);
+        c.keyframes[i0].x = 0.0;
+        c.keyframes[i0].opacity = 1.0;
+        c.keyframes[i0].volume = 0.2;
+        let i1 = c.set_keyframe_at(4.0);
+        c.keyframes[i1].x = 0.4;
+        c.keyframes[i1].scale = 2.0;
+        c.keyframes[i1].rotation = 90.0;
+        c.keyframes[i1].opacity = 0.0;
+        c.keyframes[i1].volume = 1.0;
+        let mid = c.state_at(2.0);
+        assert!((mid.0 - 0.2).abs() < 1e-5);
+        assert!((mid.2 - 1.5).abs() < 1e-5);
+        assert!((mid.3 - 45.0).abs() < 1e-4);
+        assert!((mid.4 - 0.5).abs() < 1e-5);
+        assert!((mid.5 - 0.6).abs() < 1e-5);
+        // Values hold before the first key and after the last.
+        assert!((c.state_at(-1.0).0 - 0.0).abs() < 1e-6);
+        assert!((c.state_at(9.0).0 - 0.4).abs() < 1e-6);
+        assert!(c.keyframe_index_at(4.0).is_some());
+        assert!(c.remove_keyframe_at(0.0));
+        assert_eq!(c.keyframes.len(), 1);
+        assert!(crate::model::is_voice_clip("voice-01.mp3", 0.0));
+        assert!(crate::model::is_voice_clip("clip.mp4", 0.5));
+        assert!(!crate::model::is_voice_clip("music.mp3", 0.0));
     }
 }

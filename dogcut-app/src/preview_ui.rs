@@ -271,6 +271,48 @@ impl DogCutApp {
                         }
                     }
                 }
+                // 0.4.7 mask outline on the preview: drag inside to move,
+                // drag a corner handle to resize.
+                let mask_active = !self.crop_mode
+                    && !self.box_draw_mode
+                    && !self.pick_color_mode
+                    && self
+                        .selected_clip
+                        .and_then(|cid| self.project.clip(cid))
+                        .map(|c| c.mask_shape != 0)
+                        .unwrap_or(false);
+                if mask_active {
+                    if let Some(c) = self.selected_clip.and_then(|cid| self.project.clip(cid)) {
+                        let center = Pos2::new(
+                            canvas.left() + c.mask_x * canvas.width(),
+                            canvas.top() + c.mask_y * canvas.height(),
+                        );
+                        let hw = c.mask_w.clamp(0.02, 2.0) * 0.5 * canvas.width();
+                        let hh = c.mask_h.clamp(0.02, 2.0) * 0.5 * canvas.height();
+                        let ang = c.mask_rot.to_radians();
+                        let (sn, cs) = ang.sin_cos();
+                        let corner = |sx: f32, sy: f32| {
+                            Pos2::new(center.x + sx * hw * cs - sy * hh * sn, center.y + sx * hw * sn + sy * hh * cs)
+                        };
+                        let cs4 = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+                        let op = ui.painter().with_clip_rect(canvas);
+                        for i in 0..4 {
+                            op.line_segment([cs4[i], cs4[(i + 1) % 4]], Stroke::new(1.5_f32, Color32::from_white_alpha(235)));
+                        }
+                        for corner in cs4 {
+                            let hr = Rect::from_center_size(corner, Vec2::splat(9.0));
+                            rr_fill(&op, hr, 2.0, Color32::WHITE);
+                            rr_stroke(&op, hr, 2.0, Stroke::new(1.0_f32, shade(20, 20, 22)));
+                        }
+                        op.text(
+                            Pos2::new(center.x, center.y),
+                            Align2::CENTER_CENTER,
+                            "Drag to move. Corners resize.",
+                            FontId::new(11.0, egui::FontFamily::Proportional),
+                            Color32::from_white_alpha(210),
+                        );
+                    }
+                }
                 if self.box_draw_mode {
                     let op = ui.painter().with_clip_rect(clip_rect);
                     op.text(
@@ -380,6 +422,74 @@ impl DogCutApp {
                         if changed {
                             self.preview_rev = self.preview_rev.wrapping_add(1);
                         }
+                    }
+                } else if mask_active {
+                    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
+                    let down = ui.ctx().input(|i| i.pointer.primary_down());
+                    let some_clip = self.selected_clip.and_then(|cid| self.project.clip(cid).cloned());
+                    if let Some(c) = some_clip {
+                        let center = Pos2::new(
+                            canvas.left() + c.mask_x * canvas.width(),
+                            canvas.top() + c.mask_y * canvas.height(),
+                        );
+                        let hw = c.mask_w.clamp(0.02, 2.0) * 0.5 * canvas.width();
+                        let hh = c.mask_h.clamp(0.02, 2.0) * 0.5 * canvas.height();
+                        let ang = c.mask_rot.to_radians();
+                        let (sn, cs) = ang.sin_cos();
+                        let corner = |sx: f32, sy: f32| {
+                            Pos2::new(center.x + sx * hw * cs - sy * hh * sn, center.y + sx * hw * sn + sy * hh * cs)
+                        };
+                        let cs4 = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+                        if canvas_resp.drag_started() {
+                            if let Some(pos) = pointer {
+                                let near = cs4.iter().position(|p| p.distance(pos) < 16.0);
+                                if let Some(ci) = near {
+                                    self.mask_drag = Some(ci as u8 + 1);
+                                    self.mask_grab = (0.0, 0.0);
+                                } else if pos.x >= center.x - hw && pos.x <= center.x + hw && pos.y >= center.y - hh && pos.y <= center.y + hh {
+                                    self.mask_drag = Some(0);
+                                    let nx = (pos.x - canvas.left()) / canvas.width().max(1.0);
+                                    let ny = (pos.y - canvas.top()) / canvas.height().max(1.0);
+                                    self.mask_grab = (c.mask_x - nx, c.mask_y - ny);
+                                } else {
+                                    self.mask_drag = None;
+                                }
+                            }
+                        }
+                        if !down {
+                            self.mask_drag = None;
+                        } else if let (Some(mode), Some(pos)) = (self.mask_drag, pointer) {
+                            let nx = (pos.x - canvas.left()) / canvas.width().max(1.0);
+                            let ny = (pos.y - canvas.top()) / canvas.height().max(1.0);
+                            let mut changed = false;
+                            if let Some(c) = self.selected_clip.and_then(|cid| self.project.clip_mut(cid)) {
+                                if mode == 0 {
+                                    let nxp = (nx + self.mask_grab.0).clamp(0.0, 1.0);
+                                    let nyp = (ny + self.mask_grab.1).clamp(0.0, 1.0);
+                                    if (c.mask_x - nxp).abs() > 1e-4 || (c.mask_y - nyp).abs() > 1e-4 {
+                                        c.mask_x = nxp;
+                                        c.mask_y = nyp;
+                                        changed = true;
+                                    }
+                                } else {
+                                    let nw = ((nx - c.mask_x).abs() * 2.0).clamp(0.05, 1.5);
+                                    let nh = ((ny - c.mask_y).abs() * 2.0).clamp(0.05, 1.5);
+                                    if (c.mask_w - nw).abs() > 1e-4 || (c.mask_h - nh).abs() > 1e-4 {
+                                        c.mask_w = nw;
+                                        c.mask_h = nh;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if changed {
+                                self.preview_rev = self.preview_rev.wrapping_add(1);
+                            }
+                        }
+                    }
+                    if self.mask_drag.is_some() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+                    } else if canvas_resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::Grab);
                     }
                 } else if self.pick_color_mode {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);

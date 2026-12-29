@@ -1051,7 +1051,7 @@ mod tests {
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
             anim_ease_in: 0, anim_ease_out: 0, anim_ease_loop: 0, effect_id: 0, effect_intensity: 1.0,
-            effect_speed: 1.0, filter_id: 0, filter_strength: 0.0, transition_in: 1, transition_dur: 0.5,
+            effect_speed: 1.0, filter_id: 0, filter_strength: 0.0, transition_in: 1, transition_dur: 0.5, keyframes: Vec::new(), duck: false,
         });
         p.tracks[0].clips.push(Clip {
             id: 11, asset_id: aid, start: 2.0, in_point: 2.0, duration: 2.0, volume: 1.0, scale: 1.0,
@@ -1065,7 +1065,7 @@ mod tests {
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
             anim_ease_in: 0, anim_ease_out: 0, anim_ease_loop: 0, effect_id: 0, effect_intensity: 1.0,
-            effect_speed: 1.0, filter_id: 0, filter_strength: 0.0, transition_in: 2, transition_dur: 0.6,
+            effect_speed: 1.0, filter_id: 0, filter_strength: 0.0, transition_in: 2, transition_dur: 0.6, keyframes: Vec::new(), duck: false,
         });
         let js = joins(&p);
         assert_eq!(js.len(), 1);

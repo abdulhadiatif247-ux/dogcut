@@ -238,7 +238,8 @@ impl PreviewEngine {
 
             // 0.3.1 clip animations (same engine as the exporter).
             let fx = crate::anim::clip_fx(clip, local);
-            let factor = fade_factor(clip, timeline_time) * fx.alpha * clip.opacity.clamp(0.0, 1.0);
+            let xf = clip.state_at(local);
+            let factor = fade_factor(clip, timeline_time) * fx.alpha * xf.4.clamp(0.0, 1.0);
             if factor <= 0.001 {
                 continue;
             }
@@ -331,7 +332,7 @@ impl PreviewEngine {
                     }
                 }
             }
-            let rot = fx.rot + clip.rotation;
+            let rot = fx.rot + xf.3;
             if rot.abs() > 0.05 {
                 frame = rotate_rgba(&frame, rot);
             }
@@ -339,7 +340,7 @@ impl PreviewEngine {
                 let radius = ((fx.blur * height as f32 / 1080.0).round() as i32).clamp(1, 32) as usize;
                 box_blur(&mut frame, radius);
             }
-            let mult = clip.scale.clamp(0.05, 4.0) * fx.zoom;
+            let mult = xf.2.clamp(0.05, 4.0) * fx.zoom;
             let nw = (base_w * mult * fx.sx.max(0.004)).round().max(1.0) as u32;
             let nh = (base_h * mult * fx.sy.max(0.004)).round().max(1.0) as u32;
             let resized = if nw == frame.width() && nh == frame.height() {
@@ -347,8 +348,8 @@ impl PreviewEngine {
             } else {
                 imageops::resize(&frame, nw, nh, imageops::FilterType::Lanczos3)
             };
-            let cx = width as f32 / 2.0 + (clip.pos_x + fx.dx) * width as f32;
-            let cy = height as f32 / 2.0 + (clip.pos_y + fx.dy) * height as f32;
+            let cx = width as f32 / 2.0 + (xf.0 + fx.dx) * width as f32;
+            let cy = height as f32 / 2.0 + (xf.1 + fx.dy) * height as f32;
             let ox = (cx - nw as f32 / 2.0).round() as i64;
             let oy = (cy - nh as f32 / 2.0).round() as i64;
             blit(&mut canvas, &resized, ox, oy, factor, clip.blend);

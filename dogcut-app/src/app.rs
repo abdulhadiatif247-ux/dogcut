@@ -106,6 +106,7 @@ pub(crate) enum InspectorTab {
     Speed,
     Animation,
     Adjust,
+    Keyframe,
     Ai,
     Text,
     Tracking,
@@ -121,6 +122,7 @@ impl InspectorTab {
             InspectorTab::Speed => "Speed",
             InspectorTab::Animation => "Animation",
             InspectorTab::Adjust => "Adjust",
+            InspectorTab::Keyframe => "Keyframe",
             InspectorTab::Ai => "AI",
             InspectorTab::Text => "Text",
             InspectorTab::Tracking => "Tracking",
@@ -141,6 +143,7 @@ pub(crate) enum DragMode {
     TrimRight,
     FadeIn,
     FadeOut,
+    Keyframe,
 }
 
 #[derive(Clone)]
@@ -154,6 +157,9 @@ pub(crate) struct DragState {
     pub speed: f64,
     /// Fade value when a fade handle drag started.
     pub fade_origin: f32,
+    /// Keyframe being dragged on the timeline.
+    pub kf_index: usize,
+    pub kf_origin: f64,
     pub before: Project,
 }
 
@@ -330,6 +336,9 @@ pub struct DogCutApp {
     pub(crate) crop_mode: bool,
     pub(crate) crop_before: Option<Project>,
     pub(crate) crop_corner: Option<u8>,
+    /// 0.4.7 mask drag on the preview: 0 move, 1..4 corner resize.
+    pub(crate) mask_drag: Option<u8>,
+    pub(crate) mask_grab: (f32, f32),
     /// Shortcut help panel.
     pub(crate) help_open: bool,
     /// Unsaved recovery snapshot found at start, offered on the home screen.
@@ -511,6 +520,8 @@ impl DogCutApp {
             crop_mode: false,
             crop_before: None,
             crop_corner: None,
+            mask_drag: None,
+            mask_grab: (0.0, 0.0),
             help_open: false,
             recovery,
             last_recovery: Instant::now(),
@@ -1928,6 +1939,93 @@ impl DogCutApp {
         self.scroll_x = sx.clamp(0.0, max_scroll);
         self.zoom = nz;
         self.fit_pending = false;
+    }
+
+    /// Add a keyframe at the playhead with the values shown there, or remove
+    /// the keyframe that is already there.
+    pub(crate) fn toggle_clip_keyframe(&mut self, cid: u64, at: Option<f64>) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        let Some(clip) = self.project.clip(cid) else { return };
+        let local = match at {
+            Some(v) => v,
+            None => self.playhead - clip.start,
+        };
+        if local < -0.001 || local > clip.duration + 0.001 {
+            self.status = "Move the playhead over the clip to add a keyframe.".into();
+            return;
+        }
+        let local = local.clamp(0.0, clip.duration.max(0.0));
+        self.push_undo();
+        let removed = self
+            .project
+            .clip_mut(cid)
+            .map(|c| c.remove_keyframe_at(local))
+            .unwrap_or(false);
+        if removed {
+            self.status = "Keyframe removed".into();
+        } else {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.set_keyframe_at(local);
+            }
+            self.status = format!("Keyframe added at {:.2}s", self.playhead);
+        }
+        self.after_clip_live_edit();
+    }
+
+    /// Add (or update) a keyframe at `local` seconds and change one value on it.
+    pub(crate) fn update_clip_keyframe(
+        &mut self,
+        cid: u64,
+        local: f64,
+        f: impl FnOnce(&mut dogcut_core::model::ClipKeyframe),
+    ) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        if let Some(c) = self.project.clip_mut(cid) {
+            let t = local.clamp(0.0, c.duration.max(0.0));
+            let i = c.set_keyframe_at(t);
+            if let Some(k) = c.keyframes.get_mut(i) {
+                f(k);
+            }
+        }
+        self.after_clip_live_edit();
+    }
+
+    pub(crate) fn remove_clip_keyframe(&mut self, cid: u64, local: f64) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.push_undo();
+        let removed = self
+            .project
+            .clip_mut(cid)
+            .map(|c| c.remove_keyframe_at(local))
+            .unwrap_or(false);
+        if removed {
+            self.after_clip_live_edit();
+            self.status = "Keyframe removed".into();
+        } else {
+            self.undo.pop();
+        }
+    }
+
+    pub(crate) fn clear_clip_keyframes(&mut self, cid: u64) {
+        if self.project.clip_locked(cid) {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.push_undo();
+        if let Some(c) = self.project.clip_mut(cid) {
+            c.keyframes.clear();
+        }
+        self.after_clip_live_edit();
+        self.status = "Keyframes cleared".into();
     }
 
     /// Turn the crop box editor on or off for the selected clip.

@@ -113,6 +113,7 @@ impl DogCutApp {
                         clip_tabs.push((InspectorTab::Speed, Icon::Speed, "Speed"));
                         clip_tabs.push((InspectorTab::Animation, Icon::Animation, "Animation"));
                         clip_tabs.push((InspectorTab::Adjust, Icon::Adjust, "Adjust"));
+                        clip_tabs.push((InspectorTab::Keyframe, Icon::Diamond, "Keyframe"));
                         if has_audio {
                             clip_tabs.push((InspectorTab::Audio, Icon::Audio, "Audio"));
                         }
@@ -129,7 +130,7 @@ impl DogCutApp {
                         self.inspector_tab = tabs[0].0;
                     }
                     let avail = ui.available_width();
-                    let tw = (avail / tabs.len() as f32).floor().clamp(36.0, 70.0);
+                    let tw = (avail / tabs.len() as f32).floor().clamp(34.0, 70.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for (tab, icon, label) in tabs {
@@ -1412,7 +1413,7 @@ impl DogCutApp {
         match self.inspector_tab {
             InspectorTab::Video => {
                 let sub = self.video_sub.min(3);
-                if let Some(v) = text_sub_tabs(ui, sub, &["Basic", "Remove BG", "Mask", "Retouch"]) {
+                if let Some(v) = text_sub_tabs(ui, sub, &["Basic", "Remove colour", "Mask", "Retouch"]) {
                     self.video_sub = v;
                 }
                 ui.add_space(5.0);
@@ -1480,6 +1481,9 @@ impl DogCutApp {
             }
             InspectorTab::Adjust => {
                 self.adjust_tab_ui(ui, cid, &clip);
+            }
+            InspectorTab::Keyframe => {
+                self.clip_keyframe_ui(ui, cid, &clip);
             }
             InspectorTab::Ai => {
                 self.soon_panel(
@@ -2587,12 +2591,12 @@ impl DogCutApp {
     }
 
     fn video_remove_bg_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
-        section_label(ui, "Remove background");
+        section_label(ui, "Remove colour");
         ui.horizontal(|ui| {
             if chip_button(ui, "Off", clip.key_mode == KeyMode::None).clicked() {
                 self.edit_clip(cid, |c| c.key_mode = KeyMode::None);
             }
-            if chip_button(ui, "Colour key", clip.key_mode == KeyMode::Color || clip.key_mode == KeyMode::Chroma).clicked() {
+            if chip_button(ui, "Remove colour", clip.key_mode == KeyMode::Color || clip.key_mode == KeyMode::Chroma).clicked() {
                 self.edit_clip(cid, |c| c.key_mode = KeyMode::Color);
             }
             if chip_button(ui, "Auto BG", clip.key_mode == KeyMode::Background).clicked() {
@@ -2606,7 +2610,7 @@ impl DogCutApp {
                 if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
                     self.edit_clip(cid, |c| c.key_color = rgb);
                 }
-                if ghost_button(ui, if self.pick_color_mode { "Click preview" } else { "Eyedropper" }, self.pick_color_mode).clicked() {
+                if ghost_button(ui, if self.pick_color_mode { "Pick on preview" } else { "Pick colour" }, self.pick_color_mode).clicked() {
                     if self.pick_color_mode {
                         self.pick_color_mode = false;
                     } else {
@@ -2615,13 +2619,13 @@ impl DogCutApp {
                 }
             });
             if clip.key_mode != KeyMode::Background {
-                if let Some(v) = self.num_slider_row(ui, "Tolerance", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                if let Some(v) = self.num_slider_row(ui, "Similarity", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
                     if let Some(c) = self.project.clip_mut(cid) {
                         c.key_tolerance = (v / 100.0).clamp(0.0, 1.0);
                     }
                     self.after_clip_live_edit();
                 }
-                if let Some(v) = self.num_slider_row(ui, "Edge smooth", clip.key_feather * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+                if let Some(v) = self.num_slider_row(ui, "Smoothness", clip.key_feather * 100.0, 0.0..=100.0, 1.0, 0, "%") {
                     if let Some(c) = self.project.clip_mut(cid) {
                         c.key_feather = (v / 100.0).clamp(0.0, 1.0);
                     }
@@ -2639,7 +2643,7 @@ impl DogCutApp {
                     }
                     self.after_clip_live_edit();
                 }
-            } else if let Some(v) = self.num_slider_row(ui, "Tolerance", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            } else if let Some(v) = self.num_slider_row(ui, "Similarity", clip.key_tolerance * 100.0, 0.0..=100.0, 1.0, 0, "%") {
                 if let Some(c) = self.project.clip_mut(cid) {
                     c.key_tolerance = (v / 100.0).clamp(0.0, 1.0);
                 }
@@ -2647,7 +2651,7 @@ impl DogCutApp {
             }
         }
         ui.add_space(4.0);
-        self.info_note(ui, Icon::Info, "No AI model: plain colour key. The eyedropper gives the cleanest cut.");
+        self.info_note(ui, Icon::Info, "Plain colour key, no AI. Pick the colour on the preview, then raise Similarity until the background goes.");
     }
 
     fn video_mask_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
@@ -2720,16 +2724,149 @@ impl DogCutApp {
         }
     }
 
+    fn clip_keyframe_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        let inside = self.playhead >= clip.start - 0.001 && self.playhead <= clip.end() + 0.001;
+        let local = (self.playhead - clip.start).clamp(0.0, clip.duration.max(0.0));
+        let at_kf = clip.keyframe_index_at(local).is_some();
+        let keyed = inside && !clip.keyframes.is_empty();
+        let cur = clip.state_at(local);
+        section_label(ui, "Keyframes");
+        ui.horizontal(|ui| {
+            let tip = if at_kf { "Remove keyframe at playhead" } else { "Add keyframe at playhead" };
+            if icon_button(
+                ui,
+                if at_kf { Icon::DiamondFilled } else { Icon::Diamond },
+                Vec2::new(32.0, 27.0),
+                at_kf,
+                tip,
+            )
+            .clicked()
+            {
+                self.toggle_clip_keyframe(cid, None);
+            }
+            if !clip.keyframes.is_empty() && ghost_button(ui, "Clear all", false).clicked() {
+                self.clear_clip_keyframes(cid);
+            }
+            ui.label(small_label(&format!("{} keyframe{}", clip.keyframes.len(), if clip.keyframes.len() == 1 { "" } else { "s" })));
+        });
+        ui.label(small_label("Move the playhead over the clip. Click the diamond to add a keyframe, then change a value below. Preview and export use the same straight-line motion."));
+        ui.add_space(4.0);
+        // Position X / Y as percent of the frame offset.
+        let sx = if keyed { cur.0 } else { clip.pos_x };
+        if let Some(v) = self.num_slider_row(ui, "Position X", sx * 100.0, -50.0..=50.0, 0.5, 0, "%") {
+            let nv = (v / 100.0).clamp(-0.5, 0.5);
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.x = nv);
+            } else {
+                self.edit_clip(cid, |c| c.pos_x = nv);
+            }
+        }
+        let sy = if keyed { cur.1 } else { clip.pos_y };
+        if let Some(v) = self.num_slider_row(ui, "Position Y", sy * 100.0, -50.0..=50.0, 0.5, 0, "%") {
+            let nv = (v / 100.0).clamp(-0.5, 0.5);
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.y = nv);
+            } else {
+                self.edit_clip(cid, |c| c.pos_y = nv);
+            }
+        }
+        let ss = if keyed { cur.2 } else { clip.scale };
+        if let Some(v) = self.num_slider_row(ui, "Scale", ss * 100.0, 5.0..=400.0, 1.0, 0, "%") {
+            let nv = (v / 100.0).clamp(0.05, 4.0);
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.scale = nv);
+            } else {
+                self.edit_clip(cid, |c| c.scale = nv);
+            }
+        }
+        let sr = if keyed { cur.3 } else { clip.rotation };
+        if let Some(v) = self.num_slider_row(ui, "Rotation", sr, -180.0..=180.0, 1.0, 0, "\u{00B0}") {
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.rotation = v);
+            } else {
+                self.edit_clip(cid, |c| c.rotation = v);
+            }
+        }
+        let so = if keyed { cur.4 } else { clip.opacity };
+        if let Some(v) = self.num_slider_row(ui, "Opacity", so * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            let nv = (v / 100.0).clamp(0.0, 1.0);
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.opacity = nv);
+            } else {
+                self.edit_clip(cid, |c| c.opacity = nv);
+            }
+        }
+        ui.add_space(4.0);
+        section_label(ui, &format!("Keyframes on this clip ({})", clip.keyframes.len()));
+        if clip.keyframes.is_empty() {
+            ui.label(small_label("No keyframes yet."));
+        } else {
+            let mut jump: Option<f64> = None;
+            let mut del: Option<f64> = None;
+            for (i, k) in clip.keyframes.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let here = (k.time - local).abs() < 0.035;
+                    if icon_button(
+                        ui,
+                        if here { Icon::DiamondFilled } else { Icon::Diamond },
+                        Vec2::new(24.0, 22.0),
+                        here,
+                        "Jump to this keyframe",
+                    )
+                    .clicked()
+                    {
+                        jump = Some(k.time);
+                    }
+                    ui.label(small_label(&format!(
+                        "#{}  {:.2}s  X {:.0}%  Y {:.0}%  {:.0}%  {:.0}\u{00B0}  vol {:.0}%",
+                        i + 1,
+                        k.time,
+                        k.x * 100.0,
+                        k.y * 100.0,
+                        k.scale * 100.0,
+                        k.rotation,
+                        k.volume * 100.0
+                    )));
+                    if icon_button(ui, Icon::Trash, Vec2::new(22.0, 22.0), false, "Delete keyframe").clicked() {
+                        del = Some(k.time);
+                    }
+                });
+            }
+            if let Some(t) = jump {
+                self.pause();
+                self.playhead = (clip.start + t).clamp(0.0, self.total_duration().max(0.0));
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+            }
+            if let Some(t) = del {
+                self.remove_clip_keyframe(cid, t);
+            }
+        }
+        ui.add_space(4.0);
+        self.info_note(ui, Icon::Info, "Keyframes: Position X and Y, Scale, Rotation, Opacity and Volume. Drag the diamonds under the clip on the timeline to move them.");
+    }
+
     fn audio_tab_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
-        section_label(ui, "Clip volume");
-        if let Some(v) = self.num_slider_row(ui, "Volume", clip.volume * 100.0, 0.0..=200.0, 1.0, 0, "%") {
-            if let Some(c) = self.project.clip_mut(cid) {
-                c.volume = (v / 100.0).clamp(0.0, 2.0);
-                if v > 0.5 {
+        let inside = self.playhead >= clip.start - 0.001 && self.playhead <= clip.end() + 0.001;
+        let local = (self.playhead - clip.start).clamp(0.0, clip.duration.max(0.0));
+        let at_kf = clip.keyframe_index_at(local).is_some();
+        let keyed = inside && !clip.keyframes.is_empty();
+        let shown_vol = if keyed { clip.state_at(local).5 } else { clip.volume };
+        section_label(ui, "Volume");
+        if let Some(v) = self.num_slider_row(ui, "Volume", shown_vol * 100.0, 0.0..=200.0, 1.0, 0, "%") {
+            if keyed {
+                self.update_clip_keyframe(cid, local, |k| k.volume = (v / 100.0).clamp(0.0, 2.0));
+                if let Some(c) = self.project.clip_mut(cid) {
                     c.muted = false;
                 }
+            } else {
+                if let Some(c) = self.project.clip_mut(cid) {
+                    c.volume = (v / 100.0).clamp(0.0, 2.0);
+                    if v > 0.5 {
+                        c.muted = false;
+                    }
+                }
+                self.after_clip_live_edit();
             }
-            self.after_clip_live_edit();
         }
         ui.horizontal(|ui| {
             if chip_button(ui, "Mute", clip.muted).clicked() {
@@ -2742,6 +2879,32 @@ impl DogCutApp {
                 });
             }
         });
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            let tip = if at_kf { "Remove volume keyframe at playhead" } else { "Add volume keyframe at playhead" };
+            if icon_button(
+                ui,
+                if at_kf { Icon::DiamondFilled } else { Icon::Diamond },
+                Vec2::new(30.0, 26.0),
+                at_kf,
+                tip,
+            )
+            .clicked()
+            {
+                self.toggle_clip_keyframe(cid, None);
+            }
+            if !clip.keyframes.is_empty() && ghost_button(ui, "Clear", false).clicked() {
+                self.clear_clip_keyframes(cid);
+            }
+            ui.label(small_label(&format!("Volume keyframes: {}", clip.keyframes.len())));
+        });
+        ui.label(small_label("Add a keyframe, move the playhead, then change Volume. The line on the clip shows the curve."));
+        ui.add_space(4.0);
+        if check_row(ui, "Ducking (drop to 25% under voice)", clip.duck) {
+            self.edit_clip(cid, |c| c.duck = !c.duck);
+        }
+        ui.label(small_label("Ducking lowers this clip to 25 percent while a voice clip plays over it."));
+        ui.add_space(4.0);
         if let Some(v) = self.num_slider_row(ui, "Fade in", clip.audio_fade_in.max(clip.fade_in), 0.0..=3.0, 0.05, 2, "s") {
             if let Some(c) = self.project.clip_mut(cid) {
                 c.audio_fade_in = v.clamp(0.0, 3.0);

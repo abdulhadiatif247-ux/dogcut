@@ -128,6 +128,12 @@ pub struct MixClip {
     pub treble: f32,
     pub reverb: f32,
     pub fx: AudioFx,
+    /// Volume keyframes (local seconds, linear gain), sorted by time.
+    pub keys: Vec<(f64, f32)>,
+    /// Ducking: drop to 25 percent while a voice clip plays.
+    pub duck: bool,
+    /// Timeline spans of voice clips that duck this clip.
+    pub duck_spans: Vec<(f64, f64)>,
 }
 
 impl MixClip {
@@ -226,7 +232,37 @@ impl MixClip {
             l += wet[0] * rev * 0.9;
             r += wet[1] * rev * 0.9;
         }
-        let mut gain = self.volume;
+        let gain = self.gain_at(local);
+        (l * gain, r * gain)
+    }
+
+    /// Linear gain at `local` seconds: volume keyframes, fades and Ducking.
+    fn gain_at(&self, local: f64) -> f32 {
+        let mut gain = if self.keys.is_empty() {
+            self.volume
+        } else if local <= self.keys[0].0 {
+            self.keys[0].1
+        } else if local >= self.keys[self.keys.len() - 1].0 {
+            self.keys[self.keys.len() - 1].1
+        } else {
+            let mut g = self.keys[self.keys.len() - 1].1;
+            for w in self.keys.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if local >= a.0 && local <= b.0 {
+                    let span = (b.0 - a.0).max(1e-9);
+                    let u = ((local - a.0) / span) as f32;
+                    g = a.1 + (b.1 - a.1) * u;
+                    break;
+                }
+            }
+            g
+        };
+        if self.duck {
+            let t = self.start + local;
+            if self.duck_spans.iter().any(|(s, e)| t >= *s && t < *e) {
+                gain *= 0.25;
+            }
+        }
         let remaining = self.duration - local;
         if self.audio_fade_in > 0.001 && local < self.audio_fade_in as f64 {
             gain *= (local / self.audio_fade_in as f64).clamp(0.0, 1.0) as f32;
@@ -234,7 +270,7 @@ impl MixClip {
         if self.audio_fade_out > 0.001 && remaining < self.audio_fade_out as f64 {
             gain *= (remaining / self.audio_fade_out as f64).clamp(0.0, 1.0) as f32;
         }
-        (l * gain, r * gain)
+        gain
     }
 }
 
@@ -248,6 +284,26 @@ pub struct TimelineAudio {
 impl TimelineAudio {
     pub fn from_project(project: &Project, bank: &AudioBank) -> Self {
         let mut clips = Vec::new();
+        // Voice clips make ducked music clips quieter.
+        let mut voice_spans: Vec<(f64, f64)> = Vec::new();
+        for track in &project.tracks {
+            if track.hidden || track.muted {
+                continue;
+            }
+            for clip in &track.clips {
+                if clip.muted || clip.volume <= 0.0001 {
+                    continue;
+                }
+                if let Some(asset) = project.asset(clip.asset_id) {
+                    if asset.kind != TrackKind::Video && asset.kind != TrackKind::Audio {
+                        continue;
+                    }
+                    if crate::model::is_voice_clip(&asset.name, clip.voice_boost) {
+                        voice_spans.push((clip.start, clip.start + clip.duration));
+                    }
+                }
+            }
+        }
         for track in &project.tracks {
             if track.kind != TrackKind::Audio && track.kind != TrackKind::Video {
                 continue;
@@ -256,7 +312,7 @@ impl TimelineAudio {
                 continue;
             }
             for clip in &track.clips {
-                if clip.muted || clip.volume <= 0.0001 {
+                if clip.muted || (clip.volume <= 0.0001 && clip.keyframes.is_empty()) {
                     continue;
                 }
                 if let Some(wav) = bank.get(&clip.asset_id) {
@@ -285,6 +341,25 @@ impl TimelineAudio {
                         treble: clip.treble,
                         reverb: clip.reverb,
                         fx,
+                        keys: {
+                            let mut k: Vec<(f64, f32)> = clip
+                                .keyframes
+                                .iter()
+                                .map(|k| (k.time, k.volume.clamp(0.0, 2.0)))
+                                .collect();
+                            k.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            k
+                        },
+                        duck: clip.duck,
+                        duck_spans: {
+                            let mut spans: Vec<(f64, f64)> = voice_spans
+                                .iter()
+                                .copied()
+                                .filter(|(s, e)| !(*s >= clip.start - 1e-6 && *e <= clip.start + clip.duration + 1e-6 && (*e - *s - clip.duration).abs() < 1e-3))
+                                .collect();
+                            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            spans
+                        },
                     });
                 }
             }
@@ -502,6 +577,9 @@ mod tests {
                 treble: 0.0,
                 reverb: 0.0,
                 fx: AudioFx::default(),
+                keys: Vec::new(),
+                duck: false,
+                duck_spans: Vec::new(),
             }],
             total_frames: 4800,
             sample_pos: 0,
@@ -512,5 +590,46 @@ mod tests {
         let _ = std::fs::remove_file(
             std::env::temp_dir().join(format!("dogcut-audio-test-{}.wav", std::process::id())),
         );
+    }
+
+    #[test]
+    fn volume_keyframes_and_ducking_set_the_gain() {
+        let wav = test_wav();
+        let mut c = MixClip {
+            wav,
+            start: 2.0,
+            in_point: 0.0,
+            duration: 4.0,
+            volume: 1.0,
+            speed: 1.0,
+            curve: 0,
+            ramp: 0.0,
+            span: 4.0,
+            pitch_speed: true,
+            reverse: false,
+            audio_fade_in: 0.0,
+            audio_fade_out: 0.0,
+            nr: 0.0,
+            voice: 0.0,
+            bass: 0.0,
+            treble: 0.0,
+            reverb: 0.0,
+            fx: AudioFx::default(),
+            keys: vec![(0.0, 0.2), (2.0, 1.0), (4.0, 0.4)],
+            duck: true,
+            duck_spans: vec![(3.0, 4.0)],
+        };
+        assert!((c.gain_at(0.0) - 0.2).abs() < 1e-4);
+        assert!((c.gain_at(0.5) - 0.4).abs() < 1e-4);
+        assert!((c.gain_at(0.9) - 0.56).abs() < 1e-4);
+        // Ducked to 25 percent while a voice clip plays from 3.0 to 4.0
+        // (local 1.0 to 2.0 because the clip starts at 2.0).
+        assert!((c.gain_at(1.5) - 0.8 * 0.25).abs() < 1e-4);
+        assert!((c.gain_at(2.5) - 0.85).abs() < 1e-4);
+        c.duck = false;
+        assert!((c.gain_at(1.5) - 0.8).abs() < 1e-4);
+        c.keys.clear();
+        c.volume = 0.8;
+        assert!((c.gain_at(1.5) - 0.8).abs() < 1e-4);
     }
 }

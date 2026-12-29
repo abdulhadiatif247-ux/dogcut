@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.6-windows-x64.zip`.
+1. Download `DogCut-0.4.7-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.7
+
+- **Clip keyframes.** Every video and photo clip has a Keyframe tab in the inspector. Move the playhead over the clip, click the diamond to add a keyframe, then change Position X, Position Y, Scale, Rotation or Opacity. The values change in a straight line between keyframes and hold before the first and after the last. A small diamond row appears under the clip on the timeline: click a diamond to jump to it, drag it to move the keyframe in time, right-click it to delete it. Preview, audio mixer and export use the same interpolation.
+- **Masks on the preview.** The Mask option under Video has Rectangle, Circle, Linear and Heart shapes (plus the older shapes) with Feather. The active mask shows an outline and four corner handles on the preview: drag inside to move it, drag a corner to resize it. Pixels outside the mask become transparent, so the track below shows through. Preview and export use the same mask.
+- **Remove colour (chroma key).** The Video tab now shows Remove colour: click Pick colour and click the green or blue background on the preview, then adjust Similarity and Smoothness (plus Shrink edge and Spill) until it disappears. Works on plain math, no AI, and the preview matches the export.
+- **Volume keyframes and Ducking.** In the Audio tab for any clip with sound, Volume has diamond keyframe controls. Add a keyframe at the playhead and change Volume percent at another time; a pale line on the clip shows the volume curve. Turn on Ducking once to drop that clip to 25 percent while a voice clip plays under it. Fade in and Fade out stay in the same tab.
+- **Tests.** New unit tests cover keyframe interpolation, volume keyframes and Ducking gain, and the export filters for keyframed motion and ducked audio. Clippy with -D warnings and all tests pass.
 
 ## What is in 0.4.6
 
@@ -264,3 +272,4 @@ DogCut is licensed under GPL-3.0-or-later. The bundled FFmpeg build is GPLv3 and
 
 DogCut has no accounts, no ads, no analytics, no AI and no network code. It only runs the local `ffmpeg` and `ffprobe` programs to read media, make previews and export.
 0.4.6: clip crop box, rotate 90 and flip tools with preview and export match; Canvas/Background for Fit bars (blurred copy, colour swatches or black) in project details; 30-second recovery auto-save with reopen offer; Save/Save As and 50-step undo/redo; Duplicate button, split-all-at-playhead icon, Ctrl+D and a shortcut help panel from the ? icon.
+0.4.7: clip Keyframe tab (Position X/Y, Scale, Rotation, Opacity and Volume) with a draggable, clickable, right-click-deletable diamond row on the timeline; mask drag and resize on the preview; Remove colour with Similarity and Smoothness; volume keyframes with a curve line on audio clips and one-toggle Ducking to 25 percent under voice.

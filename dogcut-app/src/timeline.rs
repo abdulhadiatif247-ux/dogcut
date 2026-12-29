@@ -481,6 +481,7 @@ impl DogCutApp {
         let mut join_btn_hits: Vec<(u64, Rect)> = Vec::new();
         // Fade handles: (clip id, 0 = fade in / 1 = fade out, hit rect).
         let mut fade_hits: Vec<(u64, u8, Rect)> = Vec::new();
+        let mut kf_hits: Vec<(u64, usize, Rect)> = Vec::new();
         let mouse = ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1000.0, -1000.0));
 
         // --- Video and audio tracks ---
@@ -706,6 +707,52 @@ impl DogCutApp {
                         }
                     }
                 }
+                // 0.4.7 volume line on audio clips (gain 0..200 percent) and a
+                // small diamond row under the clip for the keyframes.
+                let has_sound = kind == TrackKind::Audio
+                    || project.asset(clip.asset_id).map(|a| a.has_audio).unwrap_or(false);
+                if has_sound && rect.width() > 8.0 {
+                    let vp = content_painter.with_clip_rect(rect.intersect(content));
+                    let y_for = |g: f32| rect.bottom() - 6.0 - (g.clamp(0.0, 2.0) / 2.0) * (rect.height() - 24.0);
+                    let mut pts: Vec<Pos2> = Vec::new();
+                    pts.push(Pos2::new(rect.left(), y_for(clip.state_at(0.0).5)));
+                    for k in &clip.keyframes {
+                        let kx = content_left + (clip.start + k.time.clamp(0.0, clip.duration)) as f32 * self.zoom - self.scroll_x;
+                        pts.push(Pos2::new(kx.clamp(rect.left(), rect.right()), y_for(k.volume)));
+                    }
+                    pts.push(Pos2::new(rect.right(), y_for(clip.state_at(clip.duration).5)));
+                    pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+                    if !clip.keyframes.is_empty() {
+                        vp.add(egui::Shape::line(
+                            pts,
+                            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(252, 214, 128, 235)),
+                        ));
+                    }
+                }
+                if !clip.keyframes.is_empty() {
+                    let dy = rect.bottom() - 6.0;
+                    for (ki, k) in clip.keyframes.iter().enumerate() {
+                        let kx = content_left + (clip.start + k.time.clamp(0.0, clip.duration)) as f32 * self.zoom - self.scroll_x;
+                        if kx < rect.left() - 3.0 || kx > rect.right() + 3.0 {
+                            continue;
+                        }
+                        let c = Pos2::new(kx.clamp(rect.left() + 3.0, rect.right() - 3.0), dy);
+                        let here = (self.playhead - (clip.start + k.time)).abs() < 0.035;
+                        let r = 4.4;
+                        let pts = vec![
+                            Pos2::new(c.x, c.y - r),
+                            Pos2::new(c.x + r, c.y),
+                            Pos2::new(c.x, c.y + r),
+                            Pos2::new(c.x - r, c.y),
+                        ];
+                        content_painter.add(egui::Shape::convex_polygon(
+                            pts,
+                            if here { shade(255, 255, 255) } else { shade(250, 206, 100) },
+                            Stroke::new(1.0_f32, shade(22, 22, 24)),
+                        ));
+                        kf_hits.push((clip.id, ki, Rect::from_center_size(c, Vec2::splat(16.0))));
+                    }
+                }
                 // 0.3.3 join marker, transition band and the hover + button.
                 if kind == TrackKind::Video {
                     if let Some(&(_, jt)) = join_points.iter().find(|(cid, _)| *cid == clip.id) {
@@ -845,6 +892,15 @@ impl DogCutApp {
                         self.overlay_drag = None;
                         self.clip_menu = None;
                         self.overlay_menu = Some((ov_id, pos));
+                    } else if let Some(&(kc, ki, _)) = kf_hits.iter().find(|(_, _, r)| r.contains(pos)) {
+                        self.pause();
+                        self.selected_clip = Some(kc);
+                        self.selected_overlay = None;
+                        self.clip_menu = None;
+                        self.overlay_menu = None;
+                        if let Some(t) = self.project.clip(kc).and_then(|c| c.keyframes.get(ki)).map(|k| k.time) {
+                            self.remove_clip_keyframe(kc, t);
+                        }
                     } else if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
                         self.pause();
                         self.selected_clip = Some(hit.clip_id);
@@ -875,6 +931,35 @@ impl DogCutApp {
                         self.toggle_track(ti, what);
                         self.scrub = false;
                         self.overlay_drag = None;
+                    } else if let Some(&(kc, ki, _)) = kf_hits.iter().find(|(_, _, r)| r.contains(pos)) {
+                        self.pause();
+                        self.selected_clip = Some(kc);
+                        self.selected_overlay = None;
+                        self.overlay_drag = None;
+                        self.scrub = false;
+                        self.clip_menu = None;
+                        if self.project.clip_locked(kc) {
+                            self.drag = None;
+                            self.status = "Track is locked".into();
+                        } else if let Some(clip) = self.project.clip(kc).cloned() {
+                            if let Some(k) = clip.keyframes.get(ki) {
+                                self.playhead = (clip.start + k.time).clamp(0.0, self.total_duration().max(0.0));
+                                self.drag = Some(DragState {
+                                    clip_id: kc,
+                                    mode: DragMode::Keyframe,
+                                    press_x: pos.x,
+                                    origin_start: clip.start,
+                                    origin_in: clip.in_point,
+                                    origin_dur: clip.duration,
+                                    speed: clip.speed.max(0.1) as f64,
+                                    fade_origin: 0.0,
+                                    kf_index: ki,
+                                    kf_origin: k.time,
+                                    before: self.project.clone(),
+                                });
+                                self.drag_changed = false;
+                            }
+                        }
                     } else if let Some(&(fc, side, _)) = fade_hits.iter().find(|(_, _, r)| r.contains(pos)) {
                         self.pause();
                         self.selected_clip = Some(fc);
@@ -895,6 +980,8 @@ impl DogCutApp {
                                 origin_dur: clip.duration,
                                 speed: clip.speed.max(0.1) as f64,
                                 fade_origin: if side == 0 { clip.fade_in } else { clip.fade_out },
+                                kf_index: 0,
+                                kf_origin: 0.0,
                                 before: self.project.clone(),
                             });
                             self.drag_changed = false;
@@ -963,6 +1050,8 @@ impl DogCutApp {
                                 origin_dur: clip.duration,
                                 speed: clip.speed.max(0.1) as f64,
                                 fade_origin: 0.0,
+                                kf_index: 0,
+                                kf_origin: 0.0,
                                 before: self.project.clone(),
                             });
                             self.drag_changed = false;
@@ -1028,13 +1117,18 @@ impl DogCutApp {
                     self.dirty = true;
                     self.auto_save();
                 }
+                if drag.mode == DragMode::Keyframe {
+                    if let Some(c) = self.project.clip_mut(drag.clip_id) {
+                        c.keyframes.sort_by(|a, b| a.time.total_cmp(&b.time));
+                    }
+                }
                 self.drag = None;
                 self.drag_changed = false;
             } else if let Some(pos) = pointer {
                 self.apply_drag(&drag, pos, &display, tracks_top + row_pitch, content_left);
                 match drag.mode {
                     DragMode::Move => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
-                    DragMode::TrimLeft | DragMode::TrimRight | DragMode::FadeIn | DragMode::FadeOut => {
+                    DragMode::TrimLeft | DragMode::TrimRight | DragMode::FadeIn | DragMode::FadeOut | DragMode::Keyframe => {
                         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal)
                     }
                 }
@@ -1098,7 +1192,7 @@ impl DogCutApp {
                     }
                 }
             }
-            DragMode::FadeIn | DragMode::FadeOut => {}
+            DragMode::FadeIn | DragMode::FadeOut | DragMode::Keyframe => {}
         }
         if changed {
             self.dirty = true;
@@ -1153,6 +1247,33 @@ impl DogCutApp {
                     if matches!(drag.mode, DragMode::FadeIn) { "Fade in" } else { "Fade out" },
                     val
                 );
+            }
+            return;
+        }
+
+        // Keyframe diamonds drag along the clip.
+        if drag.mode == DragMode::Keyframe {
+            let dt = ((pos.x - drag.press_x) / self.zoom) as f64;
+            let mut nt = (drag.kf_origin + dt).clamp(0.0, drag.origin_dur);
+            if self.snap {
+                if let Some(s) = self.snap_value(drag.origin_start + nt, None) {
+                    nt = (s - drag.origin_start).clamp(0.0, drag.origin_dur);
+                }
+            }
+            if let Some(c) = self.project.clip_mut(drag.clip_id) {
+                if let Some(k) = c.keyframes.get_mut(drag.kf_index) {
+                    if (k.time - nt).abs() > 1e-6 {
+                        k.time = nt;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.playhead = (drag.origin_start + nt).clamp(0.0, self.total_duration().max(0.0));
+                self.dirty = true;
+                self.drag_changed = true;
+                self.preview_rev = self.preview_rev.wrapping_add(1);
+                self.status = format!("Keyframe moved to {:.2}s", nt);
             }
             return;
         }
@@ -1266,7 +1387,7 @@ impl DogCutApp {
                     }
                 }
             }
-            DragMode::FadeIn | DragMode::FadeOut => {}
+            DragMode::FadeIn | DragMode::FadeOut | DragMode::Keyframe => {}
         }
 
         if changed {
