@@ -8,11 +8,18 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.12-windows-x64.zip`.
+1. Download `DogCut-0.4.13-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.13
+
+- Subtitles: the Captions panel has Import .srt and Export .srt. Import reads a subtitle file and puts its lines on the timeline as captions with the project's caption style. Export writes the project captions to a .srt file. The subtitle list shows start and end time, a small edit box with the words, and a Go to button for each line.
+- Preview quality: a small dropdown on the preview has Full, Half and Quarter. Half and Quarter render a smaller preview frame and cache frames on disk, so a second play is faster. Export always stays at full quality.
+- Project versions: each manual save keeps the previous save as a version, up to the last 10. Menu > Version history shows the time and a short note for each save. Open loads a version as an unsaved copy; Restore asks first, then replaces the current project.
+- Colour curves: the clip inspector Adjust tab has an RGB curve graph with All, Red, Green and Blue channels. Drag the three points to shape the curve, or click Reset curve. Preview and export use the curve.
 
 ## What is in 0.4.12
 
@@ -317,3 +324,4 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.10: audio mixer with Mute, Solo, Volume, live level and Master LUFS; drag-box multi-select, move, delete, copy, ripple delete and saved markers; project settings for resolution, frame rate and background colour; Stabilize and Sharpen clip tools in preview and export.
 0.4.11: keyframe easing menu with curve icon in preview and export; preview drag outline with corner and rotate handles; text panel with nine bundled fonts and spacing, stroke, background and align controls; code-made sound effects row with preview play and add at playhead.
 0.4.12: media library with Import folder, search, favorite stars, sort by name/date/length and filmstrip video cards; right-click Replace clip keeps place, length, speed, keyframes and effects; Detect beats with blue B markers on the ruler and Snap to beats; batch export of several In/Out ranges as name_01.mp4, name_02.mp4 in one folder; project templates saved from the top bar and shown as cards on the start screen with media asked again.
+0.4.13: subtitle panel with SRT import/export and editable list with Go to; preview quality dropdown Full/Half/Quarter with disk frame cache; project version history keeps the last 10 manual saves with Open and confirmed Restore; RGB colour curves in the Adjust tab with All, Red, Green and Blue channels, a point-drag graph and Reset, used in preview and export.

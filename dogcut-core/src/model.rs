@@ -36,6 +36,21 @@ pub struct Asset {
     pub is_image: bool,
 }
 
+/// 0.4.13 colour curves: 0 All, 1 Red, 2 Green, 3 Blue. Each has three
+/// interior points (x, y) in 0..1; endpoints 0,0 and 1,1 are fixed.
+pub fn default_color_curves() -> [[[f32; 2]; 3]; 4] {
+    [
+        [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+        [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+        [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+        [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+    ]
+}
+
+fn default_caption_style() -> u8 {
+    1
+}
+
 fn default_key_color() -> [u8; 3] {
     [0, 177, 64]
 }
@@ -284,6 +299,9 @@ pub struct Clip {
     pub adjust_sharpen: f32,
     #[serde(default)]
     pub adjust_vignette: f32,
+    /// 0.4.13 colour curves for All, Red, Green and Blue.
+    #[serde(default = "default_color_curves")]
+    pub color_curves: [[[f32; 2]; 3]; 4],
     /// 0.3.2 speed curve: 0 constant, 1 montage, 2 hero, 3 bullet time,
     /// 4 jump cut, 5 custom ramp.
     #[serde(default)]
@@ -855,6 +873,9 @@ pub struct Project {
     /// 0.4.12 favourite media asset ids.
     #[serde(default)]
     pub favorites: Vec<u64>,
+    /// 0.4.13 caption template id used for new captions and imported SRT.
+    #[serde(default = "default_caption_style")]
+    pub caption_style: u8,
     /// 0.4.10 mixer master volume 0..2 (1 = normal).
     #[serde(default = "default_unit")]
     pub master_volume: f32,
@@ -888,6 +909,7 @@ impl Project {
             markers: Vec::new(),
             beats: Vec::new(),
             favorites: Vec::new(),
+            caption_style: 1,
             master_volume: 1.0,
             next_id: 1,
         };
@@ -1142,6 +1164,7 @@ impl Project {
             adjust_tint: 0.0,
             adjust_sharpen: 0.0,
             adjust_vignette: 0.0,
+            color_curves: default_color_curves(),
             speed_curve: 0,
             speed_ramp: 0.0,
             speed_points: Vec::new(),

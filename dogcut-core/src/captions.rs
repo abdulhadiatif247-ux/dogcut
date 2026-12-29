@@ -80,6 +80,76 @@ pub const TEMPLATES: [CaptionTemplate; 8] = [
     },
 ];
 
+/// 0.4.13 subtitle cue for SRT import and export.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrtCue {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+fn parse_srt_time(s: &str) -> Option<f64> {
+    let s = s.trim().replace(',', ".");
+    let parts: Vec<&str> = s.split(':').collect();
+    let (h, m, sec) = match parts.len() {
+        3 => (parts[0].parse::<f64>().ok()?, parts[1].parse::<f64>().ok()?, parts[2].parse::<f64>().ok()?),
+        2 => (0.0, parts[0].parse::<f64>().ok()?, parts[1].parse::<f64>().ok()?),
+        _ => return None,
+    };
+    if !h.is_finite() || !m.is_finite() || !sec.is_finite() {
+        return None;
+    }
+    Some((h * 3600.0 + m * 60.0 + sec).max(0.0))
+}
+
+/// Read a simple .srt file. Returns cues with times in seconds.
+pub fn parse_srt(input: &str) -> Result<Vec<SrtCue>, String> {
+    let text = input.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let mut out: Vec<SrtCue> = Vec::new();
+    for block in text.split("\n\n") {
+        let lines: Vec<&str> = block.lines().map(|l| l.trim_end()).collect();
+        if lines.iter().all(|l| l.trim().is_empty()) {
+            continue;
+        }
+        let Some(ti) = lines.iter().position(|l| l.contains("-->")) else { continue };
+        let Some((a, b)) = lines[ti].split_once("-->") else { continue };
+        let b = b.split_whitespace().next().unwrap_or("");
+        let (Some(start), Some(end)) = (parse_srt_time(a), parse_srt_time(b)) else { continue };
+        let body = lines[ti + 1..].join("\n").trim().to_string();
+        if body.is_empty() {
+            continue;
+        }
+        let end = if end > start { end } else { start + 0.5 };
+        out.push(SrtCue { start, end, text: body });
+    }
+    if out.is_empty() {
+        return Err("No subtitle lines found. Check that the file is a valid .srt.".into());
+    }
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    Ok(out)
+}
+
+fn format_srt_time(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    let h = ms / 3_600_000;
+    let m = (ms / 60_000) % 60;
+    let s = (ms / 1000) % 60;
+    let r = ms % 1000;
+    format!("{h:02}:{m:02}:{s:02},{r:03}")
+}
+
+/// Write cues as a standard .srt text file.
+pub fn format_srt(cues: &[SrtCue]) -> String {
+    let mut sorted = cues.to_vec();
+    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut out = String::new();
+    for (i, c) in sorted.iter().enumerate() {
+        let end = if c.end > c.start + 0.01 { c.end } else { c.start + 0.5 };
+        out.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, format_srt_time(c.start), format_srt_time(end), c.text.trim()));
+    }
+    out
+}
+
 pub fn template(id: u8) -> Option<&'static CaptionTemplate> {
     if id == 0 {
         return None;
@@ -217,4 +287,21 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn srt_round_trip_and_bad_times() {
+        let text = "1\n00:00:01,250 --> 00:00:03,500\nHello there\nsecond line\n\n2\n00:00:04.000 --> 00:00:05.100\nBye\n";
+        let cues = parse_srt(text).unwrap();
+        assert_eq!(cues.len(), 2);
+        assert!((cues[0].start - 1.25).abs() < 1e-6);
+        assert!((cues[0].end - 3.5).abs() < 1e-6);
+        assert_eq!(cues[0].text, "Hello there\nsecond line");
+        let out = format_srt(&cues);
+        let back = parse_srt(&out).unwrap();
+        assert_eq!(back.len(), 2);
+        assert!((back[1].start - 4.0).abs() < 1e-6);
+        assert!((back[1].end - 5.1).abs() < 1e-6);
+        assert_eq!(back[1].text, "Bye");
+        assert!(parse_srt("not subtitles").is_err());
+    }
+
 }

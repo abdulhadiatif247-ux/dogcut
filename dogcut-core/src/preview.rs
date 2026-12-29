@@ -1,4 +1,5 @@
 use crate::art::{build_layer, draw_layer, layer_key, OverlayLayer};
+use image::ImageEncoder;
 use crate::keyer::apply_keyer_full;
 use crate::media::{preview_fps, proxy_video_path};
 use crate::model::{Clip, KeyMode, OverlayKind, Project, TrackKind};
@@ -80,6 +81,8 @@ pub struct PreviewEngine {
     overlay_layers: HashMap<u64, (u64, OverlayLayer)>,
     /// Cached mask mattes, keyed by clip id and frame size with a signature.
     mask_cache: HashMap<(u64, u32, u32), (u64, Vec<u8>)>,
+    /// 0.4.13 count of reduced-quality frames written to the disk cache.
+    frame_writes: u32,
 }
 
 impl PreviewEngine {
@@ -90,6 +93,7 @@ impl PreviewEngine {
             last_asset: None,
             overlay_layers: HashMap::new(),
             mask_cache: HashMap::new(),
+            frame_writes: 0,
         }
     }
 
@@ -158,6 +162,72 @@ impl PreviewEngine {
             }
         }
         canvas
+    }
+
+    /// 0.4.13 reduced-quality preview with a disk frame cache. The cache key
+    /// covers the project content, frame number and size, so a second play of
+    /// the same edit reads small JPEG frames from disk instead of decoding and
+    /// compositing again. Old cache files are removed when the folder grows.
+    pub fn render_cached(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {
+        let dir = self.cache_dir.join("preview_frames");
+        let frame = (timeline_time.max(0.0) * 30.0).round() as i64;
+        let bytes = serde_json::to_vec(project).unwrap_or_default();
+        let mut sig: u64 = 1469598103934665603;
+        for b in bytes {
+            sig ^= b as u64;
+            sig = sig.wrapping_mul(1099511628211);
+        }
+        let path = dir.join(format!("{sig:016x}_{frame}_{width}x{height}.jpg"));
+        if let Ok(data) = std::fs::read(&path) {
+            if let Ok(img) = image::load_from_memory(&data) {
+                let rgba = img.to_rgba8();
+                if rgba.dimensions() == (width, height) {
+                    return rgba;
+                }
+            }
+        }
+        let img = self.render(project, timeline_time, width, height);
+        let _ = std::fs::create_dir_all(&dir);
+        // Store as JPEG to keep disk use small.
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for px in img.as_raw().as_chunks::<4>().0 {
+            rgb.extend_from_slice(&px[0..3]);
+        }
+        let mut out = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+        if enc
+            .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+            .is_ok()
+        {
+            let _ = std::fs::write(&path, out);
+            self.frame_writes = self.frame_writes.wrapping_add(1);
+            if self.frame_writes % 64 == 0 {
+                self.prune_frame_cache(&dir);
+            }
+        }
+        img
+    }
+
+    fn prune_frame_cache(&self, dir: &std::path::Path) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|x| x.to_str()) != Some("jpg") {
+                continue;
+            }
+            let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            files.push((t, p));
+        }
+        // Keep about 600 frames (roughly 25 to 40 MB).
+        if files.len() <= 800 {
+            return;
+        }
+        files.sort_by_key(|(t, _)| *t);
+        let remove = files.len().saturating_sub(600);
+        for (_, p) in files.into_iter().take(remove) {
+            let _ = std::fs::remove_file(p);
+        }
     }
 
     fn render_clips(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {

@@ -46,6 +46,7 @@ impl DogCutApp {
         self.export_window(ctx);
         self.mixer_window(ctx);
         self.settings_window(ctx);
+        self.versions_window(ctx);
         self.transition_drag_overlay(ctx);
     }
 
@@ -240,9 +241,10 @@ impl DogCutApp {
                     .show(ui, |ui| {
                         ui.set_width(224.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let items: [(Icon, &str, &str); 9] = [
+                        let items: [(Icon, &str, &str); 10] = [
                             (Icon::Check, "Save", "Ctrl+S"),
                             (Icon::Copy, "Save as...", ""),
+                            (Icon::Undo, "Version history", ""),
                             (Icon::Open, "Open project...", "Ctrl+O"),
                             (Icon::Plus, "Import media...", ""),
                             (Icon::Home, "Back to home", ""),
@@ -262,6 +264,7 @@ impl DogCutApp {
                                 match label {
                                     "Save" => self.save_project(false),
                                     "Save as..." => self.save_project(true),
+                                    "Version history" => self.open_versions(),
                                     "Open project..." => {
                                         if let Some(path) = rfd::FileDialog::new()
                                             .add_filter("DogCut project", &["dogcut"])

@@ -8,7 +8,7 @@ use crate::model::{Asset, Clip, Project, TrackKind};
 use crate::preview::Mjpeg;
 use image::{imageops, RgbaImage};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One saved project shown as a card on the home screen.
 #[derive(Clone, Debug)]
@@ -21,6 +21,108 @@ pub struct ProjectCard {
     pub fps: u32,
     pub duration: f64,
     pub cover_frame: Option<f64>,
+}
+
+/// 0.4.13 one saved project version shown in Version history.
+#[derive(Clone, Debug)]
+pub struct VersionEntry {
+    pub path: PathBuf,
+    pub time: SystemTime,
+    pub note: String,
+}
+
+fn version_key(project_path: &Path) -> u64 {
+    let lower = project_path.to_string_lossy().to_ascii_lowercase();
+    let mut h: u64 = 1469598103934665603;
+    for b in lower.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+pub fn versions_dir(projects_dir: &Path) -> PathBuf {
+    projects_dir.join("versions")
+}
+
+/// Copy the existing saved file into the versions folder before a manual save
+/// overwrites it. Keeps the newest 10 versions for that project path.
+pub fn archive_version(project_path: &Path, projects_dir: &Path) -> Result<(), String> {
+    if !project_path.is_file() {
+        return Ok(());
+    }
+    let dir = versions_dir(projects_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make versions folder: {e}"))?;
+    let hash = version_key(project_path);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prefix = format!("v_{hash:016x}_");
+    let mut name = format!("{prefix}{millis}.dogcut");
+    let mut n = 1u64;
+    while dir.join(&name).exists() {
+        name = format!("{prefix}{}.dogcut", millis + n);
+        n += 1;
+    }
+    std::fs::copy(project_path, dir.join(&name)).map_err(|e| format!("Could not keep old version: {e}"))?;
+    // Keep only the newest 10 for this project.
+    let mut mine: Vec<(u64, PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let Some(fname) = p.file_name().and_then(|x| x.to_str()) else { continue };
+            if !fname.starts_with(&prefix) || !fname.ends_with(".dogcut") {
+                continue;
+            }
+            let stamp = fname[prefix.len()..fname.len() - 7].parse::<u64>().unwrap_or(0);
+            mine.push((stamp, p));
+        }
+    }
+    mine.sort_by_key(|(s, _)| *s);
+    while mine.len() > 10 {
+        let (_, old) = mine.remove(0);
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
+/// List saved versions of one project path, newest first.
+pub fn list_versions(project_path: &Path, projects_dir: &Path) -> Vec<VersionEntry> {
+    let dir = versions_dir(projects_dir);
+    let prefix = format!("v_{:016x}_", version_key(project_path));
+    let mut out: Vec<VersionEntry> = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Some(fname) = p.file_name().and_then(|x| x.to_str()) else { continue };
+        if !fname.starts_with(&prefix) || !fname.ends_with(".dogcut") {
+            continue;
+        }
+        let stamp = fname[prefix.len()..fname.len() - 7].parse::<u64>().unwrap_or(0);
+        let time = UNIX_EPOCH + std::time::Duration::from_millis(stamp);
+        let note = match Project::load(&p) {
+            Ok(proj) => {
+                let clips: usize = proj.tracks.iter().map(|t| t.clips.len()).sum();
+                let texts = proj.overlays.len();
+                format!("{} clip{}, {} text{}, {:.1}s", clips, if clips == 1 { "" } else { "s" }, texts, if texts == 1 { "" } else { "s" }, proj.total_duration())
+            }
+            Err(_) => "Saved project".into(),
+        };
+        out.push(VersionEntry { path: p, time, note });
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(a.time));
+    out.truncate(10);
+    out
+}
+
+/// Replace the current project file with a saved version.
+pub fn restore_version(version_path: &Path, project_path: &Path) -> Result<(), String> {
+    if let Some(parent) = project_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not open project folder: {e}"))?;
+    }
+    std::fs::copy(version_path, project_path).map_err(|e| format!("Could not restore version: {e}"))?;
+    Ok(())
 }
 
 /// Make a project name safe for a file name.
@@ -261,5 +363,41 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         let q: Project = serde_json::from_str(&s).unwrap();
         assert_eq!(q.overlay(id).unwrap().color, p.overlay(id).unwrap().color);
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::model::Project;
+
+    #[test]
+    fn keeps_ten_versions_newest_and_restores() {
+        let root = std::env::temp_dir().join(format!("dogcut-ver-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let projects = root.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        let proj = projects.join("My.dogcut");
+        for i in 0..13 {
+            let mut p = Project::new();
+            p.name = format!("save {i}");
+            p.save(&proj).unwrap();
+            archive_version(&proj, &projects).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let list = list_versions(&proj, &projects);
+        assert_eq!(list.len(), 10, "must keep the last 10 saves");
+        assert!(list[0].note.contains("0 clip"), "note: {}", list[0].note);
+        // Newest version is save 12.
+        let loaded = Project::load(&list[0].path).unwrap();
+        assert_eq!(loaded.name, "save 12");
+        // Restore replaces the current file.
+        let mut cur = Project::new();
+        cur.name = "current".into();
+        cur.save(&proj).unwrap();
+        restore_version(&list[1].path, &proj).unwrap();
+        let back = Project::load(&proj).unwrap();
+        assert_eq!(back.name, "save 11");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

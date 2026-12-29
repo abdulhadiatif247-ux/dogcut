@@ -225,6 +225,10 @@ pub(crate) struct PreviewJob {
     pub project: Project,
     pub time: f64,
     pub pick: bool,
+    /// 0.4.13 preview size and quality: 0 Full, 1 Half, 2 Quarter.
+    pub width: u32,
+    pub height: u32,
+    pub quality: u8,
 }
 
 pub(crate) struct PreviewDone {
@@ -348,6 +352,15 @@ pub struct DogCutApp {
     pub(crate) snap_beats: bool,
     pub(crate) import_library_only: bool,
     pub(crate) templates: Vec<ProjectCard>,
+    /// 0.4.13 preview quality, version history and curve editor state.
+    pub(crate) preview_quality: u8,
+    pub(crate) quality_menu_pos: Option<Pos2>,
+    pub(crate) quality_menu_fresh: bool,
+    pub(crate) show_versions: bool,
+    pub(crate) versions: Vec<library::VersionEntry>,
+    pub(crate) version_confirm: Option<PathBuf>,
+    pub(crate) curve_channel: u8,
+    pub(crate) curve_drag: Option<(u8, usize)>,
     pub(crate) show_perf: bool,
     pub(crate) mem_now: u64,
     pub(crate) mem_peak: u64,
@@ -565,6 +578,14 @@ impl DogCutApp {
             snap_beats: false,
             import_library_only: false,
             templates: Vec::new(),
+            preview_quality: 0,
+            quality_menu_pos: None,
+            quality_menu_fresh: false,
+            show_versions: false,
+            versions: Vec::new(),
+            version_confirm: None,
+            curve_channel: 0,
+            curve_drag: None,
             show_perf: false,
             mem_now,
             mem_peak,
@@ -785,6 +806,86 @@ impl DogCutApp {
             self.project.width,
             self.project.height
         );
+    }
+
+    /// 0.4.13 dropdown on the preview: Full, Half or Quarter.
+    pub(crate) fn preview_quality_menu(&mut self, ctx: &egui::Context) {
+        let Some(anchor) = self.quality_menu_pos else {
+            return;
+        };
+        let opened_this_frame = self.quality_menu_fresh;
+        self.quality_menu_fresh = false;
+        let screen = ctx.screen_rect();
+        let pos = Pos2::new(
+            anchor.x.clamp(8.0, (screen.right() - 196.0).max(8.0)),
+            anchor.y.clamp(8.0, (screen.bottom() - 150.0).max(8.0)),
+        );
+        let mut pick: Option<u8> = None;
+        let mut close = false;
+        egui::Area::new(egui::Id::new("dogcut_quality_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(panel_2())
+                    .stroke(Stroke::new(1.0_f32, border_soft()))
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(Margin::same(7.0))
+                    .show(ui, |ui| {
+                        ui.set_width(180.0);
+                        ui.label(egui::RichText::new("PREVIEW QUALITY").size(10.0).color(text_3()).strong());
+                        ui.add_space(3.0);
+                        for (q, name, tip) in [
+                            (0u8, "Full", "Best picture. Export is always Full."),
+                            (1u8, "Half", "Smaller picture for smooth playback. Frames cache on disk."),
+                            (2u8, "Quarter", "Fastest picture for slow PCs. Frames cache on disk."),
+                        ] {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(176.0, 34.0), Sense::click());
+                            let p = ui.painter_at(rect);
+                            let is_active = self.preview_quality == q;
+                            if is_active {
+                                rr_fill(&p, rect, 7.0, active());
+                            } else if resp.hovered() {
+                                rr_fill(&p, rect, 7.0, hover());
+                            }
+                            p.text(Pos2::new(rect.left() + 10.0, rect.top() + 11.0), egui::Align2::LEFT_CENTER, name, FontId::new(12.5, egui::FontFamily::Proportional), if is_active { text() } else { text_2() });
+                            p.text(Pos2::new(rect.left() + 10.0, rect.top() + 25.0), egui::Align2::LEFT_CENTER, tip, FontId::new(9.0, egui::FontFamily::Proportional), text_3());
+                            if is_active {
+                                draw_icon(&p, Pos2::new(rect.right() - 16.0, rect.center().y), Icon::Check, 13.0, text());
+                            }
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                pick = Some(q);
+                            }
+                        }
+                    });
+            });
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside = !opened_this_frame
+            && ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && !i
+                        .pointer
+                        .interact_pos()
+                        .map(|p| Rect::from_min_size(pos, Vec2::new(194.0, 132.0)).contains(p))
+                        .unwrap_or(false)
+            });
+        if esc || outside {
+            close = true;
+        }
+        if let Some(q) = pick {
+            self.preview_quality = q;
+            self.preview_key = (u64::MAX, u64::MAX);
+            self.preview_worker.pending_key = None;
+            self.preview_rev = self.preview_rev.wrapping_add(1);
+            self.status = format!("Preview quality: {}", preview_quality_name(q));
+            close = true;
+        }
+        if close {
+            self.quality_menu_pos = None;
+        }
     }
 
     pub(crate) fn aspect_menu(&mut self, ctx: &egui::Context) {
@@ -1147,6 +1248,166 @@ impl DogCutApp {
         self.status = "Discarded the recovery copy".into();
     }
 
+    /// 0.4.13 open the Version history window for the current project.
+    pub(crate) fn open_versions(&mut self) {
+        self.versions = match &self.project_path {
+            Some(p) => library::list_versions(p, &self.projects_dir),
+            None => Vec::new(),
+        };
+        self.version_confirm = None;
+        self.show_versions = true;
+    }
+
+    /// 0.4.13 open an older version as an unsaved working copy. The current
+    /// project file is not touched until the user saves.
+    pub(crate) fn open_version(&mut self, path: PathBuf) {
+        self.pause();
+        let project = match Project::load(&path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        self.project = project;
+        self.project_path = None;
+        self.dirty = true;
+        self.reset_editor_state();
+        self.load_audio_bank();
+        self.screen = Screen::Editor;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = "Opened older version as an unsaved copy. Save it to keep it.".into();
+    }
+
+    /// 0.4.13 ask for confirmation before a version replaces the current project.
+    pub(crate) fn ask_restore_version(&mut self, path: PathBuf) {
+        self.version_confirm = Some(path);
+    }
+
+    /// 0.4.13 restore a version after the user confirms. The current save is
+    /// kept in the version list first, then the chosen version is loaded.
+    pub(crate) fn confirm_restore_version(&mut self) {
+        let Some(src) = self.version_confirm.take() else { return };
+        if let Some(target) = self.project_path.clone() {
+            let _ = library::archive_version(&target, &self.projects_dir);
+            match library::restore_version(&src, &target) {
+                Ok(()) => {
+                    self.open_project(target);
+                    self.show_versions = false;
+                    self.version_confirm = None;
+                    self.status = "Restored older version".into();
+                }
+                Err(e) => self.status = e,
+            }
+        } else {
+            self.open_version(src);
+            self.status = "Restored older version as an unsaved project".into();
+        }
+    }
+
+    /// 0.4.13 import an .srt file as caption overlays with the project style.
+    pub(crate) fn import_srt_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("SubRip subtitles", &["srt"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.status = format!("Could not read subtitle file: {e}");
+                return;
+            }
+        };
+        let cues = match dogcut_core::captions::parse_srt(&text) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        self.pause();
+        self.push_undo();
+        let old: Vec<u64> = self
+            .project
+            .overlays
+            .iter()
+            .filter(|o| o.kind == OverlayKind::Caption)
+            .map(|o| o.id)
+            .collect();
+        for id in old {
+            self.project.remove_overlay(id);
+            if self.selected_overlay == Some(id) {
+                self.selected_overlay = None;
+            }
+        }
+        let style = self.project.caption_style.clamp(1, 8);
+        let mut first_id = None;
+        for cue in &cues {
+            let dur = (cue.end - cue.start).max(0.2);
+            let oid = self.project.add_overlay(
+                OverlayKind::Caption,
+                cue.text.clone(),
+                StickerShape::Circle,
+                cue.start,
+                dur,
+                0.5,
+                0.88,
+                0.055,
+            );
+            if let Some(o) = self.project.overlay_mut(oid) {
+                dogcut_core::captions::apply_template(o, style);
+            }
+            if first_id.is_none() {
+                first_id = Some(oid);
+            }
+        }
+        self.selected_overlay = first_id;
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = format!("Imported {} subtitle lines with caption style {}", cues.len(), style);
+        self.auto_save();
+    }
+
+    /// 0.4.13 write the project's caption overlays to an .srt file.
+    pub(crate) fn export_srt_dialog(&mut self) {
+        let mut cues: Vec<dogcut_core::captions::SrtCue> = self
+            .project
+            .overlays
+            .iter()
+            .filter(|o| o.kind == OverlayKind::Caption && !o.text.trim().is_empty())
+            .map(|o| dogcut_core::captions::SrtCue {
+                start: o.start.max(0.0),
+                end: o.end().max(o.start + 0.05),
+                text: o.text.trim().to_string(),
+            })
+            .collect();
+        cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if cues.is_empty() {
+            self.status = "No captions to export. Add captions or import an .srt file first.".into();
+            return;
+        }
+        let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
+        let Some(mut path) = rfd::FileDialog::new()
+            .add_filter("SubRip subtitles", &["srt"])
+            .set_file_name(&format!("{base}.srt"))
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("srt");
+        }
+        let text = dogcut_core::captions::format_srt(&cues);
+        match std::fs::write(&path, text) {
+            Ok(()) => self.status = format!("Exported {} subtitle lines to {}", cues.len(), path.display()),
+            Err(e) => self.status = format!("Could not save subtitle file: {e}"),
+        }
+    }
+
     pub(crate) fn save_project(&mut self, ask_path: bool) {
         let path: Option<PathBuf> = if !ask_path && self.project_path.is_some() {
             self.project_path.clone()
@@ -1166,8 +1427,16 @@ impl DogCutApp {
                 self.project.name = stem.to_string_lossy().to_string();
             }
         }
+        // 0.4.13: keep the previous saved file as a version before a manual save.
+        let archived = library::archive_version(&path, &self.projects_dir);
         match self.project.save(&path) {
             Ok(()) => {
+                if let Err(e) = archived {
+                    self.status = e;
+                }
+                if self.show_versions {
+                    self.versions = library::list_versions(&path, &self.projects_dir);
+                }
                 self.project_path = Some(path.clone());
                 self.dirty = false;
                 let _ = std::fs::remove_file(self.cache_dir.join("recovery.dogcut"));
@@ -1278,6 +1547,11 @@ impl DogCutApp {
         self.export_ranges.clear();
         self.media_search.clear();
         self.media_fav_only = false;
+        self.show_versions = false;
+        self.versions.clear();
+        self.version_confirm = None;
+        self.curve_drag = None;
+        self.curve_channel = 0;
     }
 
     /// Start a new empty project straight in the editor. The user can add
@@ -2335,6 +2609,7 @@ impl DogCutApp {
         dst.adjust_tint = src.adjust_tint;
         dst.adjust_sharpen = src.adjust_sharpen;
         dst.adjust_vignette = src.adjust_vignette;
+        dst.color_curves = src.color_curves;
         dst.speed = src.speed;
         dst.speed_curve = src.speed_curve;
         dst.speed_ramp = src.speed_ramp;
@@ -3274,6 +3549,7 @@ impl DogCutApp {
     /// last caption so all captions stay consistent.
     pub(crate) fn add_caption_overlay(&mut self, text: String) {
         self.pause();
+        let default_caption_style = self.project.caption_style.clamp(1, 8);
         let start = self.playhead.min(self.total_duration());
         let remaining = (self.total_duration() - start).max(0.0);
         let duration = if remaining > 0.2 { remaining.min(3.0) } else { 3.0 };
@@ -3316,7 +3592,7 @@ impl DogCutApp {
                 o.caption_two_lines = src.caption_two_lines;
             }
         } else if let Some(o) = self.project.overlay_mut(oid) {
-            dogcut_core::captions::apply_template(o, 1);
+            dogcut_core::captions::apply_template(o, default_caption_style);
             // Templates reset position; keep the new caption at the chosen y.
             o.y = 0.88;
         }
@@ -4169,8 +4445,12 @@ impl DogCutApp {
                 while let Ok(newer) = job_rx.try_recv() {
                     job = newer;
                 }
-                let (pw, ph) = job.project.preview_size();
-                let mut img = engine.render(&job.project, job.time, pw, ph);
+                let (pw, ph) = (job.width.max(2), job.height.max(2));
+                let mut img = if job.quality > 0 {
+                    engine.render_cached(&job.project, job.time, pw, ph)
+                } else {
+                    engine.render(&job.project, job.time, pw, ph)
+                };
                 if job.project.watermark_enabled && job.project.watermark_mode != WatermarkMode::Off {
                     dogcut_core::keyer::apply_watermark_preview(&mut img, job.project.watermark_mode, job.project.watermark_box);
                 }
@@ -4226,12 +4506,25 @@ impl DogCutApp {
                     }
                 }
             }
+            // 0.4.13 preview quality: Full, Half or Quarter size.
+            let (fw, fh) = job_project.preview_size();
+            let q = if self.pick_color_mode { 0 } else { self.preview_quality.min(2) };
+            let div = match q {
+                1 => 2u32,
+                2 => 4u32,
+                _ => 1u32,
+            };
+            let qw = (((fw / div) & !1).max(2)).min(fw);
+            let qh = (((fh / div) & !1).max(2)).min(fh);
             let job = PreviewJob {
                 seq,
                 key: frame_key,
                 project: job_project,
                 time: self.playhead,
                 pick: self.pick_color_mode,
+                width: qw,
+                height: qh,
+                quality: q,
             };
             if self.preview_worker.tx.send(job).is_ok() {
                 self.preview_worker.pending_key = Some(frame_key);
@@ -4275,6 +4568,7 @@ impl DogCutApp {
         self.drop_overlay(ctx);
         self.theme_menu(ctx);
         self.aspect_menu(ctx);
+        self.preview_quality_menu(ctx);
 
         if self.show_mixer {
             ctx.request_repaint_after(Duration::from_millis(60));
@@ -4422,6 +4716,16 @@ fn scan_user_videos(projects_dir: &Path) -> Vec<VideoFile> {
     }
     files.sort_by_key(|a| std::cmp::Reverse(a.0));
     files.into_iter().take(80).map(|(_, f)| f).collect()
+}
+
+
+/// 0.4.13 name for a preview quality choice.
+pub(crate) fn preview_quality_name(q: u8) -> &'static str {
+    match q {
+        1 => "Half",
+        2 => "Quarter",
+        _ => "Full",
+    }
 }
 
 pub(crate) fn format_modified(t: SystemTime) -> String {

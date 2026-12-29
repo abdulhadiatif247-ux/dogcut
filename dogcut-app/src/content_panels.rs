@@ -665,6 +665,21 @@ impl DogCutApp {
             self.add_caption_overlay(if t.is_empty() { "Caption".into() } else { t });
             self.caption_input.clear();
         }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            if ghost_button(ui, "Import .srt", false)
+                .on_hover_text("Read a subtitle file and add its lines as captions with the project caption style")
+                .clicked()
+            {
+                self.import_srt_dialog();
+            }
+            if ghost_button(ui, "Export .srt", false)
+                .on_hover_text("Write all captions to a subtitle file")
+                .clicked()
+            {
+                self.export_srt_dialog();
+            }
+        });
         ui.add_space(6.0);
         section_label(ui, "8 caption styles");
         let target = self.caption_target();
@@ -740,6 +755,7 @@ impl DogCutApp {
                 }
             };
             if oid != 0 {
+                self.project.caption_style = tid;
                 self.edit_overlay(oid, true, |o| captions::apply_template(o, tid));
                 self.status = format!("Caption style: {}", captions::template(tid).map(|t| t.name).unwrap_or(""));
             }
@@ -856,19 +872,21 @@ impl DogCutApp {
             ui.label(egui::RichText::new("No captions yet. Type text and click Add caption, or pick a style tile.").size(10.5).color(text_3()));
         }
         ui.add_space(6.0);
-        section_label(ui, "Caption list");
-        let list: Vec<Overlay> = self
+        section_label(ui, "Subtitle list");
+        let mut list: Vec<Overlay> = self
             .project
             .overlays
             .iter()
             .filter(|o| o.kind == OverlayKind::Caption)
             .cloned()
             .collect();
+        list.sort_by(|a, b| a.start.total_cmp(&b.start));
         if list.is_empty() {
-            ui.label(egui::RichText::new("No captions.").size(11.0).color(text_3()));
+            ui.label(egui::RichText::new("No subtitles yet. Type text and click Add caption, pick a style tile, or import an .srt file.").size(10.5).color(text_3()));
         }
         let mut jump: Option<u64> = None;
         let mut del: Option<u64> = None;
+        let mut text_edit: Option<(u64, String)> = None;
         for ov in &list {
             Frame::none()
                 .fill(shade(24, 24, 25))
@@ -878,22 +896,37 @@ impl DogCutApp {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        let label = truncate_name(if ov.text.trim().is_empty() { "(empty)" } else { &ov.text }, 16);
-                        if chip_button(ui, &label, self.selected_overlay == Some(ov.id)).clicked() {
-                            jump = Some(ov.id);
-                        }
-                        ui.label(egui::RichText::new(format_time(ov.start)).size(9.5).color(text_3()));
+                        ui.label(egui::RichText::new(format!("{} - {}", format_time(ov.start), format_time(ov.end()))).size(10.0).color(text_2()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if chip_button(ui, "Delete", false).clicked() {
                                 del = Some(ov.id);
                             }
-                            if chip_button(ui, "Jump", false).clicked() {
+                            if chip_button(ui, "Go to", self.selected_overlay == Some(ov.id)).clicked() {
                                 jump = Some(ov.id);
                             }
                         });
                     });
+                    let mut t = ov.text.replace('\n', " ");
+                    let tr = ui.add(
+                        egui::TextEdit::singleline(&mut t)
+                            .hint_text("Words")
+                            .desired_width(ui.available_width())
+                            .font(egui::FontId::new(11.0, egui::FontFamily::Proportional)),
+                    );
+                    if tr.gained_focus() {
+                        jump = Some(ov.id);
+                    }
+                    if tr.changed() {
+                        text_edit = Some((ov.id, t));
+                    }
                 });
             ui.add_space(4.0);
+        }
+        if let Some((id, text)) = text_edit {
+            if let Some(o) = self.project.overlay_mut(id) {
+                o.text = text;
+            }
+            self.after_clip_live_edit();
         }
         if let Some(id) = jump {
             if let Some(o) = self.project.overlay(id) {

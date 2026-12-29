@@ -3,7 +3,7 @@ use crate::theme::*;
 use dogcut_core::export::{detect_hw_encoder, export_frame_png, ExportOptions, HwEncoder};
 use crate::icons::{icon_button, Icon};
 use eframe::egui::{
-    self, Align, Align2, Color32, Layout, Pos2, Rect, Sense, Vec2,
+    self, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2,
 };
 #[cfg(not(windows))]
 use crate::rfd;
@@ -431,6 +431,99 @@ impl DogCutApp {
         self.show_export = open;
     }
 
+    /// 0.4.13 Version history: list of the last 10 manual saves, with time
+    /// and a short note. Open loads a copy; Restore asks first.
+    pub(crate) fn versions_window(&mut self, ctx: &egui::Context) {
+        if !self.show_versions {
+            return;
+        }
+        let mut open = self.show_versions;
+        let mut open_path: Option<std::path::PathBuf> = None;
+        let mut ask_restore: Option<std::path::PathBuf> = None;
+        let mut confirm_restore = false;
+        let mut cancel_confirm = false;
+        let entries = self.versions.clone();
+        let confirming = self.version_confirm.clone();
+        egui::Window::new("Version history")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(Align2::CENTER_TOP, [0.0, 86.0])
+            .show(ctx, |ui| {
+                section_label(ui, "Saved versions");
+                ui.label(egui::RichText::new("Each manual save keeps the previous save. The last 10 are kept.").size(11.0).color(text_3()));
+                ui.add_space(4.0);
+                if entries.is_empty() {
+                    ui.label(egui::RichText::new("No older versions yet. Press Ctrl+S or Menu > Save. The next save keeps this one as a version.").size(11.5).color(text_2()));
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for v in &entries {
+                            let is_confirm = confirming.as_deref() == Some(v.path.as_path());
+                            Frame::none()
+                                .fill(shade(24, 24, 25))
+                                .stroke(Stroke::new(if is_confirm { 1.5_f32 } else { 1.0_f32 }, if is_confirm { bright() } else { border_soft() }))
+                                .rounding(Rounding::same(7.0))
+                                .inner_margin(Margin::symmetric(9.0, 7.0))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(egui::RichText::new(format_version_time(v.time)).size(12.0).strong().color(text()));
+                                            ui.label(egui::RichText::new(&v.note).size(10.5).color(text_3()));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if chip_button(ui, "Restore", false).on_hover_text("Replace the current project with this version").clicked() {
+                                                ask_restore = Some(v.path.clone());
+                                            }
+                                            if chip_button(ui, "Open", false).on_hover_text("Open this version as an unsaved copy").clicked() {
+                                                open_path = Some(v.path.clone());
+                                            }
+                                        });
+                                    });
+                                    if is_confirm {
+                                        ui.add_space(4.0);
+                                        divider(ui);
+                                        ui.add_space(3.0);
+                                        ui.label(egui::RichText::new("Restore this version? It will replace the current project. The current save is kept as a version first.").size(11.0).color(text()));
+                                        ui.horizontal(|ui| {
+                                            if primary_button(ui, "Yes, restore").clicked() {
+                                                confirm_restore = true;
+                                            }
+                                            if ghost_button(ui, "Cancel", false).clicked() {
+                                                cancel_confirm = true;
+                                            }
+                                        });
+                                    }
+                                });
+                            ui.add_space(5.0);
+                        }
+                    });
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Open loads an older version as an unsaved copy. Restore asks first, then replaces the current project file.").size(10.0).color(text_3()));
+            });
+        if let Some(p) = open_path {
+            self.open_version(p);
+            return;
+        }
+        if let Some(p) = ask_restore {
+            self.ask_restore_version(p);
+            return;
+        }
+        if confirm_restore {
+            self.confirm_restore_version();
+            return;
+        }
+        if cancel_confirm {
+            self.version_confirm = None;
+            return;
+        }
+        self.show_versions = open;
+    }
+
     pub(crate) fn drop_overlay(&mut self, ctx: &egui::Context) {
         draw_drop_overlay(ctx);
     }
@@ -656,4 +749,28 @@ impl DogCutApp {
         }
         self.show_settings = open;
     }
+}
+
+/// 0.4.13 format a version time as YYYY-MM-DD HH:MM:SS (UTC).
+fn format_version_time(t: std::time::SystemTime) -> String {
+    let secs = t
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86400) as i64;
+    let rem = secs % 86400;
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    if m <= 2 {
+        y += 1;
+    }
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
 }

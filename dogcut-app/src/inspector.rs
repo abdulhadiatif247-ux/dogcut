@@ -3242,6 +3242,114 @@ impl DogCutApp {
             }
             self.after_clip_live_edit();
         }
+        ui.add_space(8.0);
+        divider(ui);
+        ui.add_space(5.0);
+        section_label(ui, "Colour curves");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            let names = ["All", "Red", "Green", "Blue"];
+            for (ci, name) in names.iter().enumerate() {
+                if chip_button(ui, name, self.curve_channel == ci as u8).clicked() {
+                    self.curve_channel = ci as u8;
+                    self.curve_drag = None;
+                }
+            }
+        });
+        ui.label(small_label("Drag the three points on the graph. Preview and export use the same curve."));
+        let ch = (self.curve_channel as usize).min(3);
+        let mut curves = clip.color_curves;
+        let curve_col = match ch {
+            1 => Color32::from_rgb(240, 92, 92),
+            2 => Color32::from_rgb(90, 208, 120),
+            3 => Color32::from_rgb(104, 164, 255),
+            _ => Color32::from_rgb(230, 230, 234),
+        };
+        let (grect, gresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 166.0), Sense::click_and_drag());
+        {
+            let p = ui.painter_at(grect);
+            rr_fill(&p, grect, 7.0, shade(14, 14, 15));
+            rr_stroke(&p, grect, 7.0, Stroke::new(1.0_f32, border_soft()));
+            let gx0 = grect.left() + 10.0;
+            let gy0 = grect.top() + 10.0;
+            let gw = (grect.width() - 20.0).max(20.0);
+            let gh = (grect.height() - 20.0).max(20.0);
+            for i in 1..4 {
+                let x = gx0 + gw * i as f32 / 4.0;
+                p.line_segment([Pos2::new(x, gy0), Pos2::new(x, gy0 + gh)], Stroke::new(1.0_f32, shade(34, 34, 36)));
+                let y = gy0 + gh * i as f32 / 4.0;
+                p.line_segment([Pos2::new(gx0, y), Pos2::new(gx0 + gw, y)], Stroke::new(1.0_f32, shade(34, 34, 36)));
+            }
+            p.line_segment([Pos2::new(gx0, gy0 + gh), Pos2::new(gx0 + gw, gy0)], Stroke::new(1.0_f32, shade(70, 70, 74)));
+            let map = |x: f32, y: f32| -> Pos2 { Pos2::new(gx0 + x.clamp(0.0, 1.0) * gw, gy0 + (1.0 - y.clamp(0.0, 1.0)) * gh) };
+            let mut pts: Vec<Pos2> = Vec::with_capacity(33);
+            for i in 0..=32 {
+                let x = i as f32 / 32.0;
+                let y = dogcut_core::tools::curve_preview_value(&curves[ch], x);
+                pts.push(map(x, y));
+            }
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, curve_col)));
+            for bp in &curves[ch] {
+                let c = map(bp[0], bp[1]);
+                p.circle_filled(c, 5.5, Color32::from_rgb(20, 20, 22));
+                p.circle_stroke(c, 5.5, Stroke::new(2.0_f32, curve_col));
+            }
+        }
+        let mut changed_curve = false;
+        if gresp.drag_started() {
+            if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                let gx0 = grect.left() + 10.0;
+                let gy0 = grect.top() + 10.0;
+                let gw = (grect.width() - 20.0).max(20.0);
+                let gh = (grect.height() - 20.0).max(20.0);
+                let mut best: Option<(usize, f32)> = None;
+                for (i, bp) in curves[ch].iter().enumerate() {
+                    let p = Pos2::new(gx0 + bp[0] * gw, gy0 + (1.0 - bp[1]) * gh);
+                    let d = p.distance(pos);
+                    if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                        best = Some((i, d));
+                    }
+                }
+                if let Some((i, d)) = best {
+                    if d < 34.0 {
+                        self.curve_drag = Some((ch as u8, i));
+                        self.push_undo();
+                    }
+                }
+            }
+        }
+        if gresp.dragged() {
+            if let (Some((dch, i)), Some(pos)) = (self.curve_drag, ui.ctx().input(|i| i.pointer.interact_pos())) {
+                if dch as usize == ch && i < 3 {
+                    let gx0 = grect.left() + 10.0;
+                    let gy0 = grect.top() + 10.0;
+                    let gw = (grect.width() - 20.0).max(20.0);
+                    let gh = (grect.height() - 20.0).max(20.0);
+                    let lo = if i == 0 { 0.02 } else { curves[ch][i - 1][0] + 0.03 };
+                    let hi = if i == 2 { 0.98 } else { curves[ch][i + 1][0] - 0.03 };
+                    let nx = ((pos.x - gx0) / gw).clamp(lo.min(hi), hi.max(lo));
+                    let ny = (1.0 - (pos.y - gy0) / gh).clamp(0.0, 1.0);
+                    curves[ch][i] = [nx, ny];
+                    changed_curve = true;
+                }
+            }
+        }
+        if !ui.ctx().input(|i| i.pointer.primary_down()) {
+            self.curve_drag = None;
+        }
+        if changed_curve {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.color_curves = curves;
+            }
+            self.after_clip_live_edit();
+        }
+        ui.horizontal(|ui| {
+            if ghost_button(ui, "Reset curve", false).clicked() {
+                let def = dogcut_core::model::default_color_curves();
+                self.edit_clip(cid, |c| c.color_curves[ch] = def[ch]);
+            }
+            ui.label(small_label(if dogcut_core::tools::curves_active(&curves) { "Curve active" } else { "Flat curve" }));
+        });
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if icon_button(ui, Icon::Reset, Vec2::new(28.0, 24.0), false, "Reset adjust").clicked() {
@@ -3257,6 +3365,7 @@ impl DogCutApp {
                     c.adjust_tint = 0.0;
                     c.adjust_sharpen = 0.0;
                     c.adjust_vignette = 0.0;
+                    c.color_curves = dogcut_core::model::default_color_curves();
                 });
             }
             ui.label(small_label("Reset adjust"));

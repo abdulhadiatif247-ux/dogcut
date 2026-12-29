@@ -352,6 +352,77 @@ fn curve_eval(v: f32, y1: f32, y2: f32) -> f32 {
     }
 }
 
+/// 0.4.13 true when any colour curve is not the identity line.
+pub fn curves_active(curves: &[[[f32; 2]; 3]; 4]) -> bool {
+    curves.iter().any(|ch| ch.iter().any(|p| (p[1] - p[0]).abs() > 0.002))
+}
+
+fn eval_curve_knots(points: &[[f32; 2]; 3], x: f32) -> f32 {
+    // Knots: fixed (0,0), three interior points sorted by x, fixed (1,1).
+    let mut knots: Vec<(f32, f32)> = Vec::with_capacity(5);
+    knots.push((0.0, 0.0));
+    for p in points {
+        let px = p[0].clamp(0.001, 0.999);
+        let py = p[1].clamp(0.0, 1.0);
+        if let Some(last) = knots.last() {
+            if px <= last.0 + 0.001 {
+                continue;
+            }
+        }
+        knots.push((px, py));
+    }
+    knots.push((1.0, 1.0));
+    let x = x.clamp(0.0, 1.0);
+    for pair in knots.windows(2) {
+        let (x0, y0) = pair[0];
+        let (x1, y1) = pair[1];
+        if x <= x1 {
+            let t = ((x - x0) / (x1 - x0).max(1e-6)).clamp(0.0, 1.0);
+            return (y0 + (y1 - y0) * t).clamp(0.0, 1.0);
+        }
+    }
+    1.0
+}
+
+/// 0.4.13 sample a curve for drawing the editor graph.
+pub fn curve_preview_value(points: &[[f32; 2]; 3], x: f32) -> f32 {
+    eval_curve_knots(points, x)
+}
+
+fn curve_lut(points: &[[f32; 2]; 3]) -> [f32; 256] {
+    let mut out = [0.0f32; 256];
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = eval_curve_knots(points, i as f32 / 255.0) * 255.0;
+    }
+    out
+}
+
+/// 0.4.13 FFmpeg curves filter for user colour curves, or None when identity.
+pub fn color_curve_filter(curves: &[[[f32; 2]; 3]; 4]) -> Option<String> {
+    if !curves_active(curves) {
+        return None;
+    }
+    let names = ["all", "r", "g", "b"];
+    let mut parts: Vec<String> = Vec::new();
+    for (ci, name) in names.iter().enumerate() {
+        let ch = &curves[ci];
+        if !ch.iter().any(|p| (p[1] - p[0]).abs() > 0.002) {
+            continue;
+        }
+        let mut pts = vec!["0/0".to_string()];
+        for p in ch {
+            pts.push(format!("{:.4}/{:.4}", p[0].clamp(0.001, 0.999), p[1].clamp(0.0, 1.0)));
+        }
+        pts.push("1/1".to_string());
+        parts.push(format!("{name}='{}'", pts.join(" ")));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("curves={}", parts.join(":")))
+    }
+}
+
 /// Full picture adjust on RGBA bytes. Preview and keyed export use this same
 /// function so the values match.
 pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
@@ -368,7 +439,9 @@ pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
     let (y1, y2) = curve_points(clip);
     let curve_on = (y1 - 0.25).abs() > 0.002 || (y2 - 0.75).abs() > 0.002;
     let vig = clip.adjust_vignette.clamp(0.0, 1.0);
-    let color_on = exposure.abs() > 0.001
+    let curves_on = curves_active(&clip.color_curves);
+    let color_on = curves_on
+        || exposure.abs() > 0.001
         || temp.abs() > 0.001
         || tint.abs() > 0.001
         || brightness.abs() > 0.001
@@ -376,6 +449,16 @@ pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
         || (saturation - 1.0).abs() > 0.001
         || curve_on;
     if color_on {
+        let luts = if curves_on {
+            Some([
+                curve_lut(&clip.color_curves[0]),
+                curve_lut(&clip.color_curves[1]),
+                curve_lut(&clip.color_curves[2]),
+                curve_lut(&clip.color_curves[3]),
+            ])
+        } else {
+            None
+        };
         let gain = 2.0f32.powf(exposure);
         let lr = 1.0 + temp * 0.25 + tint * 0.10;
         let lg = 1.0 - tint * 0.25;
@@ -408,6 +491,15 @@ pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
                     r = curve_eval(r / 255.0, y1, y2) * 255.0;
                     g = curve_eval(g / 255.0, y1, y2) * 255.0;
                     bl = curve_eval(bl / 255.0, y1, y2) * 255.0;
+                }
+                if let Some(lut) = &luts {
+                    let idx = |v: f32| v.clamp(0.0, 255.0) as usize;
+                    r = lut[0][idx(r)];
+                    g = lut[0][idx(g)];
+                    bl = lut[0][idx(bl)];
+                    r = lut[1][idx(r)];
+                    g = lut[2][idx(g)];
+                    bl = lut[3][idx(bl)];
                 }
                 if (saturation - 1.0).abs() > 0.0001 {
                     let luma = 0.299 * r + 0.587 * g + 0.114 * bl;
@@ -541,6 +633,9 @@ pub fn adjust_filters(clip: &Clip) -> Vec<String> {
         out.push(format!(
             "curves=all='0/0 0.25/{y1:.4} 0.75/{y2:.4} 1/1'"
         ));
+    }
+    if let Some(cf) = color_curve_filter(&clip.color_curves) {
+        out.push(cf);
     }
     let sat = clip.saturation.clamp(0.0, 3.0);
     if (sat - 1.0).abs() > 0.001 {
@@ -703,4 +798,38 @@ mod custom_curve_tests {
         clip.speed_points.clear();
         assert_eq!(clip_curve_weights(clip), weights_from_points(&default_speed_points()));
     }
+    #[test]
+    fn color_curves_change_pixels_and_filters() {
+        let mut p = crate::model::Project::new();
+        let aid = p.add_asset(crate::model::Asset {
+            id: 0,
+            name: "a".into(),
+            path: "a.mp4".into(),
+            kind: crate::model::TrackKind::Video,
+            duration: 2.0,
+            width: 2,
+            height: 2,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "a".into(),
+            is_image: false,
+        });
+        let cid = p.add_clip(0, aid, 0.0, 0.0, 1.0, 1.0).unwrap();
+        let clip = p.clip_mut(cid).unwrap();
+        let mut base = vec![128u8, 128, 128, 255, 200, 80, 40, 255, 40, 80, 200, 255, 10, 20, 30, 255];
+        let orig = base.clone();
+        apply_adjust_rgba(&mut base, 2, 2, clip);
+        assert_eq!(base, orig, "identity curves must not change pixels");
+        assert!(color_curve_filter(&clip.color_curves).is_none());
+        assert!(adjust_filters(clip).iter().all(|f| !f.starts_with("curves=")));
+        // Lift the Red channel with its middle point.
+        clip.color_curves[1][2][1] = 0.95;
+        let mut lifted = orig.clone();
+        apply_adjust_rgba(&mut lifted, 2, 2, clip);
+        assert_ne!(lifted, orig, "red curve must change pixels");
+        assert!(lifted[4] > orig[4], "red pixel should get brighter");
+        let fs = adjust_filters(clip);
+        assert!(fs.iter().any(|f| f.contains("curves=") && f.contains("r='")), "filters: {fs:?}");
+    }
+
 }

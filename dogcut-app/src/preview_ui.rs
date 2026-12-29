@@ -1,4 +1,4 @@
-use crate::app::{truncate_name, CanvasOverlayDrag, ClipDragState, DogCutApp};
+use crate::app::{preview_quality_name, truncate_name, CanvasOverlayDrag, ClipDragState, DogCutApp};
 use crate::theme::*;
 use crate::icons::{draw_icon, Icon};
 use dogcut_core::model::WatermarkMode;
@@ -124,6 +124,58 @@ impl DogCutApp {
                     if preview_icon_button(ui, no_rect, "pv_crop_cancel", Icon::Close, false, "Cancel crop") {
                         self.cancel_crop();
                     }
+                }
+
+                // 0.4.13 preview quality dropdown: Full, Half or Quarter.
+                let q_right = if self.crop_mode {
+                    ratio_rect.left() - 8.0 - 28.0 - 2.0 - 28.0 - 6.0
+                } else {
+                    ratio_rect.left() - 8.0
+                };
+                let q_rect = Rect::from_min_size(Pos2::new(q_right - 62.0, top.top() + 4.0), Vec2::new(62.0, 26.0));
+                let q_open = self.quality_menu_pos.is_some();
+                let q_resp = ui.interact(q_rect, ui.id().with("pv_quality"), Sense::click());
+                let qp = ui.painter_at(q_rect);
+                rr_fill(
+                    &qp,
+                    q_rect,
+                    8.0,
+                    if q_open {
+                        shade(52, 52, 54)
+                    } else if q_resp.hovered() {
+                        hover()
+                    } else {
+                        shade(27, 27, 28)
+                    },
+                );
+                rr_stroke(&qp, q_rect, 8.0, Stroke::new(1.0_f32, border_soft()));
+                qp.text(
+                    Pos2::new(q_rect.left() + 9.0, q_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    preview_quality_name(self.preview_quality),
+                    FontId::new(11.5, egui::FontFamily::Proportional),
+                    if q_resp.hovered() || q_open { text() } else { text_2() },
+                );
+                // Small down chevron.
+                let cp = Pos2::new(q_rect.right() - 11.0, q_rect.center().y);
+                qp.add(egui::Shape::convex_polygon(
+                    vec![Pos2::new(cp.x - 3.5, cp.y - 2.0), Pos2::new(cp.x + 3.5, cp.y - 2.0), Pos2::new(cp.x, cp.y + 2.5)],
+                    if q_resp.hovered() || q_open { text() } else { text_2() },
+                    Stroke::NONE,
+                ));
+                if q_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if q_resp
+                    .on_hover_text("Preview quality: Full, Half or Quarter. Export always stays at full quality.")
+                    .clicked()
+                {
+                    self.quality_menu_pos = if self.quality_menu_pos.is_some() {
+                        None
+                    } else {
+                        self.quality_menu_fresh = true;
+                        Some(Pos2::new(q_rect.left(), q_rect.bottom() + 4.0))
+                    };
                 }
 
                 let usable = Rect::from_min_max(
