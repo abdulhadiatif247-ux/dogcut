@@ -19,6 +19,7 @@ enum HomeAction {
     Cover(PathBuf),
     Reveal(PathBuf),
     Delete(PathBuf),
+    Template(PathBuf),
 }
 
 impl DogCutApp {
@@ -390,6 +391,65 @@ impl DogCutApp {
                                 });
                         }
 
+                        // 0.4.12 templates: cards next to Recent projects.
+                        ui.add_space(22.0);
+                        let tpl_count = self.templates.len();
+                        let tpl_label = if tpl_count == 1 {
+                            "Templates  ·  1 saved".to_string()
+                        } else {
+                            format!("Templates  ·  {tpl_count} saved")
+                        };
+                        section_label(ui, &tpl_label);
+                        ui.add_space(6.0);
+                        let tpls = self.templates.clone();
+                        if tpls.is_empty() {
+                            let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 72.0), Sense::hover());
+                            let p = ui.painter_at(card);
+                            rr_fill(&p, card, 10.0, shade(19, 19, 20));
+                            rr_stroke(&p, card, 10.0, Stroke::new(1.0_f32, border_soft()));
+                            p.text(
+                                Pos2::new(card.left() + 18.0, card.center().y - 9.0),
+                                Align2::LEFT_CENTER,
+                                "No templates yet",
+                                FontId::new(13.5, egui::FontFamily::Proportional),
+                                text_2(),
+                            );
+                            p.text(
+                                Pos2::new(card.left() + 18.0, card.center().y + 11.0),
+                                Align2::LEFT_CENTER,
+                                "In a project click Save template to keep tracks, text styles, transitions and settings. Then start new videos from it here.",
+                                FontId::new(11.0, egui::FontFamily::Proportional),
+                                text_3(),
+                            );
+                        } else {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+                                for entry in &tpls {
+                                    let (card, resp) = ui.allocate_exact_size(Vec2::new(172.0, 92.0), Sense::click());
+                                    let hovered = resp.hovered();
+                                    let p = ui.painter_at(card);
+                                    rr_fill(&p, card, 9.0, if hovered { shade(30, 30, 32) } else { shade(20, 20, 21) });
+                                    rr_stroke(&p, card, 9.0, Stroke::new(1.0_f32, if hovered { shade(92, 92, 94) } else { border_soft() }));
+                                    // Small layout icon.
+                                    let ir = Rect::from_min_size(card.left_top() + Vec2::new(10.0, 10.0), Vec2::new(46.0, 30.0));
+                                    rr_fill(&p, ir, 4.0, shade(13, 13, 14));
+                                    rr_fill(&p, Rect::from_min_size(ir.left_top() + Vec2::new(3.0, 3.0), Vec2::new(26.0, 11.0)), 2.0, shade(58, 128, 214));
+                                    rr_fill(&p, Rect::from_min_size(ir.left_top() + Vec2::new(3.0, 17.0), Vec2::new(15.0, 9.0)), 2.0, shade(96, 168, 108));
+                                    rr_fill(&p, Rect::from_min_size(ir.left_top() + Vec2::new(21.0, 17.0), Vec2::new(22.0, 9.0)), 2.0, shade(150, 108, 196));
+                                    p.text(card.left_top() + Vec2::new(64.0, 19.0), Align2::LEFT_CENTER, truncate_name(&entry.name, 13), FontId::new(11.5, egui::FontFamily::Proportional), text());
+                                    p.text(card.left_top() + Vec2::new(64.0, 33.0), Align2::LEFT_CENTER, format_short(entry.duration), FontId::new(10.0, egui::FontFamily::Proportional), text_3());
+                                    p.text(card.left_top() + Vec2::new(10.0, 58.0), Align2::LEFT_CENTER, truncate_name(&entry.name, 22), FontId::new(12.0, egui::FontFamily::Proportional), text());
+                                    p.text(card.left_top() + Vec2::new(10.0, 76.0), Align2::LEFT_CENTER, "New from template  ·  asks for media", FontId::new(9.8, egui::FontFamily::Proportional), text_3());
+                                    if hovered {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if resp.on_hover_text("Click to start a new project from this template").clicked() {
+                                        actions.push(HomeAction::Template(entry.path.clone()));
+                                    }
+                                }
+                            });
+                        }
+
                         ui.add_space(12.0);
                         ui.label(
                             egui::RichText::new("No account. No ads. No watermark. Everything stays on this computer.")
@@ -484,6 +544,10 @@ impl DogCutApp {
                     });
                     let _ = ctx;
                 }
+            }
+            HomeAction::Template(path) => {
+                self.timed("New from template", |s| s.new_from_template(path));
+                self.home_selected = None;
             }
             HomeAction::Reveal(path) => self.reveal_in_folder(&path),
             HomeAction::Delete(path) => {

@@ -1,7 +1,7 @@
 use crate::audio::AudioEngine;
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{self, *};
-use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
+use dogcut_core::audio::{detect_beats, find_sound_segments, AudioBank, PcmWav, TimelineAudio};
 use dogcut_core::export::{export_audio_mp3, export_video, ExportOptions, HwEncoder};
 use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
@@ -340,6 +340,14 @@ pub struct DogCutApp {
     pub(crate) export_rx: Option<Receiver<ExportMsg>>,
     pub(crate) exporting: Option<ExportState>,
     pub(crate) export_result: Option<Result<PathBuf, String>>,
+    /// 0.4.12 batch export ranges and media/template helpers.
+    pub(crate) export_ranges: Vec<(f64, f64)>,
+    pub(crate) media_search: String,
+    pub(crate) media_sort: u8,
+    pub(crate) media_fav_only: bool,
+    pub(crate) snap_beats: bool,
+    pub(crate) import_library_only: bool,
+    pub(crate) templates: Vec<ProjectCard>,
     pub(crate) show_perf: bool,
     pub(crate) mem_now: u64,
     pub(crate) mem_peak: u64,
@@ -550,6 +558,13 @@ impl DogCutApp {
             export_rx: None,
             exporting: None,
             export_result: None,
+            export_ranges: Vec::new(),
+            media_search: String::new(),
+            media_sort: 0,
+            media_fav_only: false,
+            snap_beats: false,
+            import_library_only: false,
+            templates: Vec::new(),
             show_perf: false,
             mem_now,
             mem_peak,
@@ -1004,7 +1019,26 @@ impl DogCutApp {
 
     pub(crate) fn seek(&mut self, t: f64) {
         self.pause();
+        let t = self.snap_beat(t, 0.12);
         self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
+    }
+
+    /// Nearest beat marker to `t` when Snap to beats is on and it is closer
+    /// than `max_dist` seconds. Otherwise returns `t`.
+    pub(crate) fn snap_beat(&self, t: f64, max_dist: f64) -> f64 {
+        if !self.snap_beats {
+            return t;
+        }
+        let mut best = t;
+        let mut bd = max_dist;
+        for &b in &self.project.beats {
+            let d = (t - b).abs();
+            if d < bd {
+                bd = d;
+                best = b;
+            }
+        }
+        best
     }
 
     // ------------------------------------------------------------------
@@ -1013,6 +1047,15 @@ impl DogCutApp {
 
     pub(crate) fn refresh_projects(&mut self) {
         self.projects = library::list_projects(&self.projects_dir);
+        self.refresh_templates();
+    }
+
+    pub(crate) fn templates_dir(&self) -> PathBuf {
+        self.projects_dir.join("templates")
+    }
+
+    pub(crate) fn refresh_templates(&mut self) {
+        self.templates = library::list_projects(&self.templates_dir());
     }
 
     pub(crate) fn refresh_video_files(&mut self) {
@@ -1232,6 +1275,9 @@ impl DogCutApp {
         self.exporting = None;
         self.export_rx = None;
         self.show_perf = false;
+        self.export_ranges.clear();
+        self.media_search.clear();
+        self.media_fav_only = false;
     }
 
     /// Start a new empty project straight in the editor. The user can add
@@ -1304,37 +1350,355 @@ impl DogCutApp {
         }
     }
 
+    pub(crate) fn import_folder_dialog(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+        let mut files: Vec<PathBuf> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+                let ok = matches!(
+                    ext.as_str(),
+                    "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "mts" | "3gp" | "jpg" | "jpeg" | "png" | "bmp" | "webp" | "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg"
+                );
+                if ok {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        if files.is_empty() {
+            self.status = "No video, photo or audio files in that folder.".into();
+            return;
+        }
+        self.import_library_only = true;
+        let n = files.len();
+        self.status = format!("Importing {n} files to the media library...");
+        self.queue_import(files);
+    }
+
     pub(crate) fn queue_import(&mut self, paths: Vec<PathBuf>) {
         let files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
         if files.is_empty() {
             return;
         }
-        for path in files {
-            let tools = self.tools.clone();
-            let cache = self.cache_dir.clone();
-            let tx = self.import_tx.clone();
-            self.pending_imports += 1;
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "file".into());
-            self.status = format!("Preparing {name}...");
-            std::thread::spawn(move || {
+        // One worker prepares the files in order, so a big folder never starts
+        // many ffmpeg processes at the same time.
+        let tools = self.tools.clone();
+        let cache = self.cache_dir.clone();
+        let tx = self.import_tx.clone();
+        self.pending_imports += files.len();
+        let name = files[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "file".into());
+        self.status = format!("Preparing {name}...");
+        std::thread::spawn(move || {
+            for path in files {
                 let result = prepare_asset(&tools, &cache, &path);
                 let _ = tx.send(ImportResult { result });
-            });
-        }
+            }
+        });
     }
 
     fn poll_imports(&mut self) {
         let messages: Vec<ImportResult> = self.import_rx.try_iter().collect();
+        let library_only = self.import_library_only;
+        let mut last_name = String::new();
         for msg in messages {
             self.pending_imports = self.pending_imports.saturating_sub(1);
             match msg.result {
-                Ok(asset) => self.add_ready_asset(asset),
+                Ok(asset) => {
+                    last_name = asset.name.clone();
+                    if library_only {
+                        self.add_library_asset(asset);
+                    } else {
+                        self.add_ready_asset(asset);
+                    }
+                }
                 Err(e) => self.status = e,
             }
         }
+        if library_only && self.pending_imports == 0 {
+            self.import_library_only = false;
+            if !last_name.is_empty() {
+                self.status = format!("Media library: {} file(s) added", self.project.assets.len());
+            }
+        }
+    }
+
+    /// 0.4.12 add a prepared asset to the media library only, no timeline clip.
+    pub(crate) fn add_library_asset(&mut self, asset: Asset) {
+        let name = asset.name.clone();
+        self.push_undo();
+        let id = self.project.add_asset(asset);
+        self.load_audio_for(id);
+        self.status = format!("Added {name} to media");
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    /// 0.4.12 Replace clip: pick a new file. The clip keeps its place, length,
+    /// speed, trims, keyframes, animation, filters and effects.
+    pub(crate) fn replace_clip_dialog(&mut self, cid: u64) {
+        if self.project.clip(cid).is_none() {
+            return;
+        }
+        let Some(track_kind) = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.id == cid))
+            .map(|t| t.kind)
+        else {
+            return;
+        };
+        let dialog = rfd::FileDialog::new();
+        let dialog = if track_kind == TrackKind::Audio {
+            dialog.add_filter("Audio", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "wma"])
+        } else {
+            dialog.add_filter(
+                "Video and photo",
+                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "jpg", "jpeg", "png", "bmp", "webp"],
+            )
+        };
+        let Some(path) = dialog.pick_file() else { return };
+        let fresh = match prepare_asset(&self.tools, &self.cache_dir, &path) {
+            Ok(a) => a,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        if track_kind == TrackKind::Audio && fresh.kind != TrackKind::Audio {
+            self.status = "Pick an audio file for an audio clip.".into();
+            return;
+        }
+        if track_kind == TrackKind::Video && fresh.kind != TrackKind::Video {
+            self.status = "Pick a video or photo for a video clip.".into();
+            return;
+        }
+        let name = fresh.name.clone();
+        self.pause();
+        self.push_undo();
+        let new_id = self.project.add_asset(fresh);
+        if let Some(c) = self.project.clip_mut(cid) {
+            c.asset_id = new_id;
+            c.in_point = 0.0;
+            // Keep c.duration: the clip keeps its exact length and place.
+        }
+        self.load_audio_for(new_id);
+        self.selected_clip = Some(cid);
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = format!("Replaced clip with {name}; place, length, speed and effects kept");
+        self.dirty = true;
+        self.preview_worker.pending_key = None;
+        self.auto_save();
+    }
+
+    /// 0.4.12 Detect beats on the selected clip with plain math.
+    pub(crate) fn detect_beats_for(&mut self, cid: u64) {
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else {
+            self.status = "Clip has no audio file.".into();
+            return;
+        };
+        if !asset.has_audio {
+            self.status = "This clip has no sound to analyse.".into();
+            return;
+        }
+        let wav: Option<std::sync::Arc<PcmWav>> = if let Some(w) = self.bank.get(&asset.id) {
+            Some(w.clone())
+        } else {
+            PcmWav::open(&proxy_audio_path(&self.cache_dir, &asset)).ok().map(std::sync::Arc::new)
+        };
+        let Some(wav) = wav else {
+            self.status = "Audio is not ready yet. Try again in a moment.".into();
+            return;
+        };
+        let speed = clip.speed.max(0.01) as f64;
+        let from = clip.in_point.max(0.0);
+        let to = from + clip.duration.max(0.0) * speed;
+        let raw = detect_beats(&wav, from, to);
+        let mut found: Vec<f64> = raw
+            .into_iter()
+            .map(|t| clip.start + (t - from) / speed)
+            .filter(|&t| t >= clip.start - 0.001 && t <= clip.end() + 0.001)
+            .collect();
+        found.sort_by(|a, b| a.total_cmp(b));
+        found.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+        if found.is_empty() {
+            self.status = "No clear beats found in this clip. Try a song with a steady drum.".into();
+            return;
+        }
+        self.push_undo();
+        for &b in &found {
+            if !self.project.beats.iter().any(|&x| (x - b).abs() < 0.05) {
+                self.project.beats.push(b);
+            }
+        }
+        self.project.beats.sort_by(|a, b| a.total_cmp(b));
+        let n = found.len();
+        self.dirty = true;
+        self.auto_save();
+        self.status = format!("Found {n} beats. Turn on Snap to beats to snap clips and playhead.");
+    }
+
+    /// 0.4.12 add the current In/Out range to the batch export list.
+    pub(crate) fn add_export_range(&mut self) {
+        match (self.export_in, self.export_out) {
+            (Some(a), Some(b)) if b > a + 0.05 => {
+                if !self.export_ranges.iter().any(|&(x, y)| (x - a).abs() < 0.02 && (y - b).abs() < 0.02) {
+                    self.export_ranges.push((a, b));
+                }
+                self.status = format!("Range added ({} in list)", self.export_ranges.len());
+            }
+            _ => {
+                self.status = "Set the In and Out points on the timeline first.".into();
+            }
+        }
+    }
+
+    /// 0.4.12 export every range in one run: name_01.mp4, name_02.mp4 ...
+    pub(crate) fn start_batch_export(&mut self, opts: ExportOptions, folder: PathBuf) {
+        let ranges: Vec<(f64, f64)> = self
+            .export_ranges
+            .iter()
+            .copied()
+            .filter(|&(a, b)| b > a + 0.05)
+            .collect();
+        if ranges.is_empty() {
+            self.status = "No ranges in the list. Add a range from In/Out first.".into();
+            return;
+        }
+        let _ = std::fs::create_dir_all(&folder);
+        let (tx, rx) = mpsc::channel();
+        self.export_rx = Some(rx);
+        self.exporting = Some(ExportState {
+            progress: 0.0,
+            label: "Starting batch export...".into(),
+            path: folder.clone(),
+        });
+        self.export_result = None;
+        self.audio_export = false;
+        let tools = self.tools.clone();
+        let project = self.project.clone();
+        let base = library::sanitize_project_name(&self.project.name);
+        std::thread::spawn(move || {
+            let n = ranges.len();
+            for (i, (a, b)) in ranges.iter().enumerate() {
+                let part = project.slice_range(*a, *b);
+                let name = format!("{base}_{:02}.mp4", i + 1);
+                let out = folder.join(&name);
+                let idx = i;
+                let res = export_video(&tools, &part, opts, &out, |p, text| {
+                    let overall = (idx as f32 + p) / n as f32;
+                    let _ = tx.send(ExportMsg::Progress(overall, format!("{name}: {text}")));
+                });
+                if let Err(e) = res {
+                    let _ = tx.send(ExportMsg::Done(Err(format!("Range {} failed: {e}", i + 1))));
+                    return;
+                }
+            }
+            let _ = tx.send(ExportMsg::Done(Ok(folder)));
+        });
+    }
+
+    /// 0.4.12 save the current project (tracks, text styles, transitions and
+    /// settings) as a template. Media paths are cleared so a new project asks
+    /// for the files again.
+    pub(crate) fn save_as_template(&mut self) {
+        let mut tpl = self.project.clone();
+        tpl.name = self.project.name.clone();
+        for a in &mut tpl.assets {
+            if !a.name.starts_with("SFX ") {
+                a.path = PathBuf::new();
+            }
+        }
+        tpl.markers.clear();
+        tpl.beats.clear();
+        tpl.favorites.clear();
+        let dir = self.templates_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let name = format!("{} template", tpl.name);
+        let path = library::unique_project_path(&dir, &name);
+        if let Some(stem) = path.file_stem() {
+            tpl.name = stem.to_string_lossy().to_string();
+        }
+        match tpl.save(&path) {
+            Ok(()) => {
+                self.refresh_templates();
+                self.status = format!("Saved template: {}", tpl.name);
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// 0.4.12 New from template: keep the layout and settings, ask for the
+    /// media again, and match the picked files to the template media names.
+    pub(crate) fn new_from_template(&mut self, path: PathBuf) {
+        self.pause();
+        let mut tpl = match Project::load(&path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let needed = tpl.assets.iter().filter(|a| !a.name.starts_with("SFX ")).count();
+        let mut picked: Vec<PathBuf> = rfd::FileDialog::new()
+            .add_filter(
+                "Video, photo and audio",
+                &["mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "3gp", "jpg", "jpeg", "png", "bmp", "webp", "mp3", "wav", "m4a", "aac", "flac", "ogg"],
+            )
+            .pick_files()
+            .unwrap_or_default();
+        let mut linked = 0usize;
+        for a in &mut tpl.assets {
+            if a.name.starts_with("SFX ") {
+                continue;
+            }
+            let want = a.name.to_ascii_lowercase();
+            let hit = picked.iter().position(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().to_ascii_lowercase() == want)
+                    .unwrap_or(false)
+            });
+            let Some(idx) = hit else { continue };
+            let file = picked.remove(idx);
+            if let Ok(fresh) = prepare_asset(&self.tools, &self.cache_dir, &file) {
+                if fresh.kind == a.kind {
+                    a.path = fresh.path;
+                    a.cache_key = fresh.cache_key;
+                    a.duration = fresh.duration;
+                    a.width = fresh.width;
+                    a.height = fresh.height;
+                    a.fps = fresh.fps;
+                    a.has_audio = fresh.has_audio;
+                    a.is_image = fresh.is_image;
+                    linked += 1;
+                }
+            }
+        }
+        tpl.cover_frame = None;
+        self.project = tpl;
+        self.project_path = None;
+        self.dirty = true;
+        self.reset_editor_state();
+        self.load_audio_bank();
+        self.screen = Screen::Editor;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.status = if needed == 0 {
+            "New project from template".into()
+        } else {
+            format!(
+                "New project from template: linked {linked} of {needed} media files. Right-click a clip > Replace clip for missing files."
+            )
+        };
+        self.auto_save();
     }
 
     /// Keep the first video or photo resolution and frame rate for export.
@@ -2606,13 +2970,21 @@ impl DogCutApp {
                 pts.push(c.end());
             }
         }
+        if self.snap_beats {
+            pts.extend(self.project.beats.iter().copied());
+        }
         pts
     }
 
     pub(crate) fn snap_value(&self, value: f64, ignore: Option<u64>) -> Option<f64> {
         let threshold = 8.0 / self.zoom.max(0.1) as f64;
         let mut best: Option<(f64, f64)> = None;
-        for p in self.snap_points(ignore) {
+        let mut pts = self.snap_points(ignore);
+        if self.snap_beats && !self.snap {
+            // Only beat markers snap when normal Snap is off.
+            pts.retain(|p| self.project.beats.iter().any(|b| (b - p).abs() < 1e-9));
+        }
+        for p in pts {
             let d = (value - p).abs();
             if d <= threshold && best.map(|(_, bd)| d < bd).unwrap_or(true) {
                 best = Some((p, d));

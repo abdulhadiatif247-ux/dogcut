@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.11-windows-x64.zip`.
+1. Download `DogCut-0.4.12-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.12
+
+- Media library: Import folder adds every video, photo and audio file in a folder to the media library. The media panel has a search box, a Favorites star on every card with an All/Favorites filter, and sort by Name, Date or Length. Each video card shows a small filmstrip of frames.
+- Replace clip: right-click a clip on the timeline and pick Replace clip. Pick a new video, photo or audio file. The clip keeps its place, length, trims, speed, keyframes, animation, filters and effects, and the new file is used from the start.
+- Beat markers: select an audio clip, open the Audio tab and click Detect beats. Plain math finds the beats in the sound and puts blue B flags on the ruler. Turn on the B button on the timeline to snap clips and the playhead to beat markers.
+- Batch export: set In and Out points on the timeline and click + Add range to keep several ranges. The Export window lists them, lets you remove one, and Export all ranges to folder writes name_01.mp4, name_02.mp4 and so on in one folder.
+- Project templates: Save template in the top bar keeps the tracks, text styles, transitions and settings but clears the media paths. Templates show as cards on the start screen. Click a template card to start a new project; DogCut asks for the media files again and links them by file name.
 
 ## What is in 0.4.11
 
@@ -308,3 +316,4 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.9: split screen layouts with seven tiles and thin separators in preview and export; Underline and Sparks stickers (130 total); Equalizer Bass, Mid and Treble plus Normalize loudness button and Noise reduction strength slider; voiceover recording with microphone icon, live level meter and Stop; export frame PNG, audio MP3 and In-to-Out range from the Export window.
 0.4.10: audio mixer with Mute, Solo, Volume, live level and Master LUFS; drag-box multi-select, move, delete, copy, ripple delete and saved markers; project settings for resolution, frame rate and background colour; Stabilize and Sharpen clip tools in preview and export.
 0.4.11: keyframe easing menu with curve icon in preview and export; preview drag outline with corner and rotate handles; text panel with nine bundled fonts and spacing, stroke, background and align controls; code-made sound effects row with preview play and add at playhead.
+0.4.12: media library with Import folder, search, favorite stars, sort by name/date/length and filmstrip video cards; right-click Replace clip keeps place, length, speed, keyframes and effects; Detect beats with blue B markers on the ruler and Snap to beats; batch export of several In/Out ranges as name_01.mp4, name_02.mp4 in one folder; project templates saved from the top bar and shown as cards on the start screen with media asked again.

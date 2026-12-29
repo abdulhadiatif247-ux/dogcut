@@ -98,19 +98,63 @@ impl DogCutApp {
     }
 
     fn asset_list(&mut self, ui: &mut Ui, assets: Vec<Asset>, empty_text: &str) {
+        // 0.4.12 media controls: search, Favorites filter, sort.
+        let search = egui::TextEdit::singleline(&mut self.media_search)
+            .hint_text("Search media...")
+            .desired_width(f32::INFINITY)
+            .font(egui::FontId::new(11.5, egui::FontFamily::Proportional));
+        ui.add(search);
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            if chip_button(ui, "All", !self.media_fav_only).clicked() {
+                self.media_fav_only = false;
+            }
+            if chip_button(ui, "Favorites", self.media_fav_only).clicked() {
+                self.media_fav_only = !self.media_fav_only;
+            }
+            ui.add_space(4.0);
+            for (i, label) in ["Name", "Date", "Length"].iter().enumerate() {
+                if chip_button(ui, label, self.media_sort == i as u8).clicked() {
+                    self.media_sort = i as u8;
+                }
+            }
+        });
+        ui.add_space(4.0);
         if assets.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             ui.label(egui::RichText::new(empty_text).size(11.5).color(text_3()));
+            return;
+        }
+        let q = self.media_search.trim().to_ascii_lowercase();
+        let mut list: Vec<Asset> = assets
+            .into_iter()
+            .filter(|a| q.is_empty() || a.name.to_ascii_lowercase().contains(&q))
+            .filter(|a| !self.media_fav_only || self.project.is_favorite(a.id))
+            .collect();
+        match self.media_sort {
+            1 => list.sort_by(|a, b| {
+                let ta = std::fs::metadata(&a.path).and_then(|m| m.modified()).ok();
+                let tb = std::fs::metadata(&b.path).and_then(|m| m.modified()).ok();
+                tb.cmp(&ta).then_with(|| a.name.cmp(&b.name))
+            }),
+            2 => list.sort_by(|a, b| b.duration.total_cmp(&a.duration).then_with(|| a.name.cmp(&b.name))),
+            _ => list.sort_by_key(|a| a.name.to_ascii_lowercase()),
+        }
+        if list.is_empty() {
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new("No media matches the search or favorites filter.").size(11.5).color(text_3()));
             return;
         }
         let mut add_id = None;
         let mut start_drag: Option<(u64, Pos2)> = None;
+        let mut toggle_fav: Option<u64> = None;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                for asset in &assets {
+                for asset in &list {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::click_and_drag());
                     let hovered = resp.hovered();
                     let p = ui.painter_at(rect);
@@ -119,8 +163,21 @@ impl DogCutApp {
                     let thumb_rect = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(72.0, 42.0));
                     rr_fill(&p, thumb_rect, 4.0, shade(12, 12, 13));
                     if asset.kind == TrackKind::Video {
-                        if let Some(tex) = self.thumbs.get(&asset.id).and_then(|v| v.first()).cloned() {
-                            rr_image(&p, tex.id(), thumb_rect, 4.0, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        if let Some(frames) = self.thumbs.get(&asset.id).cloned() {
+                            if frames.len() >= 2 {
+                                // 0.4.12 filmstrip: up to three frames side by side.
+                                let count = frames.len().min(3);
+                                let fw = (72.0 - 2.0 * (count as f32 - 1.0)) / count as f32;
+                                for (i, tex) in frames.iter().take(count).enumerate() {
+                                    let r = Rect::from_min_size(
+                                        thumb_rect.left_top() + Vec2::new(i as f32 * (fw + 2.0), 0.0),
+                                        Vec2::new(fw, 42.0),
+                                    );
+                                    rr_image(&p, tex.id(), r, 2.0, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                            } else if let Some(tex) = frames.first() {
+                                rr_image(&p, tex.id(), thumb_rect, 4.0, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            }
                         } else {
                             let c = thumb_rect.center();
                             p.add(egui::Shape::convex_polygon(
@@ -137,24 +194,47 @@ impl DogCutApp {
                     }
                     let kind = if asset.kind == TrackKind::Video { "Video" } else { "Audio" };
                     let info = if asset.kind == TrackKind::Video {
-                        format!("{}  ·  {}x{}", kind, asset.width, asset.height)
+                        format!("{}  ·  {}x{}  ·  {}", kind, asset.width, asset.height, format_short(asset.duration))
                     } else {
                         format!("{}  ·  {}", kind, format_short(asset.duration))
                     };
-                    p.text(rect.left_top() + Vec2::new(88.0, 19.0), Align2::LEFT_CENTER, truncate_name(&asset.name, 27), FontId::new(12.0, egui::FontFamily::Proportional), text());
+                    p.text(rect.left_top() + Vec2::new(88.0, 19.0), Align2::LEFT_CENTER, truncate_name(&asset.name, 24), FontId::new(12.0, egui::FontFamily::Proportional), text());
                     p.text(rect.left_top() + Vec2::new(88.0, 38.0), Align2::LEFT_CENTER, info, FontId::new(10.0, egui::FontFamily::Proportional), text_3());
+                    // 0.4.12 favorite star.
+                    let fav = self.project.is_favorite(asset.id);
+                    let star_r = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.top() + 16.0), Vec2::splat(20.0));
+                    let star_resp = ui.interact(star_r, ui.id().with(("fav_star", asset.id)), Sense::click());
+                    let star_col = if fav {
+                        Color32::from_rgb(250, 204, 21)
+                    } else if star_resp.hovered() {
+                        text_2()
+                    } else {
+                        shade(96, 96, 98)
+                    };
+                    draw_star(&p, star_r.center(), 6.2, star_col, fav);
+                    if star_resp.clicked() {
+                        toggle_fav = Some(asset.id);
+                    }
                     if hovered {
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
-                    let resp = resp.on_hover_text("Click to add, or drag it to a track on the timeline");
-                    if resp.drag_started() {
-                        start_drag = Some((asset.id, ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center())));
-                    }
-                    if resp.clicked() {
-                        add_id = Some(asset.id);
+                    let resp = resp.on_hover_text(if fav { "Favourite. Click to remove the star" } else { "Click to add, drag to a track, or click the star to make it a favourite" });
+                    if toggle_fav.is_none() {
+                        if resp.drag_started() {
+                            start_drag = Some((asset.id, ui.ctx().input(|i| i.pointer.interact_pos()).unwrap_or(rect.center())));
+                        }
+                        if resp.clicked() {
+                            add_id = Some(asset.id);
+                        }
                     }
                 }
             });
+        if let Some(id) = toggle_fav {
+            let on = self.project.toggle_favorite(id);
+            self.dirty = true;
+            self.auto_save();
+            self.status = if on { "Added to Favorites".into() } else { "Removed from Favorites".into() };
+        }
         if let Some((id, pos)) = start_drag {
             self.asset_drag = Some(AssetDrag { asset_id: id, pos });
         }
@@ -168,6 +248,10 @@ impl DogCutApp {
         let subtitle = if compact { "Add photos, video, music. Drag to timeline." } else { "Import or drop photos, video and audio here" };
         if self.import_box(ui, "Import", subtitle, compact) {
             self.timed("Import", |s| s.import_dialog(false));
+        }
+        ui.add_space(4.0);
+        if ghost_button(ui, "Import folder", false).on_hover_text("Add every video, photo and audio file in a folder to the media library").clicked() {
+            self.timed("Import folder", |s| s.import_folder_dialog());
         }
         if self.pending_imports > 0 {
             ui.label(egui::RichText::new(format!("Preparing {} file(s)...", self.pending_imports)).size(11.0).color(text_2()));
@@ -867,3 +951,20 @@ impl DogCutApp {
 
 #[allow(dead_code)]
 fn _keep(_: (Pos2, Rect, Frame, Sense)) {}
+
+/// Filled or outline five-point star for the media Favorites button.
+fn draw_star(p: &egui::Painter, c: Pos2, r: f32, col: Color32, filled: bool) {
+    let mut pts = Vec::with_capacity(10);
+    for i in 0..10 {
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+        let rr = if i % 2 == 0 { r } else { r * 0.45 };
+        pts.push(Pos2::new(c.x + a.cos() * rr, c.y + a.sin() * rr));
+    }
+    if filled {
+        p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    } else {
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        p.add(egui::Shape::line(closed, Stroke::new(1.2_f32, col)));
+    }
+}

@@ -849,6 +849,12 @@ pub struct Project {
     /// 0.4.10 timeline markers in seconds.
     #[serde(default)]
     pub markers: Vec<f64>,
+    /// 0.4.12 beat markers in timeline seconds from Detect beats.
+    #[serde(default)]
+    pub beats: Vec<f64>,
+    /// 0.4.12 favourite media asset ids.
+    #[serde(default)]
+    pub favorites: Vec<u64>,
     /// 0.4.10 mixer master volume 0..2 (1 = normal).
     #[serde(default = "default_unit")]
     pub master_volume: f32,
@@ -880,6 +886,8 @@ impl Project {
             bg_mode: 0,
             bg_color: default_bg_color(),
             markers: Vec::new(),
+            beats: Vec::new(),
+            favorites: Vec::new(),
             master_volume: 1.0,
             next_id: 1,
         };
@@ -1010,6 +1018,25 @@ impl Project {
 
     pub fn asset(&self, id: u64) -> Option<&Asset> {
         self.assets.iter().find(|a| a.id == id)
+    }
+
+    pub fn asset_mut(&mut self, id: u64) -> Option<&mut Asset> {
+        self.assets.iter_mut().find(|a| a.id == id)
+    }
+
+    pub fn is_favorite(&self, id: u64) -> bool {
+        self.favorites.contains(&id)
+    }
+
+    /// Toggle the star on a media asset. Returns the new state.
+    pub fn toggle_favorite(&mut self, id: u64) -> bool {
+        if let Some(pos) = self.favorites.iter().position(|&x| x == id) {
+            self.favorites.remove(pos);
+            false
+        } else {
+            self.favorites.push(id);
+            true
+        }
     }
 
     pub fn asset_by_key(&self, key: &str) -> Option<&Asset> {

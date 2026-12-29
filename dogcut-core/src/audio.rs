@@ -77,6 +77,72 @@ impl PcmWav {
     }
 }
 
+/// 0.4.12 Detect beats with plain math: short-time energy at 10 ms hops,
+/// positive energy change (onset), local peak pick with a minimum gap.
+/// Returns times in source seconds inside `from..to`.
+pub fn detect_beats(wav: &PcmWav, from: f64, to: f64) -> Vec<f64> {
+    let sr = wav.sample_rate as f64;
+    let hop = ((sr * 0.01).round() as i64).max(1);
+    let from = from.max(0.0);
+    let to = to.min(wav.frames as f64 / sr);
+    let start = (from * sr) as i64;
+    let end = ((to * sr) as i64).min(wav.frames as i64);
+    if end - start < hop * 8 {
+        return Vec::new();
+    }
+    let n = ((end - start) / hop) as usize;
+    let mut energy = Vec::with_capacity(n);
+    for i in 0..n {
+        let s0 = start + i as i64 * hop;
+        let mut sum = 0.0f64;
+        let step = (hop / 64).max(1);
+        let mut k = 0i64;
+        while k < hop {
+            let f = s0 + k;
+            let mut v = wav.sample(f, 0) as f64;
+            if wav.channels > 1 {
+                v = (v + wav.sample(f, 1) as f64) * 0.5;
+            }
+            sum += v * v;
+            k += step;
+        }
+        let cnt = ((hop + step - 1) / step).max(1) as f64;
+        energy.push(sum / cnt);
+    }
+    // Onset strength: positive change of log energy.
+    let mut flux = vec![0.0f64; n];
+    for i in 1..n {
+        let a = energy[i].max(1e-9).ln();
+        let b = energy[i - 1].max(1e-9).ln();
+        flux[i] = (a - b).max(0.0);
+    }
+    let mean = flux.iter().sum::<f64>() / n as f64;
+    let mut out = Vec::new();
+    let mut last = -(hop as f64) * 100.0;
+    let win = 16usize;
+    for i in 2..n.saturating_sub(2) {
+        let lo = i.saturating_sub(win);
+        let hi = (i + win + 1).min(n);
+        let local = flux[lo..hi].iter().sum::<f64>() / (hi - lo) as f64;
+        let f = flux[i];
+        if f <= 0.02 || f < local * 1.5 + mean * 0.2 {
+            continue;
+        }
+        // Local maximum in +-5 hops (50 ms).
+        let l = i.saturating_sub(5);
+        let h = (i + 6).min(n);
+        if (l..h).any(|j| flux[j] > f) {
+            continue;
+        }
+        let t = (start as f64 + i as f64 * hop as f64) / sr;
+        if t >= from && t <= to && (t - last) >= 0.18 {
+            out.push(t);
+            last = t;
+        }
+    }
+    out
+}
+
 pub type AudioBank = HashMap<u64, Arc<PcmWav>>;
 
 /// Per-clip preview audio effect state (plain one-pole filters + delay).
@@ -732,3 +798,50 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod beat_tests {
+    use super::*;
+
+    fn click_wav(path: &Path, rate: u32, secs: f64, clicks: &[f64]) {
+        let n = (rate as f64 * secs) as usize;
+        let mut data = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let t = i as f64 / rate as f64;
+            let near = clicks.iter().any(|&c| t >= c && t < c + 0.03);
+            let v = if near { 0.8 } else { 0.0 };
+            data.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+        }
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&((36 + data.len()) as u32).to_le_bytes());
+        buf.extend_from_slice(b"WAVEfmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&rate.to_le_bytes());
+        buf.extend_from_slice(&(rate * 2).to_le_bytes());
+        buf.extend_from_slice(&2u16.to_le_bytes());
+        buf.extend_from_slice(&16u16.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&data);
+        std::fs::write(path, buf).unwrap();
+    }
+
+    #[test]
+    fn detects_clicks_as_beats() {
+        let dir = std::env::temp_dir().join(format!("dogcut-beat-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("clicks.wav");
+        let clicks = [0.5, 1.0, 1.5, 2.0, 2.5];
+        click_wav(&path, 8000, 3.0, &clicks);
+        let wav = PcmWav::open(&path).unwrap();
+        let beats = detect_beats(&wav, 0.0, 3.0);
+        assert!(beats.len() >= 4 && beats.len() <= 8, "beats: {beats:?}");
+        for &c in &clicks {
+            assert!(beats.iter().any(|&b| (b - c).abs() < 0.08), "missed click {c}: {beats:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

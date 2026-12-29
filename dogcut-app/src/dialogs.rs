@@ -123,6 +123,7 @@ impl DogCutApp {
         let mut export_clicked = false;
         let mut export_png = false;
         let mut export_mp3 = false;
+        let mut export_batch = false;
         let mut close_after = false;
         egui::Window::new("Export")
             .open(&mut open)
@@ -282,6 +283,50 @@ impl DogCutApp {
                         }
                     }
                     ui.add_space(8.0);
+                    divider(ui);
+                    ui.add_space(5.0);
+                    section_label(ui, "Batch export ranges");
+                    ui.label(egui::RichText::new("Set In and Out on the timeline, click + Add range, then export every range in one folder as name_01.mp4, name_02.mp4 ...").size(10.5).color(text_3()));
+                    ui.add_space(3.0);
+                    let cur_ok = matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
+                    let mut clear_list = false;
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(cur_ok, |ui| {
+                            if ghost_button(ui, "+ Add range", false).clicked() {
+                                self.add_export_range();
+                            }
+                        });
+                        if !self.export_ranges.is_empty() && ghost_button(ui, "Clear list", false).clicked() {
+                            clear_list = true;
+                        }
+                    });
+                    if clear_list {
+                        self.export_ranges.clear();
+                    }
+                    let mut remove_idx: Option<usize> = None;
+                    let ranges_now = self.export_ranges.clone();
+                    for (i, &(a, b)) in ranges_now.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{:02}   {} - {}  ({})", i + 1, format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
+                            if ghost_button(ui, "Remove", false).clicked() {
+                                remove_idx = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove_idx {
+                        if i < self.export_ranges.len() {
+                            self.export_ranges.remove(i);
+                        }
+                    }
+                    if self.export_ranges.is_empty() {
+                        ui.label(egui::RichText::new("No ranges yet.").size(11.0).color(text_3()));
+                    } else if self.exporting.is_none() {
+                        ui.add_space(2.0);
+                        if primary_button(ui, &format!("Export all {} ranges to folder...", self.export_ranges.len())).clicked() {
+                            export_batch = true;
+                        }
+                    }
+                    ui.add_space(8.0);
                     let range_ok = !self.export_range_on
                         || matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
                     let can_export = total > 0.05 && self.exporting.is_none() && range_ok;
@@ -366,6 +411,21 @@ impl DogCutApp {
                     path.set_extension("mp3");
                 }
                 self.start_audio_export(opts, path);
+            }
+        }
+        if export_batch {
+            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
+            let fps = match self.export_fps {
+                0 => self.project.fps,
+                1 => 30,
+                _ => 60,
+            };
+            let mut opts = ExportOptions::source(w, h, fps);
+            opts.crf = export_crf(self.export_quality);
+            opts.speed = self.export_speed;
+            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
+            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                self.start_batch_export(opts, folder);
             }
         }
         self.show_export = open;

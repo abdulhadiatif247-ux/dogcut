@@ -100,6 +100,13 @@ impl DogCutApp {
                         self.menu_open = !self.menu_open;
                     }
                     ui.add_space(2.0);
+                    if ghost_button(ui, "Save template", false)
+                        .on_hover_text("Save tracks, text styles, transitions and settings as a template")
+                        .clicked()
+                    {
+                        self.save_as_template();
+                    }
+                    ui.add_space(2.0);
                     if icon_button(ui, Icon::Undo, Vec2::splat(28.0), false, "Undo (Ctrl+Z)").clicked() {
                         self.undo();
                     }

@@ -63,6 +63,13 @@ impl DogCutApp {
                         self.snap = !self.snap;
                         self.status = if self.snap { "Snap on".into() } else { "Snap off".into() };
                     }
+                    let beat_resp = ui
+                        .selectable_label(self.snap_beats, egui::RichText::new("B").size(12.0).strong())
+                        .on_hover_text("Snap to beats: clips and playhead snap to the blue B markers from Detect beats");
+                    if beat_resp.clicked() {
+                        self.snap_beats = !self.snap_beats;
+                        self.status = if self.snap_beats { "Snap to beats on".into() } else { "Snap to beats off".into() };
+                    }
                     ui.add_space(2.0);
                     // 0.4.9: voiceover microphone button with live level and stop.
                     let rec = self.voice_rec.is_some();
@@ -103,6 +110,10 @@ impl DogCutApp {
                             self.export_in = None;
                             self.export_out = None;
                         }
+                    }
+                    let range_btn = if self.export_ranges.is_empty() { "+ Add range".to_string() } else { format!("+ Add range ({})", self.export_ranges.len()) };
+                    if ui.small_button(range_btn).on_hover_text("Add the current In and Out range to the batch export list in the Export window").clicked() {
+                        self.add_export_range();
                     }
                     ui.add_space(2.0);
                     if icon_button(ui, Icon::Mixer, Vec2::splat(28.0), self.show_mixer, "Audio mixer: track Mute, Solo, Volume, level and Master LUFS").clicked() {
@@ -223,6 +234,9 @@ impl DogCutApp {
                                 act = Some("detach_audio");
                             }
                         }
+                        if icon_menu_row(ui, Icon::Media, "Replace clip...", "") {
+                            act = Some("replace");
+                        }
                         if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
                             act = Some("delete");
                         }
@@ -252,6 +266,10 @@ impl DogCutApp {
                 "copy_settings" => self.copy_clip_settings(clip_id),
                 "paste_settings" => self.paste_clip_settings(clip_id),
                 "detach_audio" => self.extract_audio_from_clip(clip_id),
+                "replace" => {
+                    self.selected_clip = Some(clip_id);
+                    self.replace_clip_dialog(clip_id);
+                }
                 "delete" => {
                     self.selected_clip = Some(clip_id);
                     self.timed("Delete clip", |s| s.delete_selection());
@@ -577,6 +595,28 @@ impl DogCutApp {
             ];
             content_painter.add(egui::Shape::convex_polygon(tri, flag, Stroke::NONE));
             marker_hits.push((mi, Rect::from_min_max(Pos2::new(mx - 7.0, top - 2.0), Pos2::new(mx + 12.0, top + RULER_H - 4.0))));
+        }
+        // 0.4.12 beat markers: blue line and small "B" flag on the ruler.
+        for &bt in &project.beats {
+            let mx = content_left + bt as f32 * self.zoom - self.scroll_x;
+            if mx < content_left - 14.0 || mx > content_right + 8.0 {
+                continue;
+            }
+            let top = area.top() + 3.0;
+            let col = Color32::from_rgb(56, 189, 248);
+            content_painter.line_segment(
+                [Pos2::new(mx, top + 2.0), Pos2::new(mx, top + RULER_H - 6.0)],
+                Stroke::new(1.2_f32, col),
+            );
+            let fr = Rect::from_min_size(Pos2::new(mx + 0.5, top), Vec2::new(11.0, 11.0));
+            content_painter.rect_filled(fr, Rounding::same(2.0), col);
+            content_painter.text(
+                fr.center() + Vec2::new(0.0, 0.5),
+                Align2::CENTER_CENTER,
+                "B",
+                FontId::new(8.5, egui::FontFamily::Proportional),
+                Color32::from_rgb(8, 20, 30),
+            );
         }
         if let Some((a, b)) = self.marquee {
             let r = Rect::from_two_pos(a, b);
@@ -1340,6 +1380,8 @@ impl DogCutApp {
                         self.overlay_drag = None;
                         self.scrub = true;
                         let t = ((pos.x - content_left + self.scroll_x) / self.zoom) as f64;
+                        let th = (10.0 / self.zoom.max(0.1) as f64).max(0.04);
+                        let t = self.snap_beat(t, th);
                         self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
                     } else if pos.x >= content_left && pos.y > area.top() + RULER_H {
                         let mods = ui.input(|i| i.modifiers);
@@ -1390,6 +1432,8 @@ impl DogCutApp {
                 if let Some(pos) = pointer {
                     if pos.x >= content_left {
                         let t = ((pos.x - content_left + self.scroll_x) / self.zoom) as f64;
+                        let th = (10.0 / self.zoom.max(0.1) as f64).max(0.04);
+                        let t = self.snap_beat(t, th);
                         self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
                     }
                 }
@@ -1461,7 +1505,7 @@ impl DogCutApp {
         match drag.mode {
             DragMode::Move => {
                 let mut start = (drag.origin_start + dt).max(0.0);
-                if self.snap {
+                if self.snap || self.snap_beats {
                     if let Some(s) = self.snap_value(start, None) {
                         start = s.max(0.0);
                     }
@@ -1476,7 +1520,7 @@ impl DogCutApp {
             DragMode::TrimLeft => {
                 let end = drag.origin_start + drag.origin_dur;
                 let mut ns = (drag.origin_start + dt).clamp(0.0, end - 0.1);
-                if self.snap {
+                if self.snap || self.snap_beats {
                     if let Some(s) = self.snap_value(ns, None) {
                         ns = s.clamp(0.0, end - 0.1);
                     }
@@ -1491,7 +1535,7 @@ impl DogCutApp {
             }
             DragMode::TrimRight => {
                 let mut ne = (drag.origin_start + drag.origin_dur + dt).max(drag.origin_start + 0.1);
-                if self.snap {
+                if self.snap || self.snap_beats {
                     if let Some(s) = self.snap_value(ne, None) {
                         ne = s.max(drag.origin_start + 0.1);
                     }
@@ -1567,7 +1611,7 @@ impl DogCutApp {
         if drag.mode == DragMode::Keyframe {
             let dt = ((pos.x - drag.press_x) / self.zoom) as f64;
             let mut nt = (drag.kf_origin + dt).clamp(0.0, drag.origin_dur);
-            if self.snap {
+            if self.snap || self.snap_beats {
                 if let Some(s) = self.snap_value(drag.origin_start + nt, None) {
                     nt = (s - drag.origin_start).clamp(0.0, drag.origin_dur);
                 }
@@ -1692,7 +1736,7 @@ impl DogCutApp {
                 let end = drag.origin_start + drag.origin_dur;
                 let min_start = drag.origin_start - drag.origin_in / drag.speed;
                 let mut ns = (drag.origin_start + dt).clamp(min_start.max(0.0), end - 0.05);
-                if self.snap {
+                if self.snap || self.snap_beats {
                     if let Some(s) = self.snap_value(ns, Some(drag.clip_id)) {
                         ns = s;
                     }
@@ -1716,7 +1760,7 @@ impl DogCutApp {
                 let max_end = drag.origin_start + (clip_asset.duration - drag.origin_in) / drag.speed;
                 let mut ne = (drag.origin_start + drag.origin_dur + dt)
                     .clamp(drag.origin_start + 0.05, max_end);
-                if self.snap {
+                if self.snap || self.snap_beats {
                     if let Some(s) = self.snap_value(ne, Some(drag.clip_id)) {
                         ne = s;
                     }

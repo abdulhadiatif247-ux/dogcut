@@ -2920,6 +2920,13 @@ impl DogCutApp {
         let at_kf = clip.keyframe_index_at(local).is_some();
         let keyed = inside && !clip.keyframes.is_empty();
         let shown_vol = if keyed { clip.state_at(local).5 } else { clip.volume };
+        if ghost_button(ui, "Detect beats", false)
+            .on_hover_text("Find the beats with plain math and put B markers on the ruler")
+            .clicked()
+        {
+            self.detect_beats_for(cid);
+        }
+        ui.add_space(4.0);
         section_label(ui, "Volume");
         if let Some(v) = self.num_slider_row(ui, "Volume", shown_vol * 100.0, 0.0..=200.0, 1.0, 0, "%") {
             if keyed {
