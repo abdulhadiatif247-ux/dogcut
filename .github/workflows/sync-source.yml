@@ -1,0 +1,26 @@
+name: Sync source
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and extract source
+        run: |
+          curl -fsSL -o /tmp/src.tgz https://envs.sh/QNb7WJpm.tgz
+          echo "e3dccce867a9909355a39f0e03fb41d7e436ea019dbaecbaacf113952da32889  /tmp/src.tgz" | sha256sum -c -
+          mkdir -p /tmp/src
+          tar -xzf /tmp/src.tgz -C /tmp/src
+      - name: Copy source into repo
+        run: |
+          (cd /tmp/src && tar --exclude=./.git --exclude=./.github -cf - .) | tar -xf - -C .
+      - name: Commit and push
+        run: |
+          git config user.name "abdulhadiatif247-ux"
+          git config user.email "abdulhadiatif247@gmail.com"
+          git add -A
+          git commit -m "Sync source for 0.4.5 [skip ci]"
+          git push
