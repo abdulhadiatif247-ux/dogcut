@@ -5,29 +5,28 @@ on:
 
 permissions:
   contents: write
-  actions: read
 
 jobs:
   diag:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch failed job log
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests and capture failures
+        shell: pwsh
         run: |
-          curl -sSL -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github+json" https://api.github.com/repos/abdulhadiatif247-ux/dogcut/actions/jobs/162747571072/logs -o /tmp/job.zip
-          python3 - <<'PY'
-          import zipfile,re
-          z=zipfile.ZipFile('/tmp/job.zip')
-          text='\n'.join(z.read(n).decode('utf-8','replace') for n in z.namelist())
-          lines=text.splitlines()
-          out=[]
-          for i,l in enumerate(lines):
-              if re.search(r'FAILED|panicked|failures:|error:|test result', l):
-                  out.append(l)
-          open('ci-error.txt','w').write('\n'.join(out[-120:]))
-          PY
+          cargo test --workspace *> ci-full.txt
+          $code = $LASTEXITCODE
+          Write-Host "exit $code"
+      - name: Commit error summary
+        shell: pwsh
+        run: |
+          $lines = Get-Content ci-full.txt
+          $keep = $lines | Where-Object { $_ -match 'FAILED|panicked|failures:|test result|assertion|error' } | Select-Object -Last 120
+          Set-Content ci-error.txt $keep
           git config user.name diag
           git config user.email diag@users.noreply.github.com
           git add ci-error.txt
-          git commit -m "CI error log [skip ci]" || true
+          git commit -m "CI error log [skip ci]"
           git push
