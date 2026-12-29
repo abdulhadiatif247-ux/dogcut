@@ -1,0 +1,87 @@
+    Updating crates.io index
+   Compiling dogcut-core v0.4.9 (D:\a\dogcut\dogcut\dogcut-core)
+   Compiling dogcut-app v0.4.9 (D:\a\dogcut\dogcut\dogcut-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.23s
+     Running unittests src\main.rs (target\debug\build\dogcut-app/93b254d8b8f18d00\out\DogCut-93b254d8b8f18d00.exe)
+
+running 7 tests
+test app::visual_tests::fade_drag_clamps_to_45_percent ... ok
+test app::visual_tests::four_themes_are_distinct_and_style_every_surface ... ok
+test app::visual_tests::theme_screenshots ... ignored
+test theme::rounded_helpers_do_not_leak_and_are_antialiased ... ok
+test app::visual_tests::layout_five_takes_three_clips_into_boxes ... ok
+test app::visual_tests::detach_audio_copy_settings_and_text_preset ... ok
+test app::visual_tests::timeline_zoom_keeps_playhead_in_view ... ok
+
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src\lib.rs (target\debug\build\dogcut-core/6e4623db68acb810\out\dogcut_core-6e4623db68acb810.exe)
+
+running 58 tests
+test anim::tests::easing_changes_progress ... ok
+test anim::tests::extra_tests::required_basic_animations_exist ... ok
+test anim::tests::every_preset_does_something ... ok
+test anim::tests::preset_tables_are_full_and_named ... ok
+test art::tests::presets_have_expected_counts ... ok
+test art::tests::keyframes_interpolate_smoothly ... ok
+test audio::tests::mixes_with_gain ... ok
+test audio::tests::silence_windows_find_loud_parts ... ok
+test audio::tests::volume_keyframes_and_ducking_set_the_gain ... ok
+test art::tests::keyframe_animation_changes_frames ... ok
+test captions::tests::eight_templates_change_caption_frames ... ok
+test effects::tests::seventy_plus_effects_in_categories ... ok
+test export::tests::command_has_two_layers_audio_and_no_watermark ... ok
+test export::tests::crop_rotate_and_flip_follow_the_clip ... ok
+test export::tests::fit_fill_and_reverse_follow_the_clip ... ok
+test export::tests::keyframes_and_ducking_reach_the_export_graph ... ok
+test export::tests::parses_ffmpeg_clock ... ok
+test export::tests::source_export_keeps_resolution_and_frame_rate_without_scaling ... ok
+test export::tests::speed_and_fades_are_in_the_filter_graph ... ok
+test export::tests::speed_presets_and_hardware_encoder_flags ... ok
+test filters::tests::every_look_changes_pixels_and_strength_scales ... ok
+test filters::tests::thirty_unique_looks_with_categories ... ok
+test keyer::tests::chroma_key_removes_green_and_keeps_subject ... ok
+test keyer::tests::color_key_removes_blue_and_background_cutout_removes_plain_bg ... ok
+test keyer::tests::spill_suppression_reduces_green_on_edge_pixels ... ok
+test keyer::tests::watermark_preview_fills_box ... ok
+test layouts::tests::all_layouts_cover_the_canvas_and_cells_are_even ... ok
+test library::tests::overlay_defaults_round_trip ... ok
+test library::tests::rename_duplicate_delete_work ... ok
+test model::tests::append_uses_first_track_then_continues ... ok
+test model::tests::aspect_presets_and_sizes ... ok
+test model::tests::audio_filters_include_mid_and_normalize ... ok
+test model::tests::clip_keyframes_interpolate_in_a_straight_line ... ok
+test model::tests::duplicate_and_copy_never_overlap ... ok
+test model::tests::freeze_frame_lands_after_source_and_keeps_look ... ok
+test model::tests::old_project_files_still_load_with_new_clip_fields ... ok
+test model::tests::overlap_is_rejected ... ok
+test model::tests::overlay_copy_and_track_flags ... ok
+test model::tests::project_round_trips ... ok
+test model::tests::slice_range_trims_and_shifts_clips ... ok
+test model::tests::split_at_speed_keeps_source_time ... ok
+test model::tests::split_keeps_source_time_and_volume ... ok
+test preview::tests::finds_two_jpeg_frames_in_stream ... ok
+test process::tests::child_process_helper_is_hidden_and_used_everywhere ... ok
+test selftest::tests::content_panels_export_checks ... ok
+test selftest::tests::parses_quality_lines ... ok
+test stickers::tests::at_least_120_stickers_with_categories ... ok
+test art::tests::style_bubble_and_effect_change_pixels ... ok
+test tools::custom_curve_tests::custom_points_drive_weights_and_source_mapping ... ok
+test tools::tests::curve_weights_average_one_and_change_timing ... ok
+test tools::tests::masks_cut_pixels_and_invert ... ok
+test transitions::alias_tests::new_favorite_transitions_start_on_a_and_end_on_b ... ok
+test stickers::tests::every_sticker_draws_unique_art_and_tint_changes_it ... ok
+test transitions::tests::fifty_plus_transitions_in_categories ... ok
+test transitions::tests::joins_need_two_touching_clips_and_a_transition ... ok
+test transitions::tests::every_transition_starts_at_a_ends_at_b_and_changes_mid ... ok
+test effects::tests::every_effect_changes_pixels_and_intensity_matters ... ok
+test art::tests::style_presets_are_real_distinct_looks ... ok
+
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+
+   Doc-tests dogcut_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
