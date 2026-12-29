@@ -1243,6 +1243,9 @@ fn build_export_command_inner(
                         sc.push("aresample=48000".into());
                     } else {
                         // Keep the pitch normal: time-stretch each slice.
+                        // A small silence pad gives atempo enough input to
+                        // work on very short slices; it is trimmed below.
+                        sc.push("apad=pad_dur=0.08".into());
                         sc.extend(atempo_filters(*sp));
                     }
                     // atempo output can be a few samples short on very small
