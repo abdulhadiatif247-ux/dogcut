@@ -69,13 +69,54 @@ impl DogCutApp {
                     self.preview_zoom = 1.0;
                 }
 
+                // Canvas ratio button, left of the zoom controls.
+                let ratio_rect = Rect::from_min_size(
+                    Pos2::new(minus.left() - 8.0 - 52.0, top.top() + 4.0),
+                    Vec2::new(52.0, 26.0),
+                );
+                let ratio_resp = ui.interact(ratio_rect, ui.id().with("pv_ratio"), Sense::click());
+                let ratio_open = self.aspect_menu_pos.is_some();
+                let rp = ui.painter_at(ratio_rect);
+                rr_fill(
+                    &rp,
+                    ratio_rect,
+                    8.0,
+                    if ratio_open {
+                        shade(52, 52, 54)
+                    } else if ratio_resp.hovered() {
+                        hover()
+                    } else {
+                        shade(27, 27, 28)
+                    },
+                );
+                rr_stroke(&rp, ratio_rect, 8.0, Stroke::new(1.0_f32, border_soft()));
+                rp.text(
+                    ratio_rect.center(),
+                    Align2::CENTER_CENTER,
+                    dogcut_core::model::Project::aspect_name(self.project.aspect),
+                    FontId::new(11.5, egui::FontFamily::Proportional),
+                    if ratio_resp.hovered() || ratio_open { text() } else { text_2() },
+                );
+                if ratio_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if ratio_resp.on_hover_text("Canvas aspect ratio").clicked() {
+                    self.aspect_menu_pos = if self.aspect_menu_pos.is_some() {
+                        None
+                    } else {
+                        self.aspect_menu_fresh = true;
+                        Some(Pos2::new(ratio_rect.left(), ratio_rect.bottom() + 4.0))
+                    };
+                }
+
                 let usable = Rect::from_min_max(
                     Pos2::new(area.left() + 12.0, area.top() + top_h),
                     Pos2::new(area.right() - 12.0, area.bottom() - controls_h),
                 );
-                let fit_scale = (usable.width() / 16.0).min(usable.height() / 9.0).max(10.0);
+                let (aw, ah) = dogcut_core::model::Project::aspect_ratio(self.project.aspect);
+                let fit_scale = (usable.width() / aw as f32).min(usable.height() / ah as f32).max(10.0);
                 let scale = fit_scale * self.preview_zoom;
-                let canvas = Rect::from_center_size(usable.center(), Vec2::new(16.0 * scale, 9.0 * scale));
+                let canvas = Rect::from_center_size(usable.center(), Vec2::new(aw as f32 * scale, ah as f32 * scale));
 
                 // The frame texture is composed on a worker thread (poll_preview
                 // in the app loop). Nothing here waits for image decoding.
@@ -99,13 +140,14 @@ impl DogCutApp {
                 // matches the export. Here we only compute their screen
                 // rectangles for click and drag hit testing.
                 let mut hits: Vec<(u64, Rect)> = Vec::new();
+                let (pw, ph) = self.project.preview_size();
                 for ov in &self.project.overlays {
                     if self.playhead >= ov.start && self.playhead < ov.end() {
                         let tl = (self.playhead - ov.start).max(0.0);
-                        let (x0, y0, x1, y1) = dogcut_core::art::overlay_hit_rect(ov, tl, 1280, 720);
+                        let (x0, y0, x1, y1) = dogcut_core::art::overlay_hit_rect(ov, tl, pw, ph);
                         let r = Rect::from_min_max(
-                            Pos2::new(canvas.left() + x0 / 1280.0 * canvas.width(), canvas.top() + y0 / 720.0 * canvas.height()),
-                            Pos2::new(canvas.left() + x1 / 1280.0 * canvas.width(), canvas.top() + y1 / 720.0 * canvas.height()),
+                            Pos2::new(canvas.left() + x0 / pw as f32 * canvas.width(), canvas.top() + y0 / ph as f32 * canvas.height()),
+                            Pos2::new(canvas.left() + x1 / pw as f32 * canvas.width(), canvas.top() + y1 / ph as f32 * canvas.height()),
                         );
                         hits.push((ov.id, r.expand(3.0)));
                     }

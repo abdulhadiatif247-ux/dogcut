@@ -1076,6 +1076,14 @@ mod tests {
         assert_eq!(active_joins(&p, 1.6).len(), 0);
         assert_eq!(active_joins(&p, 2.4).len(), 0);
         assert!(has_transitions(&p));
-        let _ = Track { id: 0, kind: TrackKind::Video, name: String::new(), clips: Vec::new() };
+        let _ = Track {
+            id: 0,
+            kind: TrackKind::Video,
+            name: String::new(),
+            clips: Vec::new(),
+            hidden: false,
+            locked: false,
+            muted: false,
+        };
     }
 }

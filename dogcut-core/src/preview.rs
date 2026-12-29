@@ -162,7 +162,7 @@ impl PreviewEngine {
 
     fn render_clips(&mut self, project: &Project, timeline_time: f64, width: u32, height: u32) -> RgbaImage {
         // Live checkerboard when a keyed clip (Remove BG) is on screen.
-        let keyed_active = project.tracks.iter().filter(|t| t.kind == TrackKind::Video).any(|t| {
+        let keyed_active = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden).any(|t| {
             t.clips.iter().any(|c| {
                 c.key_mode != KeyMode::None && timeline_time >= c.start && timeline_time < c.end()
             })
@@ -180,7 +180,7 @@ impl PreviewEngine {
             }
         }
 
-        for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+        for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
             let clip = track
                 .clips
                 .iter()
@@ -250,7 +250,8 @@ impl PreviewEngine {
                 }
             }
 
-            let fit = (width as f32 / iw as f32).min(height as f32 / ih as f32);
+            // Crop-fill: cover the canvas and centre-crop the overflow, like CapCut.
+            let fit = (width as f32 / iw as f32).max(height as f32 / ih as f32);
             let base_w = (iw as f32 * fit).round().max(1.0);
             let base_h = (ih as f32 * fit).round().max(1.0);
             if frame.dimensions() != (base_w as u32, base_h as u32) {

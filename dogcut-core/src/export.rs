@@ -492,7 +492,8 @@ fn build_export_command_inner(
     let mut next_input = 1usize;
 
     // Video clips, ordered by track (bottom first), then start time.
-    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video) {
+    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
+        let audio_on = !track.muted;
         let mut ordered: Vec<&crate::model::Clip> = track.clips.iter().collect();
         ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
         for clip in ordered {
@@ -512,7 +513,7 @@ fn build_export_command_inner(
                 let vi = next_input;
                 next_input += 1;
                 let mut ai = None;
-                if asset.has_audio {
+                if asset.has_audio && audio_on {
                     args.push("-ss".into());
                     args.push(fmt(clip.in_point));
                     args.push("-t".into());
@@ -533,7 +534,7 @@ fn build_export_command_inner(
                 let vi = next_input;
                 next_input += 1;
                 let mut ai = None;
-                if asset.has_audio {
+                if asset.has_audio && audio_on {
                     args.push("-ss".into());
                     args.push(fmt(clip.in_point));
                     args.push("-t".into());
@@ -568,7 +569,7 @@ fn build_export_command_inner(
                     clip,
                     asset,
                     video_input: vi,
-                    audio_input: if asset.has_audio { Some(vi) } else { None },
+                    audio_input: if asset.has_audio && audio_on { Some(vi) } else { None },
                     is_video: true,
                     mask_input: None,
                 });
@@ -576,7 +577,7 @@ fn build_export_command_inner(
         }
     }
     // Audio-only clips.
-    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Audio) {
+    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.muted && !t.hidden) {
         let mut ordered: Vec<&crate::model::Clip> = track.clips.iter().collect();
         ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
         for clip in ordered {
@@ -705,9 +706,12 @@ fn build_export_command_inner(
         // Only scale when the source size does not match the target size.
         let dims_match = asset.width == w && asset.height == h;
         if !dims_match {
+            // Crop-fill: cover the canvas, then crop the overflow from the
+            // centre. This matches the preview for every aspect preset.
             chain.push(format!(
-                "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2"
+                "scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2"
             ));
+            chain.push(format!("crop={w}:{h}"));
         }
         // 0.3.2 mask: multiply the clip alpha by the cached matte.
         let input_prefix = format!("[{}:v]", c.video_input);

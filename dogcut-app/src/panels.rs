@@ -692,6 +692,10 @@ impl DogCutApp {
     // ------------------------------------------------------------------
 
     pub(crate) fn edit_clip(&mut self, clip_id: u64, f: impl FnOnce(&mut Clip)) {
+        if self.project.clip_locked(clip_id) {
+            self.status = "Track is locked".into();
+            return;
+        }
         self.push_undo();
         if let Some(c) = self.project.clip_mut(clip_id) {
             f(c);

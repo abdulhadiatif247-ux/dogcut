@@ -3,7 +3,7 @@ use crate::app::{
     RULER_H, TRACK_GAP, TRACK_H,
 };
 use crate::theme::*;
-use crate::icons::{icon_button, icon_menu_row, Icon};
+use crate::icons::{draw_icon, icon_button, icon_menu_row, Icon};
 use dogcut_core::model::{Clip, Overlay, OverlayKind, StickerShape, TrackKind};
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Pos2, Rect, Rounding,
@@ -170,6 +170,77 @@ impl DogCutApp {
         }
     }
 
+    /// Quick menu for a text, caption or sticker overlay (right-click on the
+    /// overlay lane).
+    pub(crate) fn overlay_menu(&mut self, ctx: &egui::Context) {
+        let Some((ov_id, pos)) = self.overlay_menu else {
+            return;
+        };
+        let Some(ov) = self.project.overlay(ov_id).cloned() else {
+            self.overlay_menu = None;
+            return;
+        };
+        let screen = ctx.screen_rect();
+        let menu_pos = Pos2::new(
+            pos.x.min(screen.right() - 200.0).max(6.0),
+            pos.y.min(screen.bottom() - 210.0).max(6.0),
+        );
+        let mut act: Option<&str> = None;
+        let area = egui::Area::new(egui::Id::new("dogcut_overlay_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu_pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0_f32, border()))
+                    .rounding(Rounding::same(7.0))
+                    .inner_margin(Margin::same(5.0))
+                    .show(ui, |ui| {
+                        ui.set_width(190.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let edit_icon = if ov.kind == OverlayKind::Sticker { Icon::Stickers } else { Icon::Text };
+                        if icon_menu_row(ui, edit_icon, "Edit", "") {
+                            act = Some("edit");
+                        }
+                        if icon_menu_row(ui, Icon::Copy, "Copy", "") {
+                            act = Some("copy");
+                        }
+                        if self.overlay_clipboard.is_some()
+                            && icon_menu_row(ui, Icon::Plus, "Paste at playhead", "")
+                        {
+                            act = Some("paste");
+                        }
+                        if icon_menu_row(ui, Icon::Duplicate, "Duplicate", "") {
+                            act = Some("duplicate");
+                        }
+                        if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
+                            act = Some("delete");
+                        }
+                    });
+            });
+        if let Some(a) = act {
+            self.overlay_menu = None;
+            match a {
+                "edit" => self.open_overlay_editor(ov_id),
+                "copy" => self.copy_overlay(ov_id),
+                "paste" => self.paste_overlay(),
+                "duplicate" => self.duplicate_overlay(ov_id),
+                "delete" => {
+                    self.selected_overlay = Some(ov_id);
+                    self.selected_clip = None;
+                    self.timed("Delete overlay", |s| s.remove_overlay(ov_id));
+                }
+                _ => {}
+            }
+        } else {
+            let pointer = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(Pos2::ZERO);
+            let clicked_out = ctx.input(|i| i.pointer.primary_pressed()) && !area.response.rect.contains(pointer);
+            if clicked_out || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.overlay_menu = None;
+            }
+        }
+    }
+
     fn draw_timeline(&mut self, ui: &mut Ui) {
         let project = self.project.clone();
         let avail = ui.available_size();
@@ -293,6 +364,7 @@ impl DogCutApp {
 
         let mut hits: Vec<ClipHit> = Vec::new();
         let mut overlay_hits: Vec<(u64, Rect)> = Vec::new();
+        let mut track_btn_hits: Vec<(usize, u8, Rect)> = Vec::new();
         let min_clip_width = 2.0f32;
         let header_clip = Rect::from_min_max(
             Pos2::new(area.left(), area.top() + RULER_H),
@@ -437,6 +509,33 @@ impl DogCutApp {
                 text_3(),
             );
             rr_fill(&hp, Rect::from_min_size(Pos2::new(header.left(), header.top() + 9.0), Vec2::new(2.5, header.height() - 18.0)), 1.0, shade(86, 86, 88));
+
+            // Track controls: hide (video) or mute (audio), and lock.
+            let btn_y = header.center().y - 12.0;
+            let lock_rect = Rect::from_min_size(Pos2::new(header.right() - 4.0 - 24.0, btn_y), Vec2::new(24.0, 24.0));
+            let toggle_rect = Rect::from_min_size(Pos2::new(lock_rect.left() - 3.0 - 24.0, btn_y), Vec2::new(24.0, 24.0));
+            let toggle_on = if kind == TrackKind::Video { track.hidden } else { track.muted };
+            let toggle_icon = match (kind, toggle_on) {
+                (TrackKind::Video, false) => Icon::Eye,
+                (TrackKind::Video, true) => Icon::EyeOff,
+                (_, false) => Icon::Volume,
+                (_, true) => Icon::Mute,
+            };
+            let mouse_pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-999.0, -999.0));
+            for (rect, icon, on, what) in [
+                (toggle_rect, toggle_icon, toggle_on, 0u8),
+                (lock_rect, if track.locked { Icon::Lock } else { Icon::LockOpen }, track.locked, 1u8),
+            ] {
+                let hovered = rect.contains(mouse_pos);
+                if on {
+                    rr_fill(&hp, rect, 6.0, active());
+                    rr_stroke(&hp, rect, 6.0, Stroke::new(1.0_f32, shade(110, 110, 112)));
+                } else if hovered {
+                    rr_fill(&hp, rect, 6.0, hover());
+                }
+                draw_icon(&hp, rect.center(), icon, 14.0, if on || hovered { text() } else { text_3() });
+                track_btn_hits.push((ti, what, rect));
+            }
 
             // Lane background (flat lane, no square corners over the card).
             let lane = Rect::from_min_size(Pos2::new(content_left, y), Vec2::new(content_w, TRACK_H));
@@ -621,6 +720,21 @@ impl DogCutApp {
                 }
                 hits.push(ClipHit { clip_id: clip.id, track: ti, rect });
             }
+
+            // Visible state: dim a hidden lane and tag hidden or muted tracks.
+            if track.hidden {
+                lane_painter.rect_filled(lane, Rounding::ZERO, Color32::from_black_alpha(150));
+            }
+            if track.hidden || track.muted {
+                let tag = if track.hidden { "Hidden" } else { "Muted" };
+                lane_painter.text(
+                    Pos2::new(lane.left() + 8.0, lane.top() + 11.0),
+                    Align2::LEFT_CENTER,
+                    tag,
+                    FontId::new(9.5, egui::FontFamily::Proportional),
+                    shade(236, 192, 120),
+                );
+            }
         }
 
         // Empty state hint.
@@ -665,29 +779,46 @@ impl DogCutApp {
         if ui.input(|i| i.pointer.secondary_clicked()) {
             if let Some(pos) = pointer {
                 if area.contains(pos) {
-                    if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
+                    if let Some(&(ov_id, _)) = overlay_hits.iter().rev().find(|(_, r)| r.contains(pos)) {
+                        self.pause();
+                        self.selected_overlay = Some(ov_id);
+                        self.selected_clip = None;
+                        self.selected_track = None;
+                        self.drag = None;
+                        self.overlay_drag = None;
+                        self.clip_menu = None;
+                        self.overlay_menu = Some((ov_id, pos));
+                    } else if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
                         self.pause();
                         self.selected_clip = Some(hit.clip_id);
                         self.selected_track = Some(hit.track);
                         self.selected_overlay = None;
                         self.drag = None;
                         self.overlay_drag = None;
+                        self.overlay_menu = None;
                         self.clip_menu = Some((hit.clip_id, pos));
                     } else {
                         self.clip_menu = None;
+                        self.overlay_menu = None;
                     }
                 } else {
                     self.clip_menu = None;
+                    self.overlay_menu = None;
                 }
             }
         } else if pressed {
             self.clip_menu = None;
+            self.overlay_menu = None;
         }
 
         if pressed {
             if let Some(pos) = pointer {
                 if area.contains(pos) {
-                    if let Some(&(jc, _)) = join_btn_hits.iter().find(|(_, r)| r.contains(pos)) {
+                    if let Some(&(ti, what, _)) = track_btn_hits.iter().find(|(_, _, r)| r.contains(pos)) {
+                        self.toggle_track(ti, what);
+                        self.scrub = false;
+                        self.overlay_drag = None;
+                    } else if let Some(&(jc, _)) = join_btn_hits.iter().find(|(_, r)| r.contains(pos)) {
                         // 0.3.3: clicking a join button selects the join and
                         // opens the Transitions panel.
                         self.pause();
@@ -729,7 +860,11 @@ impl DogCutApp {
                         self.selected_track = Some(hit.track);
                         self.selected_overlay = None;
                         self.overlay_drag = None;
-                        if let Some(clip) = self.project.clip(hit.clip_id).cloned() {
+                        if self.project.clip_locked(hit.clip_id) {
+                            self.drag = None;
+                            self.scrub = false;
+                            self.status = "Track is locked".into();
+                        } else if let Some(clip) = self.project.clip(hit.clip_id).cloned() {
                             let local_x = pos.x - hit.rect.left();
                             let mode = if local_x <= EDGE && hit.rect.width() > EDGE * 2.5 {
                                 DragMode::TrimLeft

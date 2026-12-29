@@ -250,6 +250,9 @@ impl TimelineAudio {
             if track.kind != TrackKind::Audio && track.kind != TrackKind::Video {
                 continue;
             }
+            if track.hidden || track.muted {
+                continue;
+            }
             for clip in &track.clips {
                 if clip.muted || clip.volume <= 0.0001 {
                     continue;

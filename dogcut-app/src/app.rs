@@ -7,7 +7,7 @@ use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
 };
-use dogcut_core::model::{Asset, Clip, KeyMode, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
+use dogcut_core::model::{Asset, Clip, KeyMode, Overlay, OverlayKind, Project, StickerShape, TrackKind, WatermarkMode};
 use dogcut_core::preview::{synthetic_frame, Mjpeg, PreviewEngine};
 use dogcut_core::selftest::process_memory_bytes;
 use eframe::egui::{
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub(crate) const HEADER_W: f32 = 84.0;
+pub(crate) const HEADER_W: f32 = 112.0;
 pub(crate) const RULER_H: f32 = 24.0;
 pub(crate) const TRACK_H: f32 = 48.0;
 pub(crate) const TRACK_GAP: f32 = 6.0;
@@ -381,9 +381,13 @@ pub struct DogCutApp {
     pub(crate) theme_kind: ThemeKind,
     pub(crate) theme_menu_open: bool,
     pub(crate) theme_menu_pos: Option<Pos2>,
+    pub(crate) aspect_menu_pos: Option<Pos2>,
+    pub(crate) aspect_menu_fresh: bool,
     // Timeline clip menu and clipboard.
     pub(crate) clip_menu: Option<(u64, Pos2)>,
     pub(crate) clip_clipboard: Option<Clip>,
+    pub(crate) overlay_clipboard: Option<Overlay>,
+    pub(crate) overlay_menu: Option<(u64, Pos2)>,
 }
 
 impl DogCutApp {
@@ -535,8 +539,12 @@ impl DogCutApp {
             theme_kind: saved_theme,
             theme_menu_open: false,
             theme_menu_pos: None,
+            aspect_menu_pos: None,
+            aspect_menu_fresh: false,
             clip_menu: None,
             clip_clipboard: None,
+            overlay_clipboard: None,
+            overlay_menu: None,
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -624,6 +632,114 @@ impl DogCutApp {
             });
         if let Some(k) = pick {
             self.set_theme(ctx, k);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 0.4.3 Canvas aspect ratio (16:9, 9:16, 1:1, 4:5)
+    // ------------------------------------------------------------------
+
+    /// Export pixels for the picked size: 0 = Source, 1 = 1080p, 2 = 720p.
+    pub(crate) fn export_size_for(project: &Project, export_size: u8) -> (u32, u32) {
+        match export_size {
+            0 => (project.width, project.height),
+            1 => Project::aspect_size(project.aspect, true),
+            _ => Project::aspect_size(project.aspect, false),
+        }
+    }
+
+    pub(crate) fn set_aspect(&mut self, aspect: u8) {
+        self.aspect_menu_pos = None;
+        if self.project.aspect == aspect {
+            return;
+        }
+        self.push_undo();
+        self.project.set_aspect(aspect);
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+        self.status = format!(
+            "Canvas {}  ({} x {})",
+            Project::aspect_name(aspect),
+            self.project.width,
+            self.project.height
+        );
+    }
+
+    pub(crate) fn aspect_menu(&mut self, ctx: &egui::Context) {
+        let Some(anchor) = self.aspect_menu_pos else {
+            return;
+        };
+        let opened_this_frame = self.aspect_menu_fresh;
+        self.aspect_menu_fresh = false;
+        let screen = ctx.screen_rect();
+        let pos = Pos2::new(
+            anchor.x.clamp(8.0, (screen.right() - 180.0).max(8.0)),
+            anchor.y.clamp(8.0, (screen.bottom() - 170.0).max(8.0)),
+        );
+        let mut pick: Option<u8> = None;
+        let mut close = false;
+        egui::Area::new(egui::Id::new("dogcut_aspect_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(panel_2())
+                    .stroke(Stroke::new(1.0_f32, border_soft()))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.set_width(164.0);
+                        ui.label(egui::RichText::new("RATIO").size(10.0).color(text_3()).strong());
+                        ui.add_space(4.0);
+                        for a in 0u8..4 {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(164.0, 32.0), Sense::click());
+                            let p = ui.painter_at(rect);
+                            let is_active = self.project.aspect == a;
+                            if is_active {
+                                rr_fill(&p, rect, 8.0, active());
+                            } else if resp.hovered() {
+                                rr_fill(&p, rect, 8.0, hover());
+                            }
+                            // Small canvas glyph with the preset shape.
+                            let (aw, ah) = Project::aspect_ratio(a);
+                            let k = 14.0 / (aw.max(ah) as f32);
+                            let g = Rect::from_center_size(Pos2::new(rect.left() + 18.0, rect.center().y), Vec2::new(aw as f32 * k, ah as f32 * k));
+                            rr_stroke(&p, g, 2.0, Stroke::new(1.4_f32, if is_active || resp.hovered() { text() } else { text_2() }));
+                            p.text(
+                                Pos2::new(rect.left() + 36.0, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                Project::aspect_name(a),
+                                FontId::new(12.5, egui::FontFamily::Proportional),
+                                if is_active { text() } else { text_2() },
+                            );
+                            if is_active {
+                                draw_icon(&p, Pos2::new(rect.right() - 16.0, rect.center().y), Icon::Check, 13.0, text());
+                            }
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if resp.clicked() {
+                                pick = Some(a);
+                            }
+                        }
+                    });
+            });
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside = !opened_this_frame
+            && ctx.input(|i| {
+                i.pointer.any_click()
+                    && i.pointer
+                        .interact_pos()
+                        .map(|p| !egui::Rect::from_min_size(pos, Vec2::new(180.0, 170.0)).contains(p))
+                        .unwrap_or(false)
+            });
+        if esc || outside {
+            close = true;
+        }
+        if let Some(a) = pick {
+            self.set_aspect(a);
+        } else if close {
+            self.aspect_menu_pos = None;
         }
     }
 
@@ -1079,6 +1195,7 @@ impl DogCutApp {
         if is_video && !has_video_clip {
             self.project.width = (asset.width & !1).max(2);
             self.project.height = (asset.height & !1).max(2);
+            self.project.aspect = Project::aspect_from_dims(self.project.width, self.project.height);
             self.project.fps = asset.fps.round().clamp(1.0, 120.0) as u32;
         }
     }
@@ -1388,6 +1505,12 @@ impl DogCutApp {
 
     pub(crate) fn split_selected(&mut self) {
         self.pause();
+        if let Some(id) = self.selected_clip {
+            if self.project.clip_locked(id) {
+                self.status = "Track is locked".into();
+                return;
+            }
+        }
         self.push_undo();
         let n = self.project.split_at(self.selected_clip, self.playhead);
         if n == 0 {
@@ -1406,6 +1529,10 @@ impl DogCutApp {
             return;
         };
         self.pause();
+        if self.project.clip_locked(id) {
+            self.status = "Track is locked".into();
+            return;
+        }
         self.push_undo();
         if self.project.remove_clip(id).is_some() {
             self.selected_clip = None;
@@ -1451,8 +1578,14 @@ impl DogCutApp {
         };
         let track = self
             .selected_track
-            .filter(|&t| self.project.tracks.get(t).map(|tr| tr.kind == want).unwrap_or(false))
-            .or_else(|| self.project.tracks.iter().position(|t| t.kind == want));
+            .filter(|&t| {
+                self.project
+                    .tracks
+                    .get(t)
+                    .map(|tr| tr.kind == want && !tr.locked)
+                    .unwrap_or(false)
+            })
+            .or_else(|| self.project.tracks.iter().position(|t| t.kind == want && !t.locked));
         let Some(track) = track else {
             self.status = "Add a track of this kind first".into();
             return;
@@ -1477,6 +1610,10 @@ impl DogCutApp {
     /// Duplicate a clip right after itself.
     pub(crate) fn duplicate_clip(&mut self, id: u64) {
         self.pause();
+        if self.project.clip_locked(id) {
+            self.status = "Track is locked".into();
+            return;
+        }
         self.push_undo();
         match self.project.duplicate_clip(id) {
             Some(new_id) => {
@@ -1495,9 +1632,43 @@ impl DogCutApp {
 
     /// Mute or unmute a clip's own audio.
     pub(crate) fn toggle_clip_mute(&mut self, id: u64) {
+        if self.project.clip_locked(id) {
+            self.status = "Track is locked".into();
+            return;
+        }
         let muted = self.project.clip(id).map(|c| c.muted).unwrap_or(false);
         self.edit_clip(id, |c| c.muted = !muted);
         self.status = if muted { "Clip audio on" } else { "Clip audio muted" }.into();
+    }
+
+    /// Toggle a track state: 0 = hide, 1 = lock, 2 = mute.
+    pub(crate) fn toggle_track(&mut self, ti: usize, what: u8) {
+        self.pause();
+        let Some(track) = self.project.tracks.get(ti) else { return };
+        let (name, hidden, locked, muted) = (track.name.clone(), track.hidden, track.locked, track.muted);
+        self.push_undo();
+        let Some(track) = self.project.tracks.get_mut(ti) else {
+            self.undo.pop();
+            return;
+        };
+        let msg = match what {
+            0 => {
+                track.hidden = !hidden;
+                if track.hidden { format!("{name}: hidden") } else { format!("{name}: shown") }
+            }
+            1 => {
+                track.locked = !locked;
+                if track.locked { format!("{name}: locked") } else { format!("{name}: unlocked") }
+            }
+            _ => {
+                track.muted = !muted;
+                if track.muted { format!("{name}: muted") } else { format!("{name}: sound on") }
+            }
+        };
+        self.status = msg;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.drag = None;
+        self.auto_save();
     }
 
     pub(crate) fn fit_timeline(&mut self) {
@@ -1910,6 +2081,65 @@ impl DogCutApp {
         self.dirty = true;
         self.preview_rev = self.preview_rev.wrapping_add(1);
         self.auto_save();
+    }
+
+    /// Right-click overlay menu actions (text, caption, sticker).
+    pub(crate) fn copy_overlay(&mut self, id: u64) {
+        if let Some(ov) = self.project.overlay(id).cloned() {
+            self.overlay_clipboard = Some(ov);
+            self.status = "Overlay copied".into();
+        }
+    }
+
+    pub(crate) fn paste_overlay(&mut self) {
+        self.pause();
+        let Some(src) = self.overlay_clipboard.clone() else {
+            self.status = "Copy an overlay first".into();
+            return;
+        };
+        self.push_undo();
+        let start = self.playhead.max(0.0);
+        let id = self.project.add_overlay_copy(&src, start);
+        self.selected_overlay = Some(id);
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.overlay_drag = None;
+        self.status = "Overlay pasted".into();
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    pub(crate) fn duplicate_overlay(&mut self, id: u64) {
+        self.pause();
+        let Some(src) = self.project.overlay(id).cloned() else { return };
+        self.push_undo();
+        let start = src.end();
+        let new_id = self.project.add_overlay_copy(&src, start);
+        self.selected_overlay = Some(new_id);
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.overlay_drag = None;
+        self.status = "Overlay duplicated".into();
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.dirty = true;
+        self.auto_save();
+    }
+
+    pub(crate) fn open_overlay_editor(&mut self, id: u64) {
+        let Some(ov) = self.project.overlay(id).cloned() else { return };
+        self.selected_overlay = Some(id);
+        self.selected_clip = None;
+        self.selected_track = None;
+        self.overlay_drag = None;
+        self.active_tab = if ov.kind == OverlayKind::Sticker {
+            ToolTab::Stickers
+        } else if ov.kind == OverlayKind::Caption {
+            ToolTab::Captions
+        } else {
+            ToolTab::Text
+        };
+        self.status = "Edit overlay".into();
     }
 
     pub(crate) fn remove_overlay(&mut self, id: u64) {
@@ -2380,7 +2610,8 @@ impl DogCutApp {
                 while let Ok(newer) = job_rx.try_recv() {
                     job = newer;
                 }
-                let mut img = engine.render(&job.project, job.time, 1280, 720);
+                let (pw, ph) = job.project.preview_size();
+                let mut img = engine.render(&job.project, job.time, pw, ph);
                 if job.project.watermark_enabled && job.project.watermark_mode != WatermarkMode::Off {
                     dogcut_core::keyer::apply_watermark_preview(&mut img, job.project.watermark_mode, job.project.watermark_box);
                 }
@@ -2473,6 +2704,7 @@ impl DogCutApp {
         }
         self.drop_overlay(ctx);
         self.theme_menu(ctx);
+        self.aspect_menu(ctx);
 
         if self.playing
             || self.export_rx.is_some()

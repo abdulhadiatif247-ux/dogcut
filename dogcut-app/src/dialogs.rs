@@ -176,10 +176,12 @@ impl DogCutApp {
                         if chip_button(ui, &format!("Source  {} x {}", self.project.width, self.project.height), self.export_size == 0).clicked() {
                             self.export_size = 0;
                         }
-                        if chip_button(ui, "1080p  1920 x 1080", self.export_size == 1).clicked() {
+                        let (aw, ah) = DogCutApp::export_size_for(&self.project, 1);
+                        if chip_button(ui, &format!("1080p  {aw} x {ah}"), self.export_size == 1).clicked() {
                             self.export_size = 1;
                         }
-                        if chip_button(ui, "720p  1280 x 720", self.export_size == 2).clicked() {
+                        let (bw, bh) = DogCutApp::export_size_for(&self.project, 2);
+                        if chip_button(ui, &format!("720p  {bw} x {bh}"), self.export_size == 2).clicked() {
                             self.export_size = 2;
                         }
                     });
@@ -214,11 +216,7 @@ impl DogCutApp {
                     ui.add_space(6.0);
                     let total = self.total_duration();
                     let crf = export_crf(self.export_quality);
-                    let (w, h) = match self.export_size {
-                        0 => (self.project.width, self.project.height),
-                        1 => (1920, 1080),
-                        _ => (1280, 720),
-                    };
+                    let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
                     let fps = match self.export_fps {
                         0 => self.project.fps,
                         1 => 30,
@@ -244,11 +242,7 @@ impl DogCutApp {
             self.show_export = true;
         }
         if export_clicked {
-            let (w, h) = match self.export_size {
-                0 => (self.project.width, self.project.height),
-                1 => (1920, 1080),
-                _ => (1280, 720),
-            };
+            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
             let fps = match self.export_fps {
                 0 => self.project.fps,
                 1 => 30,
@@ -260,7 +254,7 @@ impl DogCutApp {
             let default_name = if self.export_size == 0 {
                 format!("{base}.mp4")
             } else {
-                format!("{base}_{h}p.mp4")
+                format!("{base}_{}p.mp4", h.min(w))
             };
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("MP4 video", &["mp4"])

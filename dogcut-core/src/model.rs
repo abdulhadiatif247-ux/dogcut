@@ -620,6 +620,15 @@ pub struct Track {
     pub kind: TrackKind,
     pub name: String,
     pub clips: Vec<Clip>,
+    /// Hidden tracks are left out of the preview and the export.
+    #[serde(default)]
+    pub hidden: bool,
+    /// Locked tracks refuse edits: move, trim, split and delete.
+    #[serde(default)]
+    pub locked: bool,
+    /// Muted tracks are left out of the audio mix and the export audio.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -643,6 +652,9 @@ pub struct Project {
     /// Timeline second chosen as the project card cover. None uses the first frame.
     #[serde(default)]
     pub cover_frame: Option<f64>,
+    /// Canvas aspect: 0 = 16:9, 1 = 9:16, 2 = 1:1, 3 = 4:5.
+    #[serde(default)]
+    pub aspect: u8,
     pub next_id: u64,
 }
 
@@ -667,6 +679,7 @@ impl Project {
             watermark_mode: WatermarkMode::Off,
             watermark_box: default_watermark_box(),
             cover_frame: None,
+            aspect: 0,
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -690,8 +703,91 @@ impl Project {
             kind,
             name: format!("{}{}", kind.prefix(), number),
             clips: Vec::new(),
+            hidden: false,
+            locked: false,
+            muted: false,
         });
         self.tracks.len() - 1
+    }
+
+    /// Aspect preset name shown in the UI.
+    pub fn aspect_name(aspect: u8) -> &'static str {
+        match aspect {
+            1 => "9:16",
+            2 => "1:1",
+            3 => "4:5",
+            _ => "16:9",
+        }
+    }
+
+    /// Aspect preset as a width:height pair.
+    pub fn aspect_ratio(aspect: u8) -> (u32, u32) {
+        match aspect {
+            1 => (9, 16),
+            2 => (1, 1),
+            3 => (4, 5),
+            _ => (16, 9),
+        }
+    }
+
+    /// Canvas pixels for an aspect preset at 1080p (`hd`) or 720p quality.
+    pub fn aspect_size(aspect: u8, hd: bool) -> (u32, u32) {
+        let base = if hd { 1080.0 } else { 720.0 };
+        let (aw, ah) = Self::aspect_ratio(aspect);
+        let (mut w, mut h) = if aw >= ah {
+            ((base * aw as f32 / ah as f32).round() as u32, base as u32)
+        } else {
+            (base as u32, (base * ah as f32 / aw as f32).round() as u32)
+        };
+        w &= !1;
+        h &= !1;
+        (w.max(2), h.max(2))
+    }
+
+    /// Closest aspect preset for a source size, used when the first clip or
+    /// photo sets the canvas.
+    pub fn aspect_from_dims(w: u32, h: u32) -> u8 {
+        if w == 0 || h == 0 {
+            return 0;
+        }
+        let r = h as f32 / w as f32;
+        if r > 1.45 {
+            1
+        } else if r > 1.1 {
+            3
+        } else if r > 0.9 {
+            2
+        } else {
+            0
+        }
+    }
+
+    /// Preview canvas pixels for the current aspect (720p short side).
+    pub fn preview_size(&self) -> (u32, u32) {
+        Self::aspect_size(self.aspect, false)
+    }
+
+    /// Change the canvas aspect and resize the canvas to match it, keeping
+    /// 1080p or 720p quality based on the current canvas size.
+    pub fn set_aspect(&mut self, aspect: u8) {
+        self.aspect = aspect.min(3);
+        let hd = self.width.max(self.height) > 1366;
+        let (w, h) = Self::aspect_size(self.aspect, hd);
+        self.width = w;
+        self.height = h;
+    }
+
+    /// Index of the track that holds a clip.
+    pub fn track_of_clip(&self, clip_id: u64) -> Option<usize> {
+        self.locate_clip(clip_id).map(|(ti, _)| ti)
+    }
+
+    /// True when the clip sits on a locked track.
+    pub fn clip_locked(&self, clip_id: u64) -> bool {
+        self.track_of_clip(clip_id)
+            .and_then(|ti| self.tracks.get(ti))
+            .map(|t| t.locked)
+            .unwrap_or(false)
     }
 
     pub fn total_duration(&self) -> f64 {
@@ -1160,6 +1256,17 @@ impl Project {
         self.overlays.iter_mut().find(|o| o.id == id)
     }
 
+    /// Add a copy of an overlay at `start` with a fresh id. Used by
+    /// Duplicate and Paste for text, caption and sticker overlays.
+    pub fn add_overlay_copy(&mut self, src: &Overlay, start: f64) -> u64 {
+        let id = self.new_id();
+        let mut copy = src.clone();
+        copy.id = id;
+        copy.start = start.max(0.0);
+        self.overlays.push(copy);
+        id
+    }
+
     pub fn remove_overlay(&mut self, id: u64) -> Option<Overlay> {
         let idx = self.overlays.iter().position(|o| o.id == id)?;
         Some(self.overlays.remove(idx))
@@ -1295,6 +1402,56 @@ mod tests {
         assert!((q.total_duration() - 9.0).abs() < 1e-9);
         assert_eq!(q.overlays.len(), 1);
         assert_eq!(q.overlays[0].text, "Hello");
+    }
+
+    #[test]
+    fn aspect_presets_and_sizes() {
+        assert_eq!(Project::aspect_size(0, true), (1920, 1080));
+        assert_eq!(Project::aspect_size(1, true), (1080, 1920));
+        assert_eq!(Project::aspect_size(2, true), (1080, 1080));
+        assert_eq!(Project::aspect_size(3, true), (1080, 1350));
+        assert_eq!(Project::aspect_size(0, false), (1280, 720));
+        assert_eq!(Project::aspect_size(1, false), (720, 1280));
+        assert_eq!(Project::aspect_size(2, false), (720, 720));
+        assert_eq!(Project::aspect_size(3, false), (720, 900));
+        assert_eq!(Project::aspect_from_dims(1920, 1080), 0);
+        assert_eq!(Project::aspect_from_dims(1080, 1920), 1);
+        assert_eq!(Project::aspect_from_dims(1080, 1080), 2);
+        assert_eq!(Project::aspect_from_dims(1080, 1350), 3);
+        let mut p = Project::new();
+        assert_eq!((p.width, p.height), (1920, 1080));
+        p.set_aspect(1);
+        assert_eq!((p.width, p.height), (1080, 1920));
+        assert_eq!(p.preview_size(), (720, 1280));
+        // A 720p project stays 720p when the aspect changes.
+        let mut q = Project::new();
+        q.width = 1280;
+        q.height = 720;
+        q.set_aspect(2);
+        assert_eq!((q.width, q.height), (720, 720));
+    }
+
+    #[test]
+    fn overlay_copy_and_track_flags() {
+        let mut p = Project::new();
+        let a = p.add_overlay(OverlayKind::Text, "Hello", StickerShape::Circle, 1.0, 2.0, 0.5, 0.5, 0.08);
+        let src = p.overlay(a).unwrap().clone();
+        let b = p.add_overlay_copy(&src, 6.0);
+        assert_ne!(a, b);
+        let copy = p.overlay(b).unwrap();
+        assert!((copy.start - 6.0).abs() < 1e-9);
+        assert_eq!(copy.text, "Hello");
+        assert_eq!(copy.kind, OverlayKind::Text);
+        assert_eq!(p.overlays.len(), 2);
+        // New tracks start with hide, lock and mute off.
+        let ti = p.add_track(TrackKind::Video);
+        let t = &p.tracks[ti];
+        assert!(!t.hidden && !t.locked && !t.muted);
+        let aid = p.add_asset(asset(1, TrackKind::Video, 5.0));
+        let cid = p.add_clip(ti, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        assert!(!p.clip_locked(cid));
+        p.tracks[ti].locked = true;
+        assert!(p.clip_locked(cid));
     }
 
     #[test]
