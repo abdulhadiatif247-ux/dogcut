@@ -43,6 +43,8 @@ impl DogCutApp {
         self.help_panel(ctx);
         self.performance_window(ctx);
         self.export_window(ctx);
+        self.mixer_window(ctx);
+        self.settings_window(ctx);
         self.transition_drag_overlay(ctx);
     }
 

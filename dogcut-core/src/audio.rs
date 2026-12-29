@@ -322,8 +322,10 @@ impl TimelineAudio {
         let mut clips = Vec::new();
         // Voice clips make ducked music clips quieter.
         let mut voice_spans: Vec<(f64, f64)> = Vec::new();
+        let any_solo = project.tracks.iter().any(|t| t.solo && !t.hidden && !t.muted);
+        let master = project.master_volume.clamp(0.0, 2.0);
         for track in &project.tracks {
-            if track.hidden || track.muted {
+            if track.hidden || track.muted || (any_solo && !track.solo) {
                 continue;
             }
             for clip in &track.clips {
@@ -344,9 +346,10 @@ impl TimelineAudio {
             if track.kind != TrackKind::Audio && track.kind != TrackKind::Video {
                 continue;
             }
-            if track.hidden || track.muted {
+            if track.hidden || track.muted || (any_solo && !track.solo) {
                 continue;
             }
+            let gain = track.volume.clamp(0.0, 2.0) * master;
             for clip in &track.clips {
                 if clip.muted || (clip.volume <= 0.0001 && clip.keyframes.is_empty()) {
                     continue;
@@ -362,7 +365,7 @@ impl TimelineAudio {
                         start: clip.start,
                         in_point: clip.in_point,
                         duration: clip.duration,
-                        volume: clip.volume.clamp(0.0, 2.0),
+                        volume: (clip.volume * gain).clamp(0.0, 4.0),
                         speed,
                         curve: clip.speed_curve,
                         ramp: clip.speed_ramp,
@@ -388,7 +391,7 @@ impl TimelineAudio {
                             let mut k: Vec<(f64, f32)> = clip
                                 .keyframes
                                 .iter()
-                                .map(|k| (k.time, k.volume.clamp(0.0, 2.0)))
+                                .map(|k| (k.time, (k.volume * gain).clamp(0.0, 4.0)))
                                 .collect();
                             k.sort_by(|a, b| a.0.total_cmp(&b.0));
                             k
@@ -525,6 +528,52 @@ pub fn find_sound_segments(
         }
     }
     segments
+}
+
+/// 0.4.10 mixer: live level (0..1) of one track at `time`, after its volume.
+pub fn track_level(project: &Project, bank: &AudioBank, ti: usize, time: f64) -> f32 {
+    let Some(track) = project.tracks.get(ti) else { return 0.0 };
+    if track.hidden || track.muted {
+        return 0.0;
+    }
+    let any_solo = project.tracks.iter().any(|t| t.solo && !t.hidden && !t.muted);
+    if any_solo && !track.solo {
+        return 0.0;
+    }
+    let mut peak = 0.0f32;
+    for clip in &track.clips {
+        if time < clip.start || time >= clip.end() || clip.muted {
+            continue;
+        }
+        let Some(wav) = bank.get(&clip.asset_id) else { continue };
+        let sf = ((clip.in_point + (time - clip.start) * clip.speed as f64) * wav.sample_rate as f64) as i64;
+        let v = wav.sample(sf, 0).abs().max(wav.sample(sf, 1).abs());
+        peak = peak.max(v * clip.volume * track.volume);
+    }
+    (peak * project.master_volume.clamp(0.0, 2.0)).clamp(0.0, 1.0)
+}
+
+/// 0.4.10 mixer: approximate loudness in LUFS around `time` using a short
+/// plain RMS window of the full mix (with track, solo, mute and master gains).
+pub fn master_lufs(project: &Project, bank: &AudioBank, time: f64) -> f32 {
+    let mut mix = TimelineAudio::from_project(project, bank);
+    let start = (time.max(0.0) - 0.05).max(0.0);
+    mix.seek(start);
+    let frames = (MIX_RATE as usize / 10).max(480);
+    let mut sum = 0.0f64;
+    let mut n = 0u64;
+    for _ in 0..frames {
+        let (l, r) = mix.next_stereo();
+        let m = (l as f64 + r as f64) * 0.5;
+        sum += m * m;
+        n += 1;
+    }
+    if n == 0 {
+        return -60.0;
+    }
+    let ms = (sum / n as f64).max(1e-10);
+    let lufs = -0.691 + 10.0 * ms.log10();
+    (lufs as f32).clamp(-60.0, 0.0)
 }
 
 #[cfg(test)]
@@ -682,3 +731,4 @@ mod tests {
         assert!((c.gain_at(1.5) - 0.8).abs() < 1e-4);
     }
 }
+

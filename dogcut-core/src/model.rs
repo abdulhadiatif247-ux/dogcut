@@ -342,6 +342,12 @@ pub struct Clip {
     /// All zeros means a normal full frame clip.
     #[serde(default)]
     pub layout_cell: [f32; 4],
+    /// 0.4.10 stabilize strength 0..1 (plain math crop smoothing).
+    #[serde(default)]
+    pub stabilize: f32,
+    /// 0.4.10 sharpen amount 0..1.
+    #[serde(default)]
+    pub sharpen: f32,
 }
 
 impl Clip {
@@ -770,6 +776,16 @@ pub struct Track {
     /// Muted tracks are left out of the audio mix and the export audio.
     #[serde(default)]
     pub muted: bool,
+    /// 0.4.10 mixer solo: only solo tracks play when any track is solo.
+    #[serde(default)]
+    pub solo: bool,
+    /// 0.4.10 mixer strip volume 0..2 (1 = normal).
+    #[serde(default = "default_unit")]
+    pub volume: f32,
+}
+
+fn default_unit() -> f32 {
+    1.0
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -802,6 +818,12 @@ pub struct Project {
     /// Background colour for bg_mode 1.
     #[serde(default = "default_bg_color")]
     pub bg_color: [u8; 3],
+    /// 0.4.10 timeline markers in seconds.
+    #[serde(default)]
+    pub markers: Vec<f64>,
+    /// 0.4.10 mixer master volume 0..2 (1 = normal).
+    #[serde(default = "default_unit")]
+    pub master_volume: f32,
     pub next_id: u64,
 }
 
@@ -829,6 +851,8 @@ impl Project {
             aspect: 0,
             bg_mode: 0,
             bg_color: default_bg_color(),
+            markers: Vec::new(),
+            master_volume: 1.0,
             next_id: 1,
         };
         p.add_track(TrackKind::Video);
@@ -855,6 +879,8 @@ impl Project {
             hidden: false,
             locked: false,
             muted: false,
+            solo: false,
+            volume: 1.0,
         });
         self.tracks.len() - 1
     }
@@ -1085,6 +1111,8 @@ impl Project {
             keyframes: Vec::new(),
             duck: false,
             layout_cell: [0.0; 4],
+            stabilize: 0.0,
+            sharpen: 0.0,
         });
         Some(id)
     }
@@ -1867,5 +1895,47 @@ mod tests {
         assert!(f.contains("equalizer=f=1200"));
         assert!(f.contains("treble="));
         assert!(f.contains("loudnorm=I=-16"));
+    }
+}
+
+#[cfg(test)]
+mod test_0410 {
+    use super::*;
+
+    #[test]
+    fn mixer_markers_and_tools_roundtrip() {
+        let mut p = Project::new();
+        p.markers.push(1.5);
+        p.markers.push(4.0);
+        p.master_volume = 0.75;
+        let ai = p.tracks.iter().position(|t| t.kind == TrackKind::Audio).unwrap();
+        p.tracks[ai].solo = true;
+        p.tracks[ai].volume = 0.5;
+        let aid = p.add_asset(Asset {
+            id: 0,
+            name: "t.mp4".into(),
+            path: std::path::PathBuf::from("t.mp4"),
+            kind: TrackKind::Video,
+            duration: 4.0,
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "t".into(),
+            is_image: false,
+        });
+        let vid = p.tracks.iter().position(|t| t.kind == TrackKind::Video).unwrap();
+        let cid = p.add_clip(vid, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        p.clip_mut(cid).unwrap().stabilize = 0.4;
+        p.clip_mut(cid).unwrap().sharpen = 0.6;
+        let js = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&js).unwrap();
+        assert_eq!(back.markers, vec![1.5, 4.0]);
+        assert!((back.master_volume - 0.75).abs() < 1e-6);
+        assert!(back.tracks[ai].solo);
+        assert!((back.tracks[ai].volume - 0.5).abs() < 1e-6);
+        let c = back.clip(cid).unwrap();
+        assert!((c.stabilize - 0.4).abs() < 1e-6);
+        assert!((c.sharpen - 0.6).abs() < 1e-6);
     }
 }

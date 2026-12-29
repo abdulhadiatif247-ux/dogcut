@@ -104,6 +104,19 @@ impl DogCutApp {
                             self.export_out = None;
                         }
                     }
+                    ui.add_space(2.0);
+                    if icon_button(ui, Icon::Mixer, Vec2::splat(28.0), self.show_mixer, "Audio mixer: track Mute, Solo, Volume, level and Master LUFS").clicked() {
+                        self.show_mixer = !self.show_mixer;
+                    }
+                    if icon_button(ui, Icon::Settings, Vec2::splat(28.0), self.show_settings, "Project settings: resolution, frame rate, background").clicked() {
+                        self.show_settings = !self.show_settings;
+                    }
+                    if icon_button(ui, Icon::Ripple, Vec2::splat(28.0), false, "Ripple delete: delete selected clip and close the gap").clicked() {
+                        self.ripple_delete_selected();
+                    }
+                    if icon_button(ui, Icon::Marker, Vec2::splat(28.0), false, "Add marker at playhead (M)").clicked() {
+                        self.add_marker_at_playhead();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Fit, Vec2::splat(28.0), false, "Zoom to fit project").clicked() {
                             self.fit_timeline();
@@ -181,6 +194,9 @@ impl DogCutApp {
                         if icon_menu_row(ui, Icon::Duplicate, "Duplicate", "") {
                             act = Some("duplicate");
                         }
+                        if icon_menu_row(ui, Icon::Ripple, "Ripple delete", "") {
+                            act = Some("ripple");
+                        }
                         if has_audio {
                             let label = if clip.muted { "Unmute clip audio" } else { "Mute clip audio" };
                             if icon_menu_row(ui, Icon::Audio, label, "") {
@@ -219,9 +235,19 @@ impl DogCutApp {
                     self.selected_clip = Some(clip_id);
                     self.timed("Split", |s| s.split_selected());
                 }
-                "copy" => self.copy_clip(clip_id),
+                "copy" => {
+                    if self.selected_clips.len() > 1 && self.selected_clips.contains(&clip_id) {
+                        self.copy_selected_many();
+                    } else {
+                        self.copy_clip(clip_id);
+                    }
+                }
                 "paste" => self.paste_clip(),
                 "duplicate" => self.duplicate_clip(clip_id),
+                "ripple" => {
+                    self.selected_clip = Some(clip_id);
+                    self.ripple_delete_selected();
+                }
                 "mute" => self.toggle_clip_mute(clip_id),
                 "copy_settings" => self.copy_clip_settings(clip_id),
                 "paste_settings" => self.paste_clip_settings(clip_id),
@@ -437,6 +463,33 @@ impl DogCutApp {
                 );
             }
             t += step;
+        }
+
+        // 0.4.10 markers: small flags on the ruler.
+        let mut marker_hits: Vec<(usize, Rect)> = Vec::new();
+        for (mi, &mt) in project.markers.iter().enumerate() {
+            let mx = content_left + mt as f32 * self.zoom - self.scroll_x;
+            if mx < content_left - 8.0 || mx > content_right + 8.0 {
+                continue;
+            }
+            let top = area.top() + 3.0;
+            let flag = Color32::from_rgb(250, 204, 21);
+            content_painter.line_segment(
+                [Pos2::new(mx, top), Pos2::new(mx, top + RULER_H - 6.0)],
+                Stroke::new(1.5_f32, flag),
+            );
+            let tri = vec![
+                Pos2::new(mx, top),
+                Pos2::new(mx + 9.0, top + 3.5),
+                Pos2::new(mx, top + 7.0),
+            ];
+            content_painter.add(egui::Shape::convex_polygon(tri, flag, Stroke::NONE));
+            marker_hits.push((mi, Rect::from_min_max(Pos2::new(mx - 7.0, top - 2.0), Pos2::new(mx + 12.0, top + RULER_H - 4.0))));
+        }
+        if let Some((a, b)) = self.marquee {
+            let r = Rect::from_two_pos(a, b);
+            painter.rect_filled(r, Rounding::same(2.0), Color32::from_rgba_unmultiplied(96, 140, 255, 40));
+            painter.rect_stroke(r, Rounding::same(2.0), Stroke::new(1.0_f32, Color32::from_rgb(120, 160, 255)));
         }
 
         let mut hits: Vec<ClipHit> = Vec::new();
@@ -974,7 +1027,14 @@ impl DogCutApp {
         if ui.input(|i| i.pointer.secondary_clicked()) {
             if let Some(pos) = pointer {
                 if area.contains(pos) {
-                    if let Some(&(ov_id, _)) = overlay_hits.iter().rev().find(|(_, r)| r.contains(pos)) {
+                    if let Some(&(mi, _)) = marker_hits.iter().find(|(_, r)| r.contains(pos)) {
+                        self.pause();
+                        let mt = self.project.markers.get(mi).copied().unwrap_or(0.0);
+                        if self.remove_marker_near(mt) {
+                            self.clip_menu = None;
+                            self.overlay_menu = None;
+                        }
+                    } else if let Some(&(ov_id, _)) = overlay_hits.iter().rev().find(|(_, r)| r.contains(pos)) {
                         self.pause();
                         self.selected_overlay = Some(ov_id);
                         self.selected_clip = None;
@@ -1018,7 +1078,17 @@ impl DogCutApp {
         if pressed {
             if let Some(pos) = pointer {
                 if area.contains(pos) {
-                    if let Some(&(ti, what, _)) = track_btn_hits.iter().find(|(_, _, r)| r.contains(pos)) {
+                    if let Some(&(mi, _)) = marker_hits.iter().find(|(_, r)| r.contains(pos)) {
+                        self.pause();
+                        if let Some(&mt) = self.project.markers.get(mi) {
+                            self.playhead = mt.clamp(0.0, self.total_duration().max(mt));
+                            self.drag = None;
+                            self.overlay_drag = None;
+                            self.scrub = false;
+                            self.marquee = None;
+                            self.status = format!("Marker {}", crate::theme::format_time(mt));
+                        }
+                    } else if let Some(&(ti, what, _)) = track_btn_hits.iter().find(|(_, _, r)| r.contains(pos)) {
                         self.toggle_track(ti, what);
                         self.scrub = false;
                         self.overlay_drag = None;
@@ -1115,10 +1185,24 @@ impl DogCutApp {
                         }
                     } else if let Some(hit) = hits.iter().rev().find(|h| h.rect.contains(pos)) {
                         self.pause();
-                        self.selected_clip = Some(hit.clip_id);
-                        self.selected_track = Some(hit.track);
+                        let mods = ui.input(|i| i.modifiers);
+                        if mods.command || mods.shift {
+                            if let Some(p) = self.selected_clips.iter().position(|&x| x == hit.clip_id) {
+                                self.selected_clips.remove(p);
+                                self.selected_clip = self.selected_clips.last().copied();
+                            } else {
+                                self.selected_clips.push(hit.clip_id);
+                                self.selected_clip = Some(hit.clip_id);
+                            }
+                            self.selected_track = Some(hit.track);
+                        } else {
+                            self.selected_clip = Some(hit.clip_id);
+                            self.selected_clips = vec![hit.clip_id];
+                            self.selected_track = Some(hit.track);
+                        }
                         self.selected_overlay = None;
                         self.overlay_drag = None;
+                        self.marquee = None;
                         if self.project.clip_locked(hit.clip_id) {
                             self.drag = None;
                             self.scrub = false;
@@ -1156,11 +1240,46 @@ impl DogCutApp {
                         let t = ((pos.x - content_left + self.scroll_x) / self.zoom) as f64;
                         self.playhead = t.clamp(0.0, self.total_duration().max(0.0));
                     } else if pos.x >= content_left && pos.y > area.top() + RULER_H {
-                        self.selected_clip = None;
-                        self.selected_track = None;
+                        let mods = ui.input(|i| i.modifiers);
+                        if !mods.command && !mods.shift {
+                            self.selected_clip = None;
+                            self.selected_clips.clear();
+                            self.selected_track = None;
+                        }
                         self.selected_overlay = None;
+                        self.drag = None;
+                        self.scrub = false;
+                        self.marquee = Some((pos, pos));
                     }
                 }
+            }
+        }
+
+        if let Some((start, _)) = self.marquee {
+            if down {
+                if let Some(pos) = pointer {
+                    self.marquee = Some((start, pos));
+                }
+            } else {
+                let end = pointer.unwrap_or(start);
+                let r = Rect::from_two_pos(start, end);
+                if r.width() > 3.0 || r.height() > 3.0 {
+                    let ids: Vec<u64> = hits
+                        .iter()
+                        .filter(|h| h.rect.intersects(r))
+                        .map(|h| h.clip_id)
+                        .collect();
+                    if !ids.is_empty() {
+                        self.selected_clip = ids.last().copied();
+                        self.selected_clips = ids;
+                        self.selected_track = hits
+                            .iter()
+                            .find(|h| self.selected_clip == Some(h.clip_id))
+                            .map(|h| h.track);
+                        self.status = format!("{} clips selected", self.selected_clips.len());
+                    }
+                }
+                self.marquee = None;
             }
         }
 
@@ -1429,6 +1548,39 @@ impl DogCutApp {
                         if (c.start - new_start).abs() > 1e-9 {
                             c.start = new_start;
                             changed = true;
+                        }
+                    }
+                    // 0.4.10: move every other selected clip by the same delta.
+                    let delta = new_start - drag.origin_start;
+                    if delta.abs() > 1e-9 && self.selected_clips.len() > 1 {
+                        let others: Vec<u64> = self
+                            .selected_clips
+                            .iter()
+                            .copied()
+                            .filter(|&cid| cid != drag.clip_id)
+                            .filter(|cid| !self.project.clip_locked(*cid))
+                            .collect();
+                        for cid in others {
+                            if self.project.clip(cid).is_none() {
+                                continue;
+                            }
+                            // Original start in the pre-drag snapshot.
+                            let orig = drag
+                                .before
+                                .tracks
+                                .iter()
+                                .flat_map(|t| t.clips.iter())
+                                .find(|c| c.id == cid)
+                                .map(|c| c.start);
+                            if let Some(orig) = orig {
+                                let ns = (orig + delta).max(0.0);
+                                if let Some(c) = self.project.clip_mut(cid) {
+                                    if (c.start - ns).abs() > 1e-9 {
+                                        c.start = ns;
+                                        changed = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

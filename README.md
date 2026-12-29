@@ -8,11 +8,18 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.9-windows-x64.zip`.
+1. Download `DogCut-0.4.10-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.10
+
+- Audio mixer: the Mixer icon opens a small panel with one strip per audio track (name, Mute, Solo, Volume slider, live level bar) and a Master strip with volume and a LUFS loudness readout. Values save in the project and the export follows them.
+- Timeline selection and ripple: drag a box on empty timeline space to select several clips, then move, delete or copy them together. Ripple delete removes a clip and closes the gap. Markers: press M or use the flag button to add a marker at the playhead; flags show on the ruler, click to jump, right-click to delete. Markers save with the project.
+- Project settings: the Settings icon opens a small panel with resolution presets (1080x1920, 1920x1080, 1080x1080, 720x1280, 1280x720 and Custom), frame rate 24, 25, 30, 50, 60, and background colour. Canvas, preview and export use them.
+- Video tools in the clip inspector: Stabilize (plain math motion smoothing, strength slider) and Sharpen (amount slider). Both show in the preview and the export.
 
 ## What is in 0.4.9
 
@@ -292,3 +299,4 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.7: clip Keyframe tab (Position X/Y, Scale, Rotation, Opacity and Volume) with a draggable, clickable, right-click-deletable diamond row on the timeline; mask drag and resize on the preview; Remove colour with Similarity and Smoothness; volume keyframes with a curve line on audio clips and one-toggle Ducking to 25 percent under voice.
 0.4.8: transitions draggable onto timeline joins with Dissolve, Circle and Rotate added; speed curve graph with 3 to 5 draggable points and Hero, Bullet and Jump presets drawn on clips, pitch kept normal in export; right-click Detach audio and Extract audio; Copy settings and Paste settings; Save as my preset for text with a My presets row.
 0.4.9: split screen layouts with seven tiles and thin separators in preview and export; Underline and Sparks stickers (130 total); Equalizer Bass, Mid and Treble plus Normalize loudness button and Noise reduction strength slider; voiceover recording with microphone icon, live level meter and Stop; export frame PNG, audio MP3 and In-to-Out range from the Export window.
+0.4.10: audio mixer with Mute, Solo, Volume, live level and Master LUFS; drag-box multi-select, move, delete, copy, ripple delete and saved markers; project settings for resolution, frame rate and background colour; Stabilize and Sharpen clip tools in preview and export.

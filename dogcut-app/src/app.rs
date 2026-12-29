@@ -309,6 +309,11 @@ pub struct DogCutApp {
     pub(crate) scrub: bool,
     pub(crate) last_timeline_width: f32,
     pub(crate) show_export: bool,
+    pub(crate) show_mixer: bool,
+    pub(crate) show_settings: bool,
+    pub(crate) selected_clips: Vec<u64>,
+    pub(crate) marquee: Option<(Pos2, Pos2)>,
+    pub(crate) multi_clipboard: Vec<Clip>,
     pub(crate) export_size: u8,
     pub(crate) export_fps: u8,
     pub(crate) export_quality: u8,
@@ -608,6 +613,11 @@ impl DogCutApp {
             aspect_menu_fresh: false,
             clip_menu: None,
             clip_clipboard: None,
+            show_mixer: false,
+            show_settings: false,
+            selected_clips: Vec::new(),
+            marquee: None,
+            multi_clipboard: Vec::new(),
             overlay_clipboard: None,
             overlay_menu: None,
             trans_drag: None,
@@ -1694,6 +1704,163 @@ impl DogCutApp {
         self.timed("Duplicate clip", |s| s.duplicate_clip(id));
     }
 
+    /// 0.4.10: any project setting changed (mixer, markers, canvas, tools).
+    pub(crate) fn project_changed(&mut self, what: &str) {
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.sync_audio_if_playing();
+        self.auto_save();
+        if !what.is_empty() {
+            self.status = what.into();
+        }
+    }
+
+    /// 0.4.10: the full set of selected clips (one or many).
+    pub(crate) fn selection_ids(&self) -> Vec<u64> {
+        let mut ids = self.selected_clips.clone();
+        if let Some(id) = self.selected_clip {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.retain(|id| self.project.clip(*id).is_some());
+        ids
+    }
+
+    /// 0.4.10: add a marker at the playhead (M key).
+    pub(crate) fn add_marker_at_playhead(&mut self) {
+        let t = self.playhead.max(0.0);
+        if self.project.markers.iter().any(|m| (*m - t).abs() < 0.05) {
+            self.status = "Marker already here".into();
+            return;
+        }
+        self.push_undo();
+        self.project.markers.push(t);
+        self.project.markers.sort_by(|a, b| a.total_cmp(b));
+        self.project_changed("Marker added");
+    }
+
+    /// 0.4.10: delete the marker nearest to `t` (right click on a flag).
+    pub(crate) fn remove_marker_near(&mut self, t: f64) -> bool {
+        let Some((i, _)) = self
+            .project
+            .markers
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (*a.1 - t).abs().total_cmp(&(*b.1 - t).abs()))
+        else {
+            return false;
+        };
+        if (self.project.markers[i] - t).abs() > 0.6 {
+            return false;
+        }
+        self.push_undo();
+        self.project.markers.remove(i);
+        self.project_changed("Marker removed");
+        true
+    }
+
+    /// 0.4.10: ripple delete the selected clip and close the gap on its track.
+    pub(crate) fn ripple_delete_selected(&mut self) {
+        let Some(id) = self.selected_clip else {
+            self.status = "Select a clip first.".into();
+            return;
+        };
+        let Some((ti, clip)) = self
+            .project
+            .tracks
+            .iter()
+            .enumerate()
+            .find_map(|(ti, t)| t.clips.iter().find(|c| c.id == id).map(|c| (ti, c.clone())))
+        else {
+            return;
+        };
+        if self.project.tracks[ti].locked {
+            self.status = "Track is locked".into();
+            return;
+        }
+        self.pause();
+        self.push_undo();
+        let gap = clip.duration;
+        let removed_end = clip.end();
+        let track = &mut self.project.tracks[ti];
+        track.clips.retain(|c| c.id != id);
+        for c in track.clips.iter_mut() {
+            if c.start >= removed_end - 1e-6 {
+                c.start = (c.start - gap).max(clip.start).max(0.0);
+            }
+        }
+        self.selected_clip = None;
+        self.selected_clips.retain(|&x| x != id);
+        self.drag = None;
+        self.status = "Ripple delete: gap closed".into();
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        let total = self.total_duration();
+        if self.playhead > total {
+            self.playhead = total;
+        }
+        self.auto_save();
+    }
+
+    /// 0.4.10: copy every selected clip together.
+    pub(crate) fn copy_selected_many(&mut self) {
+        let ids = self.selection_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let mut clips: Vec<Clip> = ids.iter().filter_map(|id| self.project.clip(*id).cloned()).collect();
+        if clips.len() <= 1 {
+            if let Some(c) = clips.pop() {
+                self.clip_clipboard = Some(c);
+            }
+            self.multi_clipboard.clear();
+            self.status = "Clip copied".into();
+            return;
+        }
+        clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        self.multi_clipboard = clips;
+        self.clip_clipboard = None;
+        self.status = format!("{} clips copied", self.multi_clipboard.len());
+    }
+
+    /// 0.4.10: paste the multi clip clipboard at the playhead as one block.
+    fn paste_multi(&mut self) -> bool {
+        if self.multi_clipboard.is_empty() {
+            return false;
+        }
+        let clips = self.multi_clipboard.clone();
+        let base = clips.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
+        self.pause();
+        self.push_undo();
+        let mut new_ids = Vec::new();
+        for c in &clips {
+            let want = if self.project.asset(c.asset_id).map(|a| a.kind) == Some(TrackKind::Audio) {
+                TrackKind::Audio
+            } else {
+                TrackKind::Video
+            };
+            let Some(track) = self.project.tracks.iter().position(|t| t.kind == want && !t.locked) else {
+                continue;
+            };
+            let at = (self.playhead + (c.start - base)).max(0.0);
+            if let Some(id) = self.project.add_clip_copy(c, track, at) {
+                new_ids.push(id);
+            }
+        }
+        if new_ids.is_empty() {
+            self.undo.pop();
+            return true;
+        }
+        self.selected_clip = new_ids.last().copied();
+        self.selected_clips = new_ids.clone();
+        self.selected_overlay = None;
+        self.drag = None;
+        self.status = format!("{} clips pasted", new_ids.len());
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+        true
+    }
+
     pub(crate) fn delete_selected(&mut self) {
         let Some(id) = self.selected_clip else {
             self.status = "Select a clip first.".into();
@@ -1704,11 +1871,25 @@ impl DogCutApp {
             self.status = "Track is locked".into();
             return;
         }
+        let mut ids = self.selection_ids();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
         self.push_undo();
-        if self.project.remove_clip(id).is_some() {
+        let mut removed = 0usize;
+        for cid in ids {
+            if self.project.clip_locked(cid) {
+                continue;
+            }
+            if self.project.remove_clip(cid).is_some() {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
             self.selected_clip = None;
+            self.selected_clips.clear();
             self.drag = None;
-            self.status = "Deleted clip".into();
+            self.status = if removed > 1 { format!("Deleted {removed} clips") } else { "Deleted clip".into() };
             self.preview_rev = self.preview_rev.wrapping_add(1);
             let total = self.total_duration();
             if self.playhead > total {
@@ -1914,6 +2095,9 @@ impl DogCutApp {
     /// Paste the copied clip at the playhead on a track of the same kind.
     pub(crate) fn paste_clip(&mut self) {
         self.pause();
+        if self.paste_multi() {
+            return;
+        }
         let Some(clip) = self.clip_clipboard.clone() else {
             self.status = "Copy a clip first".into();
             return;
@@ -3324,7 +3508,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc, mkey) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -3343,6 +3527,7 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::Home),
                 i.key_pressed(egui::Key::End),
                 i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::M),
             )
         });
         if esc {
@@ -3372,7 +3557,9 @@ impl DogCutApp {
         } else if (command && z && shift) || (command && y) {
             self.redo();
         } else if command && c {
-            if let Some(id) = self.selected_clip {
+            if !self.selected_clips.is_empty() {
+                self.copy_selected_many();
+            } else if let Some(id) = self.selected_clip {
                 self.copy_clip(id);
             }
         } else if command && v {
@@ -3384,6 +3571,8 @@ impl DogCutApp {
             self.timed("Play", |s| s.toggle_play(&ctx));
         } else if del {
             self.timed("Delete clip", |s| s.delete_selection());
+        } else if mkey && !command {
+            self.add_marker_at_playhead();
         } else if s && !command {
             self.timed("Split", |s| s.split_selected());
         } else if left && !command {
@@ -3589,6 +3778,9 @@ impl DogCutApp {
         self.theme_menu(ctx);
         self.aspect_menu(ctx);
 
+        if self.show_mixer {
+            ctx.request_repaint_after(Duration::from_millis(60));
+        }
         if self.playing
             || self.export_rx.is_some()
             || self.mem_test.is_some()

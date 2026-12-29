@@ -378,3 +378,222 @@ impl DogCutApp {
 
 #[allow(dead_code)]
 fn _keep(_: Color32, _: Pos2) {}
+
+impl DogCutApp {
+    /// 0.4.10: small audio mixer panel. One strip per audio track plus Master.
+    pub(crate) fn mixer_window(&mut self, ctx: &egui::Context) {
+        if !self.show_mixer {
+            return;
+        }
+        let mut open = self.show_mixer;
+        let t = self.playhead;
+        egui::Window::new("Audio Mixer")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .anchor(Align2::CENTER_TOP, [0.0, 86.0])
+            .show(ctx, |ui| {
+                let audio_tracks: Vec<usize> = self
+                    .project
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, tr)| tr.kind == dogcut_core::model::TrackKind::Audio)
+                    .map(|(i, _)| i)
+                    .collect();
+                if audio_tracks.is_empty() {
+                    ui.label(egui::RichText::new("No audio tracks yet. Add one with the Audio+ button.").size(12.0).color(text_3()));
+                }
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for ti in audio_tracks {
+                    let (name, mut muted, mut solo, mut vol) = {
+                        let tr = &self.project.tracks[ti];
+                        (tr.name.clone(), tr.muted, tr.solo, tr.volume)
+                    };
+                    let level = dogcut_core::audio::track_level(&self.project, &self.bank, ti, t);
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(30.0);
+                        ui.add_sized([92.0, 22.0], egui::Label::new(egui::RichText::new(truncate_name(&name, 13)).size(12.5).color(text())));
+                        if chip_button(ui, "Mute", muted).clicked() {
+                            muted = !muted;
+                            changed = true;
+                        }
+                        if chip_button(ui, "Solo", solo).clicked() {
+                            solo = !solo;
+                            changed = true;
+                        }
+                        ui.spacing_mut().slider_width = 120.0;
+                        let sv = ui.add(
+                            egui::Slider::new(&mut vol, 0.0..=2.0)
+                                .show_value(true)
+                                .max_decimals(2)
+                                .trailing_fill(true),
+                        );
+                        if sv.changed() {
+                            changed = true;
+                        }
+                        let (bar, _) = ui.allocate_exact_size(Vec2::new(76.0, 10.0), Sense::hover());
+                        rr_fill(ui.painter(), bar, 4.0, raised());
+                        let w = (bar.width() - 2.0) * level.clamp(0.0, 1.0);
+                        if w > 1.0 {
+                            let fill = Rect::from_min_size(bar.left_top() + Vec2::new(1.0, 1.0), Vec2::new(w, bar.height() - 2.0));
+                            let col = if level > 0.9 { Color32::from_rgb(236, 62, 74) } else { text() };
+                            rr_fill(ui.painter(), fill, 3.0, col);
+                        }
+                    });
+                    if changed {
+                        let tr = &mut self.project.tracks[ti];
+                        tr.muted = muted;
+                        tr.solo = solo;
+                        tr.volume = vol.clamp(0.0, 2.0);
+                        self.project_changed("");
+                    }
+                }
+                divider(ui);
+                let mut mvol = self.project.master_volume;
+                let lufs = dogcut_core::audio::master_lufs(&self.project, &self.bank, t.max(0.05));
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.add_sized([92.0, 22.0], egui::Label::new(egui::RichText::new("Master").size(12.5).color(text()).strong()));
+                    ui.spacing_mut().slider_width = 180.0;
+                    if ui
+                        .add(egui::Slider::new(&mut mvol, 0.0..=2.0).show_value(true).max_decimals(2).trailing_fill(true))
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.label(egui::RichText::new(format!("{:.1} LUFS", lufs)).size(12.0).color(text_2()));
+                });
+                if changed {
+                    self.project.master_volume = mvol.clamp(0.0, 2.0);
+                    self.project_changed("");
+                }
+                ui.label(egui::RichText::new("Solo: when one or more tracks are solo, other tracks are silent. Values save with the project and the export follows them.").size(10.5).color(text_3()));
+            });
+        self.show_mixer = open;
+    }
+
+    /// 0.4.10: small project settings panel for canvas size, fps and background.
+    pub(crate) fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = self.show_settings;
+        let mut changed = false;
+        let mut status = String::new();
+        egui::Window::new("Project Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(Align2::CENTER_TOP, [0.0, 86.0])
+            .show(ctx, |ui| {
+                section_label(ui, "Resolution");
+                ui.horizontal_wrapped(|ui| {
+                    let presets: [(u32, u32, u8, &str); 5] = [
+                        (1080, 1920, 1, "1080x1920"),
+                        (1920, 1080, 0, "1920x1080"),
+                        (1080, 1080, 2, "1080x1080"),
+                        (720, 1280, 1, "720x1280"),
+                        (1280, 720, 0, "1280x720"),
+                    ];
+                    for (w, h, asp, label) in presets {
+                        let sel = self.project.width == w && self.project.height == h;
+                        if chip_button(ui, label, sel).clicked() && !sel {
+                            self.project.width = w;
+                            self.project.height = h;
+                            self.project.aspect = asp;
+                            changed = true;
+                            status = format!("Canvas {w} x {h}");
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let mut cw = self.project.width;
+                let mut ch = self.project.height;
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Custom").size(12.0).color(text_2()));
+                    let a = ui.add(egui::DragValue::new(&mut cw).range(144..=4096).speed(2.0).suffix(" px"));
+                    ui.label(egui::RichText::new("x").size(12.0).color(text_3()));
+                    let b = ui.add(egui::DragValue::new(&mut ch).range(144..=4096).speed(2.0).suffix(" px"));
+                    if a.changed() || b.changed() {
+                        self.project.width = cw.clamp(144, 4096);
+                        self.project.height = ch.clamp(144, 4096);
+                        let ratio = self.project.width as f32 / self.project.height.max(1) as f32;
+                        self.project.aspect = if ratio < 0.8 { 1 } else if ratio <= 1.2 { 2 } else { 0 };
+                        changed = true;
+                        status = format!("Canvas {} x {}", self.project.width, self.project.height);
+                    }
+                });
+                ui.add_space(8.0);
+                section_label(ui, "Frame rate");
+                ui.horizontal(|ui| {
+                    for fps in [24u32, 25, 30, 50, 60] {
+                        let sel = self.project.fps == fps;
+                        if chip_button(ui, &format!("{fps} fps"), sel).clicked() && !sel {
+                            self.project.fps = fps;
+                            changed = true;
+                            status = format!("Frame rate {fps} fps");
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                section_label(ui, "Background colour");
+                ui.horizontal(|ui| {
+                    if chip_button(ui, "Blur", self.project.bg_mode == 0).clicked() && self.project.bg_mode != 0 {
+                        self.project.bg_mode = 0;
+                        changed = true;
+                        status = "Background: blur".into();
+                    }
+                    if chip_button(ui, "Colour", self.project.bg_mode == 1).clicked() && self.project.bg_mode != 1 {
+                        self.project.bg_mode = 1;
+                        changed = true;
+                        status = "Background: colour".into();
+                    }
+                    if chip_button(ui, "Black", self.project.bg_mode == 2).clicked() && self.project.bg_mode != 2 {
+                        self.project.bg_mode = 2;
+                        changed = true;
+                        status = "Background: black".into();
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let swatches: [[u8; 3]; 7] = [
+                        [0, 0, 0],
+                        [255, 255, 255],
+                        [24, 24, 28],
+                        [236, 62, 74],
+                        [34, 197, 94],
+                        [59, 130, 246],
+                        [250, 204, 21],
+                    ];
+                    for c in swatches {
+                        let (r, sw_resp) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::click());
+                        let p = ui.painter_at(r);
+                        rr_fill(&p, r, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                        let sel = self.project.bg_mode == 1 && self.project.bg_color == c;
+                        rr_stroke(&p, r, 4.0, egui::Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { text() } else { border() }));
+                        if sw_resp.clicked() {
+                            self.project.bg_mode = 1;
+                            self.project.bg_color = c;
+                            changed = true;
+                            status = "Background colour set".into();
+                        }
+                    }
+                    if ui.color_edit_button_srgb(&mut self.project.bg_color).changed() {
+                        self.project.bg_mode = 1;
+                        changed = true;
+                        status = "Background colour set".into();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Canvas, preview and export use these values.").size(10.5).color(text_3()));
+            });
+        if changed {
+            self.project_changed(&status);
+        }
+        self.show_settings = open;
+    }
+}

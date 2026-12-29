@@ -2599,6 +2599,20 @@ impl DogCutApp {
             self.after_clip_live_edit();
         }
         ui.add_space(4.0);
+        section_label(ui, "Stabilize and sharpen");
+        if let Some(v) = self.num_slider_row(ui, "Stabilize", clip.stabilize * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.stabilize = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Sharpen", clip.sharpen * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.sharpen = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        ui.add_space(4.0);
         section_label(ui, "Blend");
         ui.horizontal(|ui| {
             for (id, name) in [(0u8, "Normal"), (1, "Screen"), (2, "Multiply")] {

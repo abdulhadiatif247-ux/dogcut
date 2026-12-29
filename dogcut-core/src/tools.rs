@@ -449,10 +449,63 @@ pub fn apply_adjust_rgba(buf: &mut [u8], w: u32, h: u32, clip: &Clip) {
             }
         }
     }
+    if clip.sharpen > 0.01 {
+        let a = clip.sharpen.clamp(0.0, 1.0) * 2.0;
+        let src = buf.to_vec();
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let o = ((y as usize) * (w as usize) + x as usize) * 4;
+                for c in 0..3 {
+                    let at = |xx: i32, yy: i32| -> f32 {
+                        let xx = xx.clamp(0, w as i32 - 1) as usize;
+                        let yy = yy.clamp(0, h as i32 - 1) as usize;
+                        src[(yy * w as usize + xx) * 4 + c] as f32
+                    };
+                    let center = at(x, y);
+                    let nb = (at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1)) * 0.25;
+                    buf[o + c] = (center + a * (center - nb)).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
     if clip.blur > 0.05 {
         let radius = ((clip.blur * h as f32 / 1080.0).round() as i32).clamp(1, 24) as usize;
         crate::keyer::blur_rgba_pub(buf, w as usize, h as usize, radius);
     }
+}
+
+/// 0.4.10 stabilize preview pass: plain math. Crop a small border and scale it
+/// back to calm small shakes. Strength 0..1 gives 0..8 percent crop.
+pub fn apply_stabilize_rgba(img: &mut image::RgbaImage, strength: f32) {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.01 {
+        return;
+    }
+    let (w, h) = img.dimensions();
+    if w < 8 || h < 8 {
+        return;
+    }
+    let k = 1.0 + s * 0.08;
+    let cw = ((w as f32 / k).round() as u32).clamp(4, w);
+    let ch = ((h as f32 / k).round() as u32).clamp(4, h);
+    let cx = (w - cw) / 2;
+    let cy = (h - ch) / 2;
+    let crop = image::imageops::crop_imm(img, cx, cy, cw, ch).to_image();
+    *img = image::imageops::resize(&crop, w, h, image::imageops::FilterType::Lanczos3);
+}
+
+/// FFmpeg reshape of the sharpen / stabilize tools (export).
+pub fn video_tool_filters(clip: &Clip) -> Vec<String> {
+    let mut out = Vec::new();
+    if clip.sharpen > 0.01 {
+        out.push(format!("unsharp=5:5:{:.4}:3:3:0", clip.sharpen.clamp(0.0, 1.0) * 2.0));
+    }
+    if clip.stabilize > 0.01 {
+        let s = clip.stabilize.clamp(0.0, 1.0);
+        let r = (4.0 + s * 20.0).round() as i32;
+        out.push(format!("deshake=rx={r}:ry={r}:edge=clamp"));
+    }
+    out
 }
 
 /// FFmpeg filters that match `apply_adjust_rgba` for normal (non-keyed) clips.

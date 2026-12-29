@@ -167,7 +167,12 @@ impl PreviewEngine {
                 c.key_mode != KeyMode::None && timeline_time >= c.start && timeline_time < c.end()
             })
         });
-        let mut canvas = RgbaImage::from_pixel(width, height, image::Rgba([8, 9, 10, 255]));
+        let base_px = if project.bg_mode == 1 {
+            image::Rgba([project.bg_color[0], project.bg_color[1], project.bg_color[2], 255])
+        } else {
+            image::Rgba([8, 9, 10, 255])
+        };
+        let mut canvas = RgbaImage::from_pixel(width, height, base_px);
         if keyed_active {
             let cell = (height / 18).max(8);
             for (x, y, px) in canvas.enumerate_pixels_mut() {
@@ -235,6 +240,8 @@ impl PreviewEngine {
             if clip.effect_id != 0 && clip.effect_intensity > 0.001 {
                 crate::effects::apply_effect(&mut frame, clip.effect_id, local as f32, clip.effect_intensity, clip.effect_speed);
             }
+            // 0.4.10 stabilize (plain crop smoothing) and sharpen.
+            crate::tools::apply_stabilize_rgba(&mut frame, clip.stabilize);
 
             // 0.3.1 clip animations (same engine as the exporter).
             let fx = crate::anim::clip_fx(clip, local);

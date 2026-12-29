@@ -478,6 +478,12 @@ fn render_fx_clip(
             );
         }
         crate::tools::apply_adjust_rgba(&mut buf, dw, dh, clip);
+        if clip.stabilize > 0.01 {
+            if let Some(mut img) = image::RgbaImage::from_raw(dw, dh, buf.clone()) {
+                crate::tools::apply_stabilize_rgba(&mut img, clip.stabilize);
+                buf = img.into_raw();
+            }
+        }
         if clip.filter_id != 0 && clip.filter_strength > 0.001 {
             crate::filters::apply_filter_rgba(&mut buf, clip.filter_id, clip.filter_strength);
         }
@@ -623,9 +629,13 @@ fn build_export_command_inner(
     let mut clips: Vec<InputClip> = Vec::new();
     let mut next_input = 1usize;
 
+    // 0.4.10 mixer: any solo track silences the other tracks. Master and
+    // track volumes are applied to every clip's audio below.
+    let any_solo = project.tracks.iter().any(|t| t.solo && !t.hidden && !t.muted);
+    let master_vol = project.master_volume.clamp(0.0, 2.0);
     // Video clips, ordered by track (bottom first), then start time.
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.hidden) {
-        let audio_on = !track.muted;
+        let audio_on = !track.muted && (!any_solo || track.solo);
         let mut ordered: Vec<&crate::model::Clip> = track.clips.iter().collect();
         ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
         for clip in ordered {
@@ -709,7 +719,7 @@ fn build_export_command_inner(
         }
     }
     // Audio-only clips.
-    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.muted && !t.hidden) {
+    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.muted && !t.hidden && (!any_solo || t.solo)) {
         let mut ordered: Vec<&crate::model::Clip> = track.clips.iter().collect();
         ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
         for clip in ordered {
@@ -927,6 +937,9 @@ fn build_export_command_inner(
         let keyed = clip.key_mode != KeyMode::None || clip.has_panel_fx();
         if !keyed {
             chain.extend(crate::tools::adjust_filters(clip));
+            if !clip.has_panel_fx() {
+                chain.extend(crate::tools::video_tool_filters(clip));
+            }
         }
         // --- 0.3.1 clip animations (same engine as the preview) ---
         let anim_on = crate::anim::clip_has_anim(clip);
@@ -1187,7 +1200,7 @@ fn build_export_command_inner(
     // --- Audio mix ---
     // Voice clips duck music that has Ducking on.
     let mut voice_spans: Vec<(u64, f64, f64)> = Vec::new();
-    for track in project.tracks.iter().filter(|t| !t.hidden && !t.muted) {
+    for track in project.tracks.iter().filter(|t| !t.hidden && !t.muted && (!any_solo || t.solo)) {
         for clip in &track.clips {
             if clip.muted || (clip.volume <= 0.0001 && clip.keyframes.is_empty()) {
                 continue;
@@ -1202,16 +1215,42 @@ fn build_export_command_inner(
         }
     }
     let mut an = 0usize;
-    for c in clips.iter().filter(|c| c.asset.has_audio && !c.clip.muted && (!c.clip.keyframes.is_empty() || c.clip.volume > 0.0001)) {
+    let clip_gain = |cid: u64| -> f32 {
+        let tv = project
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.id == cid))
+            .map(|t| t.volume.clamp(0.0, 2.0))
+            .unwrap_or(1.0);
+        tv * master_vol
+    };
+    let clip_audible = |cid: u64| -> bool {
+        project
+            .tracks
+            .iter()
+            .find(|t| t.clips.iter().any(|c| c.id == cid))
+            .map(|t| !t.hidden && !t.muted && (!any_solo || t.solo))
+            .unwrap_or(true)
+    };
+    for c in clips.iter().filter(|c| {
+        c.asset.has_audio
+            && !c.clip.muted
+            && clip_audible(c.clip.id)
+            && (!c.clip.keyframes.is_empty() || c.clip.volume > 0.0001)
+    }) {
         let clip = c.clip;
         let src_len = clip.source_span().max(0.02);
         let aidx = c.audio_input.unwrap_or(c.video_input);
         let curve_on = clip.speed_curve != 0;
+        let gain = clip_gain(clip.id);
         let mut post: Vec<String> = Vec::new();
         post.extend(crate::tools::audio_fx_filters(clip));
         if !clip.keyframes.is_empty() || clip.duck {
             let mut e = kf_expr(clip, "t", |k| k.volume.clamp(0.0, 2.0))
                 .unwrap_or_else(|| format!("{:.4}", clip.volume.clamp(0.0, 2.0)));
+            if (gain - 1.0).abs() > 1e-4 {
+                e = format!("({e})*{gain:.4}");
+            }
             if clip.duck {
                 for (vid, vs, ve) in &voice_spans {
                     if *vid == clip.id || *ve <= clip.start || *vs >= clip.start + clip.duration {
@@ -1225,7 +1264,7 @@ fn build_export_command_inner(
             }
             post.push(format!("volume='{e}':eval=frame"));
         } else {
-            post.push(format!("volume={:.4}", clip.volume.clamp(0.0, 2.0)));
+            post.push(format!("volume={:.4}", (clip.volume.clamp(0.0, 2.0) * gain).clamp(0.0, 4.0)));
         }
         let fi = clip.audio_fade_in.max(clip.fade_in);
         let fo = clip.audio_fade_out.max(clip.fade_out);

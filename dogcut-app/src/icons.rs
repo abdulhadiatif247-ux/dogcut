@@ -92,6 +92,10 @@ pub enum Icon {
     Close,
     Layout,
     Mic,
+    Mixer,
+    Settings,
+    Marker,
+    Ripple,
 }
 
 /// Draw one vector icon centered at `c`, about `s` pixels wide and tall.
@@ -268,6 +272,49 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((0.22, 0.10), (0.10, 0.24));
             line((-0.10, 0.24), (0.10, 0.24));
             line((0.0, 0.24), (0.0, 0.34));
+        }
+        Icon::Mixer => {
+            for i in 0..3 {
+                let x = -0.24 + i as f32 * 0.24;
+                line((x, -0.28), (x, 0.28));
+                let y = [-0.10, 0.12, -0.02][i];
+                line((x - 0.07, y), (x + 0.07, y));
+            }
+        }
+        Icon::Settings => {
+            let mut prev = (0.0f32, 0.0f32);
+            for i in 0..=16 {
+                let a = i as f32 / 16.0 * std::f32::consts::TAU;
+                let r = if i % 2 == 0 { 0.32 } else { 0.23 };
+                let p = (a.cos() * r, a.sin() * r);
+                if i > 0 {
+                    line(prev, p);
+                }
+                prev = p;
+            }
+            let mut prev = (0.12f32, 0.0f32);
+            for i in 1..=10 {
+                let a = i as f32 / 10.0 * std::f32::consts::TAU;
+                let p = (a.cos() * 0.12, a.sin() * 0.12);
+                line(prev, p);
+                prev = p;
+            }
+        }
+        Icon::Marker => {
+            line((-0.16, -0.30), (-0.16, 0.30));
+            line((-0.16, -0.28), (0.26, -0.28));
+            line((0.26, -0.28), (0.12, -0.10));
+            line((0.12, -0.10), (0.26, 0.08));
+            line((0.26, 0.08), (-0.16, 0.08));
+        }
+        Icon::Ripple => {
+            line((-0.28, -0.20), (-0.04, -0.20));
+            line((-0.04, -0.20), (0.10, -0.06));
+            line((0.10, -0.06), (-0.04, 0.08));
+            line((-0.04, 0.08), (-0.28, 0.08));
+            line((0.00, 0.26), (0.28, 0.26));
+            line((0.16, 0.14), (0.28, 0.26));
+            line((0.16, 0.38), (0.28, 0.26));
         }
         Icon::Reverse => {
             let mut prev = (0.30f32, 0.02f32);
