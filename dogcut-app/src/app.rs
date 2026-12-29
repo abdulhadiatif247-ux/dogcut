@@ -413,6 +413,12 @@ pub struct DogCutApp {
     pub(crate) clip_clipboard: Option<Clip>,
     pub(crate) overlay_clipboard: Option<Overlay>,
     pub(crate) overlay_menu: Option<(u64, Pos2)>,
+    // 0.4.8: transition drag from the panel to a timeline join.
+    pub(crate) trans_drag: Option<(u16, Pos2)>,
+    pub(crate) join_drop_rects: Vec<(u64, Rect)>,
+    // 0.4.8: clip settings clipboard and saved text styles.
+    pub(crate) settings_clipboard: Option<Clip>,
+    pub(crate) my_text_presets: Vec<Overlay>,
 }
 
 impl DogCutApp {
@@ -584,6 +590,10 @@ impl DogCutApp {
             clip_clipboard: None,
             overlay_clipboard: None,
             overlay_menu: None,
+            trans_drag: None,
+            join_drop_rects: Vec::new(),
+            settings_clipboard: None,
+            my_text_presets: Vec::new(),
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -1688,6 +1698,185 @@ impl DogCutApp {
     }
 
     /// Copy a clip to the in-app clipboard (no system clipboard, no files).
+    /// 0.4.8: copy every Video, Speed, Animation, Adjust, Mask and Remove
+    /// colour value of a clip. Audio, timing and transition values stay out.
+    fn apply_clip_settings(dst: &mut Clip, src: &Clip) {
+        dst.scale = src.scale;
+        dst.pos_x = src.pos_x;
+        dst.pos_y = src.pos_y;
+        dst.rotation = src.rotation;
+        dst.opacity = src.opacity;
+        dst.blend = src.blend;
+        dst.fit = src.fit;
+        dst.reverse = src.reverse;
+        dst.crop_on = src.crop_on;
+        dst.crop_x = src.crop_x;
+        dst.crop_y = src.crop_y;
+        dst.crop_w = src.crop_w;
+        dst.crop_h = src.crop_h;
+        dst.rotate90 = src.rotate90;
+        dst.flip_h = src.flip_h;
+        dst.flip_v = src.flip_v;
+        dst.brightness = src.brightness;
+        dst.contrast = src.contrast;
+        dst.saturation = src.saturation;
+        dst.blur = src.blur;
+        dst.key_mode = src.key_mode;
+        dst.key_color = src.key_color;
+        dst.key_tolerance = src.key_tolerance;
+        dst.key_feather = src.key_feather;
+        dst.key_spill = src.key_spill;
+        dst.key_shrink = src.key_shrink;
+        dst.mask_shape = src.mask_shape;
+        dst.mask_x = src.mask_x;
+        dst.mask_y = src.mask_y;
+        dst.mask_w = src.mask_w;
+        dst.mask_h = src.mask_h;
+        dst.mask_feather = src.mask_feather;
+        dst.mask_rot = src.mask_rot;
+        dst.mask_invert = src.mask_invert;
+        dst.adjust_exposure = src.adjust_exposure;
+        dst.adjust_highlights = src.adjust_highlights;
+        dst.adjust_shadows = src.adjust_shadows;
+        dst.adjust_temp = src.adjust_temp;
+        dst.adjust_tint = src.adjust_tint;
+        dst.adjust_sharpen = src.adjust_sharpen;
+        dst.adjust_vignette = src.adjust_vignette;
+        dst.speed = src.speed;
+        dst.speed_curve = src.speed_curve;
+        dst.speed_ramp = src.speed_ramp;
+        dst.speed_points = src.speed_points.clone();
+        dst.pitch_speed = src.pitch_speed;
+        dst.anim_in = src.anim_in;
+        dst.anim_out = src.anim_out;
+        dst.anim_loop = src.anim_loop;
+        dst.anim_dur_in = src.anim_dur_in;
+        dst.anim_dur_out = src.anim_dur_out;
+        dst.anim_dur_loop = src.anim_dur_loop;
+        dst.anim_ease_in = src.anim_ease_in;
+        dst.anim_ease_out = src.anim_ease_out;
+        dst.anim_ease_loop = src.anim_ease_loop;
+        dst.effect_id = src.effect_id;
+        dst.effect_intensity = src.effect_intensity;
+        dst.effect_speed = src.effect_speed;
+        dst.filter_id = src.filter_id;
+        dst.filter_strength = src.filter_strength;
+    }
+
+    pub(crate) fn copy_clip_settings(&mut self, id: u64) {
+        if let Some(c) = self.project.clip(id).cloned() {
+            self.settings_clipboard = Some(c);
+            self.status = "Clip settings copied".into();
+        }
+    }
+
+    pub(crate) fn paste_clip_settings(&mut self, id: u64) {
+        let Some(src) = self.settings_clipboard.clone() else {
+            self.status = "Copy settings from a clip first".into();
+            return;
+        };
+        self.push_undo();
+        if let Some(c) = self.project.clip_mut(id) {
+            Self::apply_clip_settings(c, &src);
+            self.status = "Clip settings pasted".into();
+            self.after_clip_live_edit();
+        }
+    }
+
+    /// 0.4.8: move a video clip's sound to a new audio clip on an audio track
+    /// below. The video clip is left silent.
+    pub(crate) fn extract_audio_from_clip(&mut self, cid: u64) {
+        self.pause();
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else { return };
+        if !asset.has_audio || asset.kind != TrackKind::Video {
+            self.status = "This clip has no sound to detach".into();
+            return;
+        }
+        self.push_undo();
+        let audio_asset = Asset {
+            id: 0,
+            name: format!("{} audio", asset.name),
+            path: asset.path.clone(),
+            kind: TrackKind::Audio,
+            duration: asset.duration,
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            has_audio: true,
+            cache_key: format!("{}::audio", asset.cache_key),
+            is_image: false,
+        };
+        let aid = self.project.add_asset(audio_asset);
+        // Find a free audio track at this time, or add a new audio track.
+        let mut chosen: Option<usize> = None;
+        for (ti, t) in self.project.tracks.iter().enumerate() {
+            if t.kind != TrackKind::Audio || t.hidden || t.locked {
+                continue;
+            }
+            let free = !t.clips.iter().any(|c| {
+                clip.start < c.end() - 1e-6 && clip.start + clip.duration > c.start + 1e-6
+            });
+            if free {
+                chosen = Some(ti);
+                break;
+            }
+        }
+        let ti = chosen.unwrap_or_else(|| self.project.add_track(TrackKind::Audio));
+        let Some(nid) = self.project.add_clip(ti, aid, clip.start, clip.in_point, clip.duration, clip.volume) else {
+            self.undo.pop();
+            self.status = "Could not find a free audio track".into();
+            return;
+        };
+        let mut nc = clip.clone();
+        nc.id = nid;
+        nc.asset_id = aid;
+        nc.muted = false;
+        nc.transition_in = 0;
+        // Keep volume keys, fades, Ducking, speed curve and audio effects.
+        if let Some(track) = self.project.tracks.get_mut(ti) {
+            if let Some(slot) = track.clips.iter_mut().find(|c| c.id == nid) {
+                nc.start = clip.start;
+                nc.in_point = clip.in_point;
+                nc.duration = clip.duration;
+                *slot = nc;
+            }
+        }
+        // The video clip goes silent and keeps only its picture, motion keys
+        // (volume keys are now on the audio clip) and visual fades.
+        if let Some(v) = self.project.clip_mut(cid) {
+            v.muted = true;
+            v.volume = 0.0;
+            v.duck = false;
+            v.audio_fade_in = 0.0;
+            v.audio_fade_out = 0.0;
+            for k in v.keyframes.iter_mut() {
+                k.volume = 0.0;
+            }
+        }
+        self.selected_clip = Some(nid);
+        self.selected_track = Some(ti);
+        self.status = "Audio detached to a new audio clip".into();
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.sync_audio_if_playing();
+        self.auto_save();
+    }
+
+    /// 0.4.8: save the current text style as a reusable preset.
+    pub(crate) fn save_text_preset(&mut self, oid: u64) {
+        let Some(ov) = self.project.overlay(oid).cloned() else { return };
+        if ov.kind != OverlayKind::Text {
+            return;
+        }
+        let mut p = ov;
+        p.id = 0;
+        p.keyframes.clear();
+        self.my_text_presets.push(p);
+        let n = self.my_text_presets.len();
+        self.status = format!("Saved to My presets ({n})");
+    }
+
     pub(crate) fn copy_clip(&mut self, id: u64) {
         if let Some(clip) = self.project.clip(id).cloned() {
             self.clip_clipboard = Some(clip);
@@ -4205,6 +4394,89 @@ mod visual_tests {
             img.save(&path).expect("save panel screenshot");
             println!("wrote {}", path.display());
         }
+    }
+
+    #[test]
+    fn detach_audio_copy_settings_and_text_preset() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let work = std::env::temp_dir().join("dogcut-048-app-test");
+        let _ = std::fs::create_dir_all(&work);
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        app.screen = Screen::Editor;
+        let mut p = dogcut_core::model::Project::new();
+        let aid = p.add_asset(dogcut_core::model::Asset {
+            id: 0,
+            name: "clip.mp4".into(),
+            path: work.join("clip.mp4"),
+            kind: dogcut_core::model::TrackKind::Video,
+            duration: 8.0,
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            has_audio: true,
+            cache_key: "detach-test".into(),
+            is_image: false,
+        });
+        let c1 = p.add_clip(0, aid, 0.0, 0.0, 3.0, 0.6).unwrap();
+        let c2 = p.add_clip(0, aid, 3.0, 0.0, 3.0, 1.0).unwrap();
+        {
+            let c = p.clip_mut(c1).unwrap();
+            c.brightness = 0.25;
+            c.scale = 0.8;
+            c.mask_shape = 3;
+            c.key_mode = dogcut_core::model::KeyMode::Color;
+            c.fade_in = 0.5;
+            c.duck = true;
+            c.speed_curve = 5;
+            c.speed_points = vec![0.4, 2.0, 0.7];
+            c.set_keyframe_at(0.0);
+            c.set_keyframe_at(1.0);
+            for k in c.keyframes.iter_mut() {
+                k.volume = 0.4;
+            }
+        }
+        app.project = p;
+        // Copy and paste settings to a fresh clip.
+        app.copy_clip_settings(c1);
+        app.paste_clip_settings(c2);
+        let dst = app.project.clip(c2).unwrap();
+        assert!((dst.brightness - 0.25).abs() < 1e-6);
+        assert!((dst.scale - 0.8).abs() < 1e-6);
+        assert_eq!(dst.mask_shape, 3);
+        assert_eq!(dst.key_mode, dogcut_core::model::KeyMode::Color);
+        assert_eq!(dst.speed_curve, 5);
+        assert_eq!(dst.speed_points, vec![0.4, 2.0, 0.7]);
+        // The source clip still has its own volume and timing.
+        assert!((app.project.clip(c1).unwrap().volume - 0.6).abs() < 1e-6);
+        // Detach audio: new audio clip keeps the sound settings, video is silent.
+        app.extract_audio_from_clip(c1);
+        let vid = app.project.clip(c1).unwrap().clone();
+        assert!(vid.muted && vid.volume == 0.0);
+        assert!(vid.keyframes.iter().all(|k| k.volume == 0.0));
+        let mut found = None;
+        for t in app.project.tracks.iter() {
+            if t.kind == dogcut_core::model::TrackKind::Audio {
+                for c in t.clips.iter() {
+                    if (c.start - 0.0).abs() < 1e-6 && (c.duration - 3.0).abs() < 1e-6 {
+                        found = Some(c.clone());
+                    }
+                }
+            }
+        }
+        let aud = found.expect("audio clip on an audio track");
+        assert!((aud.volume - 0.6).abs() < 1e-6);
+        assert!((aud.fade_in - 0.5).abs() < 1e-6);
+        assert!(aud.duck);
+        assert!(aud.keyframes.iter().any(|k| (k.volume - 0.4).abs() < 1e-6));
+        assert_eq!(aud.speed_curve, 5);
+        assert_eq!(aud.speed_points, vec![0.4, 2.0, 0.7]);
+        // Save as my preset for text blocks.
+        app.add_text_overlay(dogcut_core::model::OverlayKind::Text);
+        let oid = app.selected_overlay.expect("text overlay");
+        app.save_text_preset(oid);
+        assert_eq!(app.my_text_presets.len(), 1);
     }
 
     #[test]

@@ -1237,9 +1237,14 @@ fn build_export_command_inner(
                 // Each slice is resampled at its own speed: the slice length
                 // always matches its timeline slice, so audio stays in sync.
                 if (sp - 1.0).abs() > 1e-3 {
-                    sc.push("aresample=48000".into());
-                    sc.push(format!("asetrate={:.2}", 48000.0 * *sp));
-                    sc.push("aresample=48000".into());
+                    if clip.pitch_speed {
+                        sc.push("aresample=48000".into());
+                        sc.push(format!("asetrate={:.2}", 48000.0 * *sp));
+                        sc.push("aresample=48000".into());
+                    } else {
+                        // Keep the pitch normal: time-stretch each slice.
+                        sc.extend(atempo_filters(*sp));
+                    }
                 }
                 filters.push(format!("[as{an}_{k}]{}[{}]", sc.join(","), lbl));
                 labels.push_str(&format!("[{lbl}]"));

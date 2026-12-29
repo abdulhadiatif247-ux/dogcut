@@ -8,11 +8,19 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.7-windows-x64.zip`.
+1. Download `DogCut-0.4.8-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.8
+
+- **Transitions on joins.** The Transitions panel is a grid of 61 tiles. Favorites starts with Fade, Dissolve, White Flash, Black Flash, Slide Left, Slide Right, Slide Up, Slide Down, Zoom In, Zoom Out, Circle and Rotate. Click the join between two clips on the timeline (or select the second clip) and click a tile, or drag the tile onto the join. A small icon and the transition name sit on the join, and the Duration slider goes from 0.1 to 1.5 seconds. Preview and export use the same transition, centred on the cut.
+- **Speed curves.** In the Speed tab, Off, Montage, Hero (slow, fast, slow), Bullet (very slow around the middle), Jump (fast then normal) and Custom sit above a live graph. Custom has 3, 4 or 5 points you drag up or down. A thin blue line on the clip shows the curve. Speed curves keep the pitch normal by default, and the exported video and audio follow the same curve.
+- **Detach / Extract audio.** Right-click a video clip that has sound and choose Detach audio (also listed as Extract audio). A new audio clip appears on an audio track below with the same volume, volume keys, fades, Ducking, speed curve and audio effects. The video clip is left silent. Add a new audio track if no audio track is free.
+- **Copy and paste clip settings.** Right-click a clip, choose Copy settings, then right-click another clip and choose Paste settings. Video, Speed, Animation, Adjust, Mask and Remove colour values are copied. Timing, audio and transitions stay with each clip.
+- **My presets for text.** Right-click a text clip on the timeline and choose Save as my preset. The Text > Style tab gets a My presets row. Click a saved preset to apply that style to the current text block and keep its words, time and place.
 
 ## What is in 0.4.7
 
@@ -273,3 +281,4 @@ DogCut is licensed under GPL-3.0-or-later. The bundled FFmpeg build is GPLv3 and
 DogCut has no accounts, no ads, no analytics, no AI and no network code. It only runs the local `ffmpeg` and `ffprobe` programs to read media, make previews and export.
 0.4.6: clip crop box, rotate 90 and flip tools with preview and export match; Canvas/Background for Fit bars (blurred copy, colour swatches or black) in project details; 30-second recovery auto-save with reopen offer; Save/Save As and 50-step undo/redo; Duplicate button, split-all-at-playhead icon, Ctrl+D and a shortcut help panel from the ? icon.
 0.4.7: clip Keyframe tab (Position X/Y, Scale, Rotation, Opacity and Volume) with a draggable, clickable, right-click-deletable diamond row on the timeline; mask drag and resize on the preview; Remove colour with Similarity and Smoothness; volume keyframes with a curve line on audio clips and one-toggle Ducking to 25 percent under voice.
+0.4.8: transitions draggable onto timeline joins with Dissolve, Circle and Rotate added; speed curve graph with 3 to 5 draggable points and Hero, Bullet and Jump presets drawn on clips, pitch kept normal in export; right-click Detach audio and Extract audio; Copy settings and Paste settings; Save as my preset for text with a My presets row.

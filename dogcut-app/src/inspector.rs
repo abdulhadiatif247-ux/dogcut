@@ -465,6 +465,39 @@ impl DogCutApp {
         if let Some(id) = apply {
             self.edit_overlay(oid, true, |o| art::apply_style_preset(o, id));
         }
+        ui.add_space(6.0);
+        section_label(ui, "My presets");
+        if self.my_text_presets.is_empty() {
+            ui.label(small_label("Right-click a text clip on the timeline and choose Save as my preset to keep its style here."));
+        } else {
+            let mut use_idx: Option<usize> = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+                for (i, _) in self.my_text_presets.iter().enumerate() {
+                    let r = ui.add(egui::Button::new(egui::RichText::new(format!("My {}", i + 1)).size(11.0).color(text())).fill(shade(34, 34, 37)).rounding(Rounding::same(6.0)).min_size(Vec2::new(58.0, 26.0)));
+                    if r.clicked() {
+                        use_idx = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = use_idx {
+                if let Some(p) = self.my_text_presets.get(i).cloned() {
+                    self.edit_overlay(oid, true, |o| {
+                        let keep_id = o.id;
+                        let keep_start = o.start;
+                        let keep_dur = o.duration;
+                        let keep_text = o.text.clone();
+                        *o = p.clone();
+                        o.id = keep_id;
+                        o.start = keep_start;
+                        o.duration = keep_dur;
+                        o.text = keep_text;
+                        o.keyframes.clear();
+                    });
+                    self.status = format!("Applied My preset {}", i + 1);
+                }
+            }
+        }
     }
 
     fn text_bubble_subtab(&mut self, ui: &mut Ui, oid: u64, ov: &Overlay) {
@@ -3010,21 +3043,64 @@ impl DogCutApp {
             if chip_button(ui, "Off", clip.speed_curve == 0).clicked() {
                 self.edit_clip(cid, |c| c.speed_curve = 0);
             }
-            for (id, name) in [(1u8, "Montage"), (2, "Hero"), (3, "Bullet time"), (4, "Jump cut"), (5, "Custom")] {
+            for (id, name) in [(1u8, "Montage"), (2, "Hero"), (3, "Bullet"), (4, "Jump"), (5, "Custom")] {
                 if chip_button(ui, name, clip.speed_curve == id).clicked() {
-                    self.edit_clip(cid, |c| c.speed_curve = id);
+                    self.edit_clip(cid, |c| {
+                        c.speed_curve = id;
+                        if id == 5 && !(3..=5).contains(&c.speed_points.len()) {
+                            c.speed_points = tools::default_speed_points();
+                        }
+                        // Curves keep the pitch normal by default.
+                        if id != 0 {
+                            c.pitch_speed = false;
+                        }
+                    });
                 }
             }
         });
+        let pts: Vec<f32> = if (3..=5).contains(&clip.speed_points.len()) {
+            clip.speed_points.clone()
+        } else {
+            tools::default_speed_points()
+        };
         if clip.speed_curve == 5 {
-            if let Some(v) = self.num_slider_row(ui, "Ramp", clip.speed_ramp, -1.0..=1.0, 0.05, 2, "") {
-                if let Some(c) = self.project.clip_mut(cid) {
-                    c.speed_ramp = v;
+            ui.horizontal(|ui| {
+                ui.label(small_label("Points"));
+                for n in 3usize..=5 {
+                    if chip_button(ui, &format!("{n}"), pts.len() == n).clicked() && pts.len() != n {
+                        let mut np = Vec::with_capacity(n);
+                        for i in 0..n {
+                            np.push(tools::point_speed_at(&pts, i as f32 / (n - 1) as f32));
+                        }
+                        self.push_undo();
+                        if let Some(c) = self.project.clip_mut(cid) {
+                            c.speed_points = np;
+                        }
+                        self.after_clip_live_edit();
+                    }
                 }
-                self.after_clip_live_edit();
-            }
+            });
         }
-        draw_curve_preview(ui, clip.speed_curve, clip.speed_ramp);
+        let weights = if clip.speed_curve == 5 {
+            tools::weights_from_points(&pts)
+        } else {
+            tools::curve_weights(clip.speed_curve, clip.speed_ramp)
+        };
+        let editable = if clip.speed_curve == 5 { Some(pts.as_slice()) } else { None };
+        if let Some((new_pts, started)) = speed_curve_graph(ui, clip.speed_curve, &weights, editable) {
+            if started {
+                self.push_undo();
+            }
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.speed_points = new_pts;
+            }
+            self.after_clip_live_edit();
+        }
+        if clip.speed_curve == 5 {
+            ui.label(small_label("Drag the points up or down. Higher is faster, lower is slower. Pitch stays normal."));
+        } else if clip.speed_curve != 0 {
+            ui.label(small_label("Hero: slow, fast, slow.  Bullet: very slow around the middle.  Jump: fast then normal.  Pitch stays normal."));
+        }
         ui.add_space(4.0);
         if check_row(ui, "Pitch follows speed", clip.pitch_speed) {
             self.edit_clip(cid, |c| c.pitch_speed = !c.pitch_speed);
@@ -3274,42 +3350,92 @@ fn draw_shape_glyph(p: &egui::Painter, c: Pos2, r: f32, shape: u8, col: Color32)
     }
 }
 
-/// Small speed curve graph drawn with painter lines.
-fn draw_curve_preview(ui: &mut Ui, curve: u8, ramp: f32) {
+/// Speed curve graph. Presets draw the real speed line; Custom adds 3 to 5
+/// draggable points. Returns new points and a flag when a drag starts.
+fn speed_curve_graph(
+    ui: &mut Ui,
+    curve: u8,
+    weights: &[f32; 8],
+    points: Option<&[f32]>,
+) -> Option<(Vec<f32>, bool)> {
     ui.add_space(4.0);
     let w = ui.available_width().clamp(80.0, 300.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
+    let sense = if points.is_some() { Sense::click_and_drag() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 84.0), sense);
     let p = ui.painter_at(rect);
     rr_fill(&p, rect, 8.0, shade(23, 23, 25));
     rr_stroke(&p, rect, 8.0, Stroke::new(1.0_f32, border_soft()));
-    let weights = tools::curve_weights(curve, ramp);
-    let max_w = weights.iter().cloned().fold(1.0f32, f32::max);
-    let plot = rect.shrink2(Vec2::new(10.0, 9.0));
-    let base_y = plot.bottom() - (1.0 / max_w) * plot.height();
-    p.line_segment(
-        [Pos2::new(plot.left(), base_y), Pos2::new(plot.right(), base_y)],
-        Stroke::new(1.0_f32, shade(70, 70, 74)),
+    let plot = Rect::from_min_max(
+        Pos2::new(rect.left() + 12.0, rect.top() + 10.0),
+        Pos2::new(rect.right() - 12.0, rect.bottom() - 12.0),
     );
-    let mut pts: Vec<Pos2> = Vec::new();
+    // 1x normal speed sits in the lower third; the top is about 5x.
+    let top_speed = 5.0f32;
+    let y_for = |sp: f32| plot.bottom() - (sp.clamp(0.0, top_speed) / top_speed) * plot.height();
+    let base_y = y_for(1.0);
     if curve == 0 {
-        pts.push(Pos2::new(plot.left(), base_y));
-        pts.push(Pos2::new(plot.right(), base_y));
+        p.line_segment(
+            [Pos2::new(plot.left(), base_y), Pos2::new(plot.right(), base_y)],
+            Stroke::new(1.9_f32, shade(236, 236, 236)),
+        );
     } else {
-        for i in 0..=16 {
-            let u = i as f32 / 16.0;
-            let prev = tools::source_fraction_at(curve, ramp, (u - 0.02).max(0.0));
-            let next = tools::source_fraction_at(curve, ramp, (u + 0.02).min(1.0));
-            let slope = ((next - prev) / 0.04).clamp(0.0, max_w * 1.2);
-            let y = plot.bottom() - (slope / (max_w * 1.2)).clamp(0.0, 1.0) * plot.height();
-            pts.push(Pos2::new(plot.left() + u * plot.width(), y));
+        let speed_at = |u: f32| -> f32 {
+            let k = ((u.clamp(0.0, 0.9999) * 8.0).floor() as usize).min(7);
+            weights[k]
+        };
+        let mut pts_line: Vec<Pos2> = Vec::new();
+        for i in 0..=32 {
+            let u = i as f32 / 32.0;
+            let x = plot.left() + u * plot.width();
+            // Blend between slice centres so the line looks smooth.
+            let sp = speed_at(u);
+            pts_line.push(Pos2::new(x, y_for(sp)));
         }
+        p.add(egui::Shape::line(pts_line, Stroke::new(1.9_f32, shade(236, 236, 236))));
     }
-    p.add(egui::Shape::line(pts, Stroke::new(1.9_f32, shade(236, 236, 236))));
     p.text(
-        Pos2::new(plot.left() + 2.0, plot.top() + 1.0),
+        Pos2::new(rect.left() + 8.0, rect.top() + 3.0),
         Align2::LEFT_TOP,
         tools::CURVE_NAMES[curve.min(5) as usize],
         FontId::new(9.5, egui::FontFamily::Proportional),
         text_3(),
     );
+    let pts = points?;
+    let n = pts.len();
+    if n < 2 {
+        return None;
+    }
+    let mut out: Vec<f32> = pts.to_vec();
+    let mut changed = false;
+    let mut started = false;
+    if resp.drag_started() || resp.clicked() {
+        started = resp.drag_started();
+    }
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if resp.dragged() {
+            // Pick the point nearest in X, then set its speed from Y.
+            let fx = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+            let idx = ((fx * (n - 1) as f32).round() as usize).min(n - 1);
+            let fy = ((plot.bottom() - pos.y) / plot.height().max(1.0)).clamp(0.0, 1.0);
+            let sp = (fy * top_speed).clamp(0.1, 6.0);
+            if (out[idx] - sp).abs() > 0.001 {
+                out[idx] = sp;
+                changed = true;
+            }
+        }
+    }
+    for (i, sp) in out.iter().enumerate() {
+        let x = plot.left() + (i as f32 / (n - 1) as f32) * plot.width();
+        let c = Pos2::new(x, y_for(*sp));
+        p.circle_filled(c, 4.5, shade(250, 206, 100));
+        p.circle_stroke(c, 4.5, Stroke::new(1.2_f32, shade(25, 25, 26)));
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    if changed {
+        Some((out, started))
+    } else {
+        None
+    }
 }

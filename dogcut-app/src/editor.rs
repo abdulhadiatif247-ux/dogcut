@@ -42,6 +42,36 @@ impl DogCutApp {
         self.help_panel(ctx);
         self.performance_window(ctx);
         self.export_window(ctx);
+        self.transition_drag_overlay(ctx);
+    }
+
+    /// 0.4.8: paint the transition tile while dragged and apply it when it is
+    /// dropped on a join between two clips on the timeline.
+    fn transition_drag_overlay(&mut self, ctx: &egui::Context) {
+        let Some((tid, _)) = self.trans_drag else { return };
+        let pointer = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(Pos2::ZERO);
+        self.trans_drag = Some((tid, pointer));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("trans_drag_ghost")));
+        let name = dogcut_core::transitions::trans_name(tid);
+        let rect = egui::Rect::from_center_size(pointer, egui::vec2(104.0, 34.0));
+        painter.rect_filled(rect, egui::Rounding::same(7.0), Color32::from_rgba_unmultiplied(24, 24, 26, 235));
+        painter.rect_stroke(rect, egui::Rounding::same(7.0), egui::Stroke::new(1.4_f32, Color32::from_rgb(250, 206, 100)));
+        painter.text(rect.center(), egui::Align2::CENTER_CENTER, name, egui::FontId::new(11.0, egui::FontFamily::Proportional), Color32::from_rgb(240, 240, 240));
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.trans_drag = None;
+            if let Some((cid, _)) = self.join_drop_rects.iter().find(|(_, r)| r.contains(pointer)).copied() {
+                self.selected_join = Some(cid);
+                self.selected_clip = Some(cid);
+                self.selected_overlay = None;
+                self.edit_clip(cid, |c| {
+                    c.transition_in = tid;
+                    if c.transition_dur < 0.1 {
+                        c.transition_dur = 0.5;
+                    }
+                });
+                self.status = format!("Transition: {} ({:.1}s)", name, self.project.clip(cid).map(|c| c.transition_dur).unwrap_or(0.5));
+            }
+        }
     }
 
     fn top_bar(&mut self, ctx: &egui::Context) {

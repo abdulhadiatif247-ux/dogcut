@@ -263,6 +263,9 @@ pub struct Clip {
     pub speed_curve: u8,
     #[serde(default)]
     pub speed_ramp: f32,
+    /// 0.4.8 custom speed curve: 3 to 5 relative speed points, evenly spaced in time.
+    #[serde(default)]
+    pub speed_points: Vec<f32>,
     /// True: pitch follows speed (resample). False: pitch stays constant.
     #[serde(default = "default_pitch_speed")]
     pub pitch_speed: bool,
@@ -1050,6 +1053,7 @@ impl Project {
             adjust_vignette: 0.0,
             speed_curve: 0,
             speed_ramp: 0.0,
+            speed_points: Vec::new(),
             pitch_speed: false,
             audio_fade_in: 0.0,
             audio_fade_out: 0.0,

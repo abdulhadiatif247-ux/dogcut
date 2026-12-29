@@ -18,7 +18,7 @@ pub struct TransDef {
     pub cat: &'static str,
 }
 
-pub const TRANSITIONS: [TransDef; 58] = [
+pub const TRANSITIONS: [TransDef; 61] = [
     TransDef { id: 1, name: "Fade", cat: "Favorites" },
     TransDef { id: 2, name: "White Flash", cat: "Favorites" },
     TransDef { id: 3, name: "Black Flash", cat: "Favorites" },
@@ -77,6 +77,9 @@ pub const TRANSITIONS: [TransDef; 58] = [
     TransDef { id: 56, name: "Twirl Mix", cat: "Distortion" },
     TransDef { id: 57, name: "Bulge Mix", cat: "Distortion" },
     TransDef { id: 58, name: "Checker Wipe", cat: "Overlay" },
+    TransDef { id: 59, name: "Dissolve", cat: "Favorites" },
+    TransDef { id: 60, name: "Circle", cat: "Favorites" },
+    TransDef { id: 61, name: "Rotate", cat: "Favorites" },
 ];
 
 pub fn trans(id: u16) -> Option<&'static TransDef> {
@@ -419,6 +422,35 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
     let bump = (p * std::f32::consts::PI).sin();
     match kind {
         1 => blend_imgs(a, b, p),
+        59 => {
+            // Dissolve: each pixel switches from A to B at its own moment.
+            let (w, h) = a.dimensions();
+            let mut out = RgbaImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let idx = (y * w + x) as usize;
+                    let order = hash2(x, y, 31);
+                    let t = ((p * 1.3 - order * 0.3) / 0.7).clamp(0.0, 1.0);
+                    put(&mut out, idx, mix3(get_px(a, idx), get_px(b, idx), t));
+                }
+            }
+            out
+        }
+        60 => mask_mix(a, b, |u, v| {
+            let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 2.0;
+            let soft = 0.08;
+            ((p * (1.0 + soft) - d) / soft).clamp(0.0, 1.0)
+        }),
+        61 => pair_mix(
+            a,
+            b,
+            p,
+            |u, v| zoom_pt(1.0 + 0.3 * p, u, v),
+            |u, v| {
+                let (x, y) = rot_pt(90.0 * (1.0 - p), u, v);
+                zoom_pt(1.3 - 0.3 * p, x, y)
+            },
+        ),
         2 | 3 | 20 => {
             let base = blend_imgs(a, b, p);
             let col = if kind == 3 {
@@ -492,7 +524,7 @@ pub fn mix(kind: u16, a: &RgbaImage, b: &RgbaImage, p: f32) -> RgbaImage {
             p,
             |u, v| zoom_pt(1.0 + 0.25 * p, u, v),
             |u, v| {
-                let (x, y) = rot_pt(-90.0 * (1.0 - p), u, v);
+                let (x, y) = rot_pt(90.0 * (1.0 - p), u, v);
                 zoom_pt(1.25 - 0.25 * p, x, y)
             },
         ),
@@ -999,11 +1031,11 @@ mod tests {
 
     #[test]
     fn fifty_plus_transitions_in_categories() {
-        assert_eq!(TRANSITIONS.len(), 58);
+        assert_eq!(TRANSITIONS.len(), 61);
         let mut names: Vec<&str> = TRANSITIONS.iter().map(|t| t.name).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 58);
+        assert_eq!(names.len(), 61);
         for t in TRANSITIONS.iter() {
             assert!(CATEGORIES.contains(&t.cat), "bad category {}", t.cat);
             assert_eq!(t.id as usize, TRANSITIONS.iter().position(|x| x.id == t.id).unwrap() + 1);
@@ -1047,7 +1079,7 @@ mod tests {
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,
             mask_feather: 0.0, mask_rot: 0.0, mask_invert: false, adjust_exposure: 0.0, adjust_highlights: 0.0,
             adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0,
-            speed_curve: 0, speed_ramp: 0.0, pitch_speed: false, audio_fade_in: 0.0, audio_fade_out: 0.0,
+            speed_curve: 0, speed_ramp: 0.0, speed_points: Vec::new(), pitch_speed: false, audio_fade_in: 0.0, audio_fade_out: 0.0,
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
             anim_ease_in: 0, anim_ease_out: 0, anim_ease_loop: 0, effect_id: 0, effect_intensity: 1.0,
@@ -1061,7 +1093,7 @@ mod tests {
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,
             mask_feather: 0.0, mask_rot: 0.0, mask_invert: false, adjust_exposure: 0.0, adjust_highlights: 0.0,
             adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0,
-            speed_curve: 0, speed_ramp: 0.0, pitch_speed: false, audio_fade_in: 0.0, audio_fade_out: 0.0,
+            speed_curve: 0, speed_ramp: 0.0, speed_points: Vec::new(), pitch_speed: false, audio_fade_in: 0.0, audio_fade_out: 0.0,
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
             anim_ease_in: 0, anim_ease_out: 0, anim_ease_loop: 0, effect_id: 0, effect_intensity: 1.0,
@@ -1085,5 +1117,26 @@ mod tests {
             locked: false,
             muted: false,
         };
+    }
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn new_favorite_transitions_start_on_a_and_end_on_b() {
+        for name in ["Fade", "Dissolve", "White Flash", "Black Flash", "Slide Left", "Slide Right", "Slide Up", "Slide Down", "Zoom In", "Zoom Out", "Wipe Left", "Circle", "Rotate"] {
+            assert!(TRANSITIONS.iter().any(|t| t.name == name), "missing transition {name}");
+        }
+        let a = RgbaImage::from_pixel(32, 18, image::Rgba([200, 30, 30, 255]));
+        let b = RgbaImage::from_pixel(32, 18, image::Rgba([20, 40, 220, 255]));
+        for kind in [1u16, 2, 3, 4, 5, 11, 12, 13, 23, 34, 35, 36, 37, 59, 60, 61] {
+            assert_eq!(mix(kind, &a, &b, 0.0).as_raw(), a.as_raw(), "kind {kind} at 0");
+            assert_eq!(mix(kind, &a, &b, 1.0).as_raw(), b.as_raw(), "kind {kind} at 1");
+            let mid = mix(kind, &a, &b, 0.5);
+            assert_ne!(mid.as_raw(), a.as_raw(), "kind {kind} moves at half");
+            assert_ne!(mid.as_raw(), b.as_raw(), "kind {kind} not done at half");
+        }
     }
 }

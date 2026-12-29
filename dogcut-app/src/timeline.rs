@@ -102,10 +102,11 @@ impl DogCutApp {
             self.clip_menu = None;
             return;
         };
+        let asset_kind_video = self.project.asset(clip.asset_id).map(|a| a.kind);
         let has_audio = self
             .project
             .asset(clip.asset_id)
-            .map(|a| a.has_audio)
+            .map(|a| a.has_audio && a.kind == TrackKind::Video)
             .unwrap_or(false);
         let screen = ctx.screen_rect();
         let menu_pos = Pos2::new(
@@ -145,6 +146,26 @@ impl DogCutApp {
                                 act = Some("mute");
                             }
                         }
+                        if has_audio && !clip.muted && self.settings_clipboard.is_some() {
+                            if icon_menu_row(ui, Icon::Copy, "Paste settings", "") {
+                                act = Some("paste_settings");
+                            }
+                        } else if self.settings_clipboard.is_some()
+                            && icon_menu_row(ui, Icon::Copy, "Paste settings", "")
+                        {
+                            act = Some("paste_settings");
+                        }
+                        if icon_menu_row(ui, Icon::Copy, "Copy settings", "") {
+                            act = Some("copy_settings");
+                        }
+                        if has_audio && !clip.muted && asset_kind_video == Some(TrackKind::Video) {
+                            if icon_menu_row(ui, Icon::Audio, "Detach audio", "") {
+                                act = Some("detach_audio");
+                            }
+                            if icon_menu_row(ui, Icon::Audio, "Extract audio", "") {
+                                act = Some("detach_audio");
+                            }
+                        }
                         if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
                             act = Some("delete");
                         }
@@ -161,6 +182,9 @@ impl DogCutApp {
                 "paste" => self.paste_clip(),
                 "duplicate" => self.duplicate_clip(clip_id),
                 "mute" => self.toggle_clip_mute(clip_id),
+                "copy_settings" => self.copy_clip_settings(clip_id),
+                "paste_settings" => self.paste_clip_settings(clip_id),
+                "detach_audio" => self.extract_audio_from_clip(clip_id),
                 "delete" => {
                     self.selected_clip = Some(clip_id);
                     self.timed("Delete clip", |s| s.delete_selection());
@@ -219,6 +243,11 @@ impl DogCutApp {
                         if icon_menu_row(ui, Icon::Duplicate, "Duplicate", "") {
                             act = Some("duplicate");
                         }
+                        if ov.kind == OverlayKind::Text
+                            && icon_menu_row(ui, Icon::Star, "Save as my preset", "")
+                        {
+                            act = Some("save_preset");
+                        }
                         if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
                             act = Some("delete");
                         }
@@ -231,6 +260,7 @@ impl DogCutApp {
                 "copy" => self.copy_overlay(ov_id),
                 "paste" => self.paste_overlay(),
                 "duplicate" => self.duplicate_overlay(ov_id),
+                "save_preset" => self.save_text_preset(ov_id),
                 "delete" => {
                     self.selected_overlay = Some(ov_id);
                     self.selected_clip = None;
@@ -729,6 +759,25 @@ impl DogCutApp {
                         ));
                     }
                 }
+                // 0.4.8 speed curve: a thin line on the clip shows fast (high)
+                // and slow (low) moments across the clip.
+                if clip.speed_curve != 0 && rect.width() > 12.0 {
+                    let w = dogcut_core::tools::clip_curve_weights(clip);
+                    let sp = content_painter.with_clip_rect(rect.intersect(content));
+                    let mut pts: Vec<Pos2> = Vec::new();
+                    for i in 0..=24 {
+                        let u = i as f32 / 24.0;
+                        let k = ((u.clamp(0.0, 0.9999) * 8.0).floor() as usize).min(7);
+                        let rate = w[k].clamp(0.0, 4.0) / 4.0;
+                        let x = rect.left() + u * rect.width();
+                        let y = rect.bottom() - 10.0 - rate * (rect.height() - 30.0).max(4.0);
+                        pts.push(Pos2::new(x, y));
+                    }
+                    sp.add(egui::Shape::line(
+                        pts,
+                        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(120, 220, 255, 225)),
+                    ));
+                }
                 if !clip.keyframes.is_empty() {
                     let dy = rect.bottom() - 6.0;
                     for (ki, k) in clip.keyframes.iter().enumerate() {
@@ -875,6 +924,7 @@ impl DogCutApp {
 
         // --- Input handling ---
         let pointer = ui.input(|i| i.pointer.interact_pos());
+        self.join_drop_rects = join_btn_hits.iter().map(|(cid, r)| (*cid, r.expand(18.0))).collect();
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
 

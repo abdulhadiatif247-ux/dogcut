@@ -8,7 +8,88 @@ use crate::model::Clip;
 // Speed curves
 // ---------------------------------------------------------------------------
 
-pub const CURVE_NAMES: [&str; 6] = ["None", "Montage", "Hero", "Bullet time", "Jump cut", "Custom"];
+pub const CURVE_NAMES: [&str; 6] = ["None", "Montage", "Hero", "Bullet", "Jump", "Custom"];
+
+/// Default points for a new custom speed curve (slow, fast, slow).
+pub fn default_speed_points() -> Vec<f32> {
+    vec![0.6, 1.8, 0.6]
+}
+
+/// Relative speed of a piecewise straight curve at timeline fraction u.
+pub fn point_speed_at(points: &[f32], u: f32) -> f32 {
+    if points.is_empty() {
+        return 1.0;
+    }
+    let u = u.clamp(0.0, 1.0);
+    let n = points.len();
+    if n == 1 {
+        return points[0].clamp(0.08, 8.0);
+    }
+    let pos = u * (n - 1) as f32;
+    let k = (pos.floor() as usize).min(n - 2);
+    let f = pos - k as f32;
+    let a = points[k].clamp(0.08, 8.0);
+    let b = points[k + 1].clamp(0.08, 8.0);
+    a + (b - a) * f
+}
+
+/// Eight timeline weights from a 3 to 5 point speed curve, average 1.0.
+pub fn weights_from_points(points: &[f32]) -> [f32; 8] {
+    let mut w = [1.0f32; 8];
+    for (i, v) in w.iter_mut().enumerate() {
+        let u = (i as f32 + 0.5) / 8.0;
+        *v = point_speed_at(points, u);
+    }
+    let sum: f32 = w.iter().sum();
+    if sum > 0.0 {
+        for v in w.iter_mut() {
+            *v *= 8.0 / sum;
+        }
+    }
+    w
+}
+
+/// The curve weights a clip uses. Presets come from the table above; a custom
+/// curve (5) comes from its own 3 to 5 points.
+pub fn clip_curve_weights(clip: &Clip) -> [f32; 8] {
+    if clip.speed_curve == 5 {
+        let pts = if (3..=5).contains(&clip.speed_points.len()) {
+            clip.speed_points.clone()
+        } else {
+            default_speed_points()
+        };
+        weights_from_points(&pts)
+    } else {
+        curve_weights(clip.speed_curve, clip.speed_ramp)
+    }
+}
+
+/// Source fraction at timeline fraction u for fixed weights.
+pub fn weights_fraction_at(w: &[f32; 8], u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    let pos = u * 8.0;
+    let k = (pos.floor() as usize).min(7);
+    let frac = pos - k as f32;
+    let mut cum = 0.0f32;
+    for v in w.iter().take(k) {
+        cum += *v;
+    }
+    ((cum + frac * w[k]) / 8.0).clamp(0.0, 1.0)
+}
+
+/// Timeline fraction for a source fraction with fixed weights.
+pub fn weights_for_source(w: &[f32; 8], v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0) * 8.0;
+    let mut cum = 0.0f32;
+    for (k, wk) in w.iter().enumerate() {
+        if v <= cum + *wk || k == 7 {
+            let frac = ((v - cum) / wk.max(0.0001)).clamp(0.0, 1.0);
+            return ((k as f32 + frac) / 8.0).clamp(0.0, 1.0);
+        }
+        cum += *wk;
+    }
+    1.0
+}
 
 /// Eight equal timeline slices. Values are speed multipliers, normalized so
 /// the average is 1.0. That keeps the clip length unchanged while the timing
@@ -18,7 +99,7 @@ pub fn curve_weights(curve: u8, ramp: f32) -> [f32; 8] {
         1 => [2.4, 0.55, 2.8, 0.55, 2.4, 0.55, 2.8, 0.55],
         2 => [0.4, 0.4, 1.2, 2.4, 2.8, 2.0, 0.6, 0.4],
         3 => [2.2, 1.6, 0.5, 0.2, 0.2, 0.5, 1.8, 2.4],
-        4 => [1.0, 6.0, 1.0, 8.0, 1.0, 6.0, 1.0, 8.0],
+        4 => [3.6, 3.0, 2.0, 1.0, 0.6, 0.45, 0.45, 0.5],
         5 => {
             let r = ramp.clamp(-1.0, 1.0);
             let mut a = [1.0f32; 8];
@@ -42,30 +123,13 @@ pub fn curve_weights(curve: u8, ramp: f32) -> [f32; 8] {
 /// Source fraction (0..1) used at timeline fraction u (0..1).
 pub fn source_fraction_at(curve: u8, ramp: f32, u: f32) -> f32 {
     let w = curve_weights(curve, ramp);
-    let u = u.clamp(0.0, 1.0);
-    let pos = u * 8.0;
-    let k = (pos.floor() as usize).min(7);
-    let frac = pos - k as f32;
-    let mut cum = 0.0f32;
-    for v in w.iter().take(k) {
-        cum += *v;
-    }
-    (cum + frac * w[k]) / 8.0
+    weights_fraction_at(&w, u)
 }
 
 /// Timeline fraction (0..1) for a source fraction (0..1).
 pub fn timeline_fraction_for_source(curve: u8, ramp: f32, v: f32) -> f32 {
     let w = curve_weights(curve, ramp);
-    let v = v.clamp(0.0, 1.0) * 8.0;
-    let mut cum = 0.0f32;
-    for (k, wk) in w.iter().enumerate() {
-        if v <= cum + *wk || k == 7 {
-            let frac = ((v - cum) / wk.max(0.0001)).clamp(0.0, 1.0);
-            return ((k as f32 + frac) / 8.0).clamp(0.0, 1.0);
-        }
-        cum += *wk;
-    }
-    1.0
+    weights_for_source(&w, v)
 }
 
 /// Source offset in seconds inside the clip for a local timeline time.
@@ -76,7 +140,8 @@ pub fn source_offset_for_local(clip: &Clip, local: f64) -> f64 {
         return local * speed;
     }
     let u = (local / dur).clamp(0.0, 1.0) as f32;
-    let frac = source_fraction_at(clip.speed_curve, clip.speed_ramp, u);
+    let w = clip_curve_weights(clip);
+    let frac = weights_fraction_at(&w, u);
     frac as f64 * clip.source_span()
 }
 
@@ -87,7 +152,8 @@ pub fn local_for_source_offset(clip: &Clip, src_off: f64) -> f64 {
         return src_off / clip.speed.clamp(0.05, 10.0) as f64;
     }
     let v = (src_off / span).clamp(0.0, 1.0) as f32;
-    let u = timeline_fraction_for_source(clip.speed_curve, clip.speed_ramp, v);
+    let w = clip_curve_weights(clip);
+    let u = weights_for_source(&w, v);
     u as f64 * clip.duration
 }
 
@@ -99,7 +165,7 @@ pub fn video_remap_expr(clip: &Clip, src_len: f64) -> Option<String> {
     }
     let dur = clip.duration.max(0.0001);
     let src_len = src_len.max(0.0001);
-    let w = curve_weights(clip.speed_curve, clip.speed_ramp);
+    let w = clip_curve_weights(clip);
     let mut cum = 0.0f32;
     let mut parts: Vec<(f64, String)> = Vec::new();
     for k in 0..8usize {
@@ -126,7 +192,7 @@ pub fn audio_curve_segments(clip: &Clip) -> Vec<(f64, f64, f32)> {
     if clip.speed_curve == 0 {
         return vec![(0.0, span, speed)];
     }
-    let w = curve_weights(clip.speed_curve, clip.speed_ramp);
+    let w = clip_curve_weights(clip);
     let mut cum = 0.0f32;
     let mut out = Vec::with_capacity(8);
     for wk in w.iter() {
@@ -526,5 +592,53 @@ mod tests {
         assert_eq!(matte.len(), 64 * 36);
         assert!(matte.iter().any(|v| *v < 20));
         assert!(matte.iter().any(|v| *v > 200));
+    }
+}
+
+#[cfg(test)]
+mod custom_curve_tests {
+    use super::*;
+
+    #[test]
+    fn custom_points_drive_weights_and_source_mapping() {
+        let pts = vec![0.25, 2.0, 4.0, 0.5, 1.0];
+        let w = weights_from_points(&pts);
+        let sum: f32 = w.iter().sum();
+        assert!((sum - 8.0).abs() < 0.001, "weights average to one");
+        // First slice is slow, middle is fast, so the start uses less source.
+        assert!(w[0] < w[3] && w[3] > w[6]);
+        // A custom clip uses its own points, not the ramp fallback.
+        let mut proj = crate::model::Project::new();
+        let aid = proj.add_asset(crate::model::Asset {
+            id: 0,
+            name: "a".into(),
+            path: "a.mp4".into(),
+            kind: crate::model::TrackKind::Video,
+            duration: 2.0,
+            width: 16,
+            height: 9,
+            fps: 30.0,
+            has_audio: true,
+            cache_key: "cust".into(),
+            is_image: false,
+        });
+        let cid = proj.add_clip(0, aid, 0.0, 0.0, 2.0, 1.0).unwrap();
+        let clip = proj.clip_mut(cid).unwrap();
+        clip.speed_points = pts.clone();
+        clip.speed_curve = 5;
+        clip.speed = 1.0;
+        let cw = clip_curve_weights(clip);
+        assert_eq!(cw, w);
+        // Source mapping starts at zero and spans the whole source exactly.
+        let a = source_offset_for_local(clip, 0.0);
+        let b = source_offset_for_local(clip, 2.0);
+        assert!(a.abs() < 1e-6 && (b - clip.source_span()).abs() < 1e-4);
+        // Export audio slices cover the source in order with real speed changes.
+        let segs = audio_curve_segments(clip);
+        assert_eq!(segs.len(), 8);
+        assert!(segs.iter().any(|s| s.2 > 1.2) && segs.iter().any(|s| s.2 < 0.8));
+        // Default 3 point curve and 3 to 5 point limits.
+        clip.speed_points.clear();
+        assert_eq!(clip_curve_weights(clip), weights_from_points(&default_speed_points()));
     }
 }

@@ -116,6 +116,8 @@ pub struct MixClip {
     // 0.3.2 speed curve + audio effects.
     pub curve: u8,
     pub ramp: f32,
+    /// 0.4.8 speed curve weights (eight timeline slices, average 1.0).
+    pub weights: [f32; 8],
     pub span: f64,
     pub pitch_speed: bool,
     /// Reverse the clip's own audio.
@@ -143,7 +145,7 @@ impl MixClip {
             return local * self.speed as f64;
         }
         let u = (local / self.duration.max(0.0001)).clamp(0.0, 1.0) as f32;
-        let frac = crate::tools::source_fraction_at(self.curve, self.ramp, u);
+        let frac = crate::tools::weights_fraction_at(&self.weights, u);
         frac as f64 * self.span
     }
 
@@ -330,6 +332,7 @@ impl TimelineAudio {
                         speed,
                         curve: clip.speed_curve,
                         ramp: clip.speed_ramp,
+                        weights: crate::tools::clip_curve_weights(clip),
                         span: clip.source_span(),
                         pitch_speed: clip.pitch_speed,
                         reverse: clip.reverse,
@@ -566,6 +569,7 @@ mod tests {
                 speed: 1.0,
                 curve: 0,
                 ramp: 0.0,
+                weights: [1.0; 8],
                 span: 0.1,
                 pitch_speed: true,
                 reverse: false,
@@ -604,6 +608,7 @@ mod tests {
             speed: 1.0,
             curve: 0,
             ramp: 0.0,
+            weights: [1.0; 8],
             span: 4.0,
             pitch_speed: true,
             reverse: false,

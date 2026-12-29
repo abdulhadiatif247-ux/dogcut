@@ -111,7 +111,19 @@ impl DogCutApp {
         selected: bool,
         note: &str,
     ) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        self.content_tile_resp(ui, size, tex, label, selected, note).clicked()
+    }
+
+    fn content_tile_resp(
+        &mut self,
+        ui: &mut Ui,
+        size: Vec2,
+        tex: &egui::TextureHandle,
+        label: Option<&str>,
+        selected: bool,
+        note: &str,
+    ) -> egui::Response {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let hovered = resp.hovered();
         let p = ui.painter_at(rect);
         rr_fill(&p, rect, 6.0, shade(24, 24, 26));
@@ -135,8 +147,7 @@ impl DogCutApp {
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
-        let resp = if note.is_empty() { resp } else { resp.on_hover_text(note) };
-        resp.clicked()
+        if note.is_empty() { resp } else { resp.on_hover_text(note) }
     }
 
     // ------------------------------------------------------------------
@@ -432,7 +443,7 @@ impl DogCutApp {
             .and_then(|cid| transitions::join_for_clip(&self.project, cid))
             .or_else(|| self.selected_clip.and_then(|cid| transitions::join_for_clip(&self.project, cid)));
         let Some(join) = join else {
-            ui.label(egui::RichText::new("Click the small + button on a clip join in the timeline to add a transition between two clips. You can also select the second clip.").size(11.0).color(text_3()));
+            ui.label(egui::RichText::new("Click a clip join in the timeline (or select a clip), then click a transition. You can also drag a transition tile onto a join between two clips.").size(11.0).color(text_3()));
             ui.add_space(8.0);
             ui.label(egui::RichText::new("A join is where one clip ends and the next clip starts on the same video track.").size(10.5).color(text_3()));
             return;
@@ -486,7 +497,13 @@ impl DogCutApp {
                         transitions::mix(tid, &a, &b, 0.5)
                     });
                     let tname = transitions::trans_name(tid);
-                    if self.content_tile(ui, Vec2::new(tw, th), &tex, Some(tname), clip.transition_in == tid, tname) {
+                    let resp = self.content_tile_resp(ui, Vec2::new(tw, th), &tex, Some(tname), clip.transition_in == tid, tname);
+                    if resp.drag_started() || resp.dragged() {
+                        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                            self.trans_drag = Some((tid, p));
+                        }
+                    }
+                    if resp.clicked() {
                         clicked = Some(tid);
                     }
                     if (idx + 1) % cols == 0 {
