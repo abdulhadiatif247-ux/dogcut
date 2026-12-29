@@ -38,7 +38,7 @@ jobs:
 
       - name: Test engine and rounded corner drawing
         shell: pwsh
-        run: cargo test --workspace
+        run: cargo test --workspace -- --test-threads=1
 
       - name: Build release exe
         shell: pwsh
