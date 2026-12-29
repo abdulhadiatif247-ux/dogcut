@@ -3193,10 +3193,8 @@ impl DogCutApp {
         }
     }
 
-    /// 0.4.9: put the selected clips into a split screen layout. Takes as many
-    /// clips as the layout has boxes from the selected clip forward, aligns
-    /// them, puts the first on the main track and the others on video tracks
-    /// above. Each keeps its own Fit or Fill setting.
+    /// 0.4.9: put the selected clips into a split screen layout. The core
+    /// helper does the work; this wrapper handles undo, selection and status.
     pub(crate) fn apply_layout(&mut self, id: u8) {
         let Some(def) = dogcut_core::layouts::layout(id) else { return };
         let need = def.cells.len();
@@ -3215,55 +3213,21 @@ impl DogCutApp {
             .selected_clip
             .and_then(|sel| self.project.clip(sel).map(|c| c.start))
             .unwrap_or(self.playhead);
-        let mut ids: Vec<u64> = self.project.tracks[ti]
-            .clips
-            .iter()
-            .filter(|c| c.start >= anchor - 0.05 || (c.start <= anchor && c.end() > anchor + 0.02))
-            .filter(|c| self.project.asset(c.asset_id).map(|a| a.kind == TrackKind::Video).unwrap_or(false))
-            .map(|c| c.id)
-            .collect();
-        ids.sort_by(|a, b| {
-            let sa = self.project.clip(*a).map(|c| c.start).unwrap_or(0.0);
-            let sb = self.project.clip(*b).map(|c| c.start).unwrap_or(0.0);
-            sa.total_cmp(&sb)
-        });
-        if ids.len() < need {
-            self.status = format!("{} needs {need} video clips from this point. This track has {}.", def.name, ids.len());
-            return;
-        }
         self.pause();
         self.push_undo();
-        let mut chosen: Vec<Clip> = Vec::new();
-        for cid in ids.iter().take(need) {
-            if let Some(pos) = self.project.tracks[ti].clips.iter().position(|c| c.id == *cid) {
-                chosen.push(self.project.tracks[ti].clips.remove(pos));
+        match dogcut_core::layouts::apply_to_project(&mut self.project, ti, anchor, id) {
+            Ok((first, ti)) => {
+                self.selected_clip = Some(first);
+                self.selected_track = Some(ti);
+                self.selected_overlay = None;
+                self.after_clip_live_edit();
+                self.status = format!("{}: {} clips in boxes. Use the Video tab Fit or Fill for each box.", def.name, need);
+            }
+            Err(e) => {
+                self.undo.pop();
+                self.status = e;
             }
         }
-        let start = chosen.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
-        let dur = chosen.iter().map(|c| c.duration).fold(f64::INFINITY, f64::min).max(0.25);
-        for (i, (mut c, cell)) in chosen.into_iter().zip(def.cells.iter()).enumerate() {
-            c.start = start;
-            c.duration = dur;
-            c.layout_cell = [cell.0, cell.1, cell.2, cell.3];
-            c.scale = 1.0;
-            c.pos_x = 0.0;
-            c.pos_y = 0.0;
-            c.rotation = 0.0;
-            c.transition_in = 0;
-            c.keyframes.clear();
-            if i == 0 {
-                self.project.tracks[ti].clips.push(c);
-            } else {
-                let nti = self.project.add_track(TrackKind::Video);
-                self.project.tracks[nti].clips.push(c);
-            }
-        }
-        self.project.tracks[ti].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-        self.selected_clip = ids.first().copied();
-        self.selected_track = Some(ti);
-        self.selected_overlay = None;
-        self.after_clip_live_edit();
-        self.status = format!("{}: {} clips in boxes. Use the Video tab Fit or Fill for each box.", def.name, need);
     }
 
     fn poll_export(&mut self) {
@@ -4749,47 +4713,4 @@ mod visual_tests {
         assert!((0.0..=800.0).contains(&screen_x), "playhead at {screen_x}");
     }
 
-    #[test]
-    fn layout_five_takes_three_clips_into_boxes() {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(egui::FontDefinitions::default());
-        let tools = MediaTools::discover();
-        let work = std::env::temp_dir().join("dogcut-049-app-test");
-        let _ = std::fs::create_dir_all(&work);
-        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
-        let mut p = dogcut_core::model::Project::new();
-        let aid = p.add_asset(dogcut_core::model::Asset {
-            id: 0,
-            name: "clip.mp4".into(),
-            path: work.join("clip.mp4"),
-            kind: TrackKind::Video,
-            duration: 9.0,
-            width: 640,
-            height: 360,
-            fps: 30.0,
-            has_audio: false,
-            cache_key: "layout-test".into(),
-            is_image: false,
-        });
-        let c1 = p.add_clip(0, aid, 0.0, 0.0, 3.0, 1.0).unwrap();
-        let _c2 = p.add_clip(0, aid, 3.0, 0.0, 2.0, 1.0).unwrap();
-        let _c3 = p.add_clip(0, aid, 5.0, 0.0, 2.5, 1.0).unwrap();
-        app.project = p;
-        app.selected_clip = Some(c1);
-        app.apply_layout(5);
-        let t0 = &app.project.tracks[0];
-        assert_eq!(t0.clips.len(), 1);
-        assert_eq!(t0.clips[0].layout_cell, [0.0, 0.0, 2.0 / 3.0, 1.0]);
-        assert!((t0.clips[0].start).abs() < 1e-6);
-        assert!((t0.clips[0].duration - 2.0).abs() < 1e-6);
-        let layout_clips: Vec<_> = app
-            .project
-            .tracks
-            .iter()
-            .flat_map(|t| t.clips.iter())
-            .filter(|c| c.layout_cell[2] > 0.0)
-            .collect();
-        assert_eq!(layout_clips.len(), 3);
-        assert!(layout_clips.iter().all(|c| (c.start).abs() < 1e-6 && (c.duration - 2.0).abs() < 1e-6));
-    }
 }
