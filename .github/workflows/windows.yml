@@ -1,1 +1,162 @@
-bmFtZTogV2luZG93cyBidWlsZAoKb246CiAgcHVzaDoKICAgIGJyYW5jaGVzOiBbbWFpbl0KICB3b3JrZmxvd19kaXNwYXRjaDoKCnBlcm1pc3Npb25zOgogIGNvbnRlbnRzOiB3cml0ZQoKam9iczoKICBidWlsZDoKICAgIHJ1bnMtb246IHdpbmRvd3MtbGF0ZXN0CiAgICBzdGVwczoKICAgICAgLSBuYW1lOiBDaGVjayBvdXQgc291cmNlCiAgICAgICAgdXNlczogYWN0aW9ucy9jaGVja291dEB2NAoKICAgICAgLSBuYW1lOiBJbnN0YWxsIFJ1c3QKICAgICAgICB1c2VzOiBkdG9sbmF5L3J1c3QtdG9vbGNoYWluQHN0YWJsZQoKICAgICAgLSBuYW1lOiBDYWNoZSBSdXN0IGJ1aWxkCiAgICAgICAgdXNlczogU3dhdGluZW0vcnVzdC1jYWNoZUB2MgoKICAgICAgLSBuYW1lOiBHZXQgRkZtcGVnIHNoYXJlZCBidWlsZAogICAgICAgIHNoZWxsOiBwd3NoCiAgICAgICAgcnVuOiB8CiAgICAgICAgICAkRXJyb3JBY3Rpb25QcmVmZXJlbmNlID0gIlN0b3AiCiAgICAgICAgICAkdXJsID0gImh0dHBzOi8vZ2l0aHViLmNvbS9CdGJOL0ZGbXBlZy1CdWlsZHMvcmVsZWFzZXMvZG93bmxvYWQvbGF0ZXN0L2ZmbXBlZy1tYXN0ZXItbGF0ZXN0LXdpbjY0LWdwbC1zaGFyZWQuemlwIgogICAgICAgICAgSW52b2tlLVdlYlJlcXVlc3QgLVVyaSAkdXJsIC1PdXRGaWxlIGZmbXBlZy56aXAKICAgICAgICAgIEV4cGFuZC1BcmNoaXZlIC1QYXRoIGZmbXBlZy56aXAgLURlc3RpbmF0aW9uUGF0aCBmZm1wZWctZGlzdCAtRm9yY2UKICAgICAgICAgICRiaW4gPSBHZXQtQ2hpbGRJdGVtIGZmbXBlZy1kaXN0IC1SZWN1cnNlIC1GaWx0ZXIgZmZtcGVnLmV4ZSB8IFNlbGVjdC1PYmplY3QgLUZpcnN0IDEKICAgICAgICAgIGlmICgtbm90ICRiaW4pIHsgdGhyb3cgImZmbXBlZy5leGUgd2FzIG5vdCBmb3VuZCBpbiB0aGUgYXJjaGl2ZSIgfQogICAgICAgICAgTmV3LUl0ZW0gLUl0ZW1UeXBlIERpcmVjdG9yeSAtRm9yY2UgLVBhdGggZGlzdC9Eb2dDdXQgfCBPdXQtTnVsbAogICAgICAgICAgQ29weS1JdGVtICIkKCRiaW4uRGlyZWN0b3J5LkZ1bGxOYW1lKVwqIiBkaXN0L0RvZ0N1dCAtRm9yY2UKICAgICAgICAgICMgZmZwbGF5IGlzIG5vdCB1c2VkIGJ5IERvZ0N1dC4gUmVtb3ZpbmcgaXQga2VlcHMgdGhlIHppcCBzbWFsbGVyLgogICAgICAgICAgUmVtb3ZlLUl0ZW0gZGlzdC9Eb2dDdXQvZmZwbGF5LmV4ZSAtRm9yY2UgLUVycm9yQWN0aW9uIFNpbGVudGx5Q29udGludWUKICAgICAgICAgIEdldC1DaGlsZEl0ZW0gZGlzdC9Eb2dDdXQgfCBTZWxlY3QtT2JqZWN0IE5hbWUsIExlbmd0aAoKICAgICAgLSBuYW1lOiBUZXN0IGVuZ2luZSBhbmQgcm91bmRlZCBjb3JuZXIgZHJhd2luZwogICAgICAgIHNoZWxsOiBwd3NoCiAgICAgICAgcnVuOiBjYXJnbyB0ZXN0IC0td29ya3NwYWNlCgogICAgICAtIG5hbWU6IEJ1aWxkIHJlbGVhc2UgZXhlCiAgICAgICAgc2hlbGw6IHB3c2gKICAgICAgICBydW46IHwKICAgICAgICAgIGNhcmdvIGJ1aWxkIC0tcmVsZWFzZSAtcCBkb2djdXQtYXBwCiAgICAgICAgICBpZiAoJExBU1RFWElUQ09ERSAtbmUgMCkgeyBleGl0ICRMQVNURVhJVENPREUgfQogICAgICAgICAgQ29weS1JdGVtIHRhcmdldC9yZWxlYXNlL0RvZ0N1dC5leGUgZGlzdC9Eb2dDdXQvRG9nQ3V0LmV4ZSAtRm9yY2UKICAgICAgICAgIEdldC1JdGVtIGRpc3QvRG9nQ3V0L0RvZ0N1dC5leGUgfCBTZWxlY3QtT2JqZWN0IE5hbWUsIExlbmd0aAoKICAgICAgLSBuYW1lOiBDaGVjayByZWxlYXNlIGV4ZSBpcyBhIFdpbmRvd3MgR1VJIGFwcCAobm8gY29uc29sZSkKICAgICAgICBzaGVsbDogcHdzaAogICAgICAgIHJ1bjogfAogICAgICAgICAgJEVycm9yQWN0aW9uUHJlZmVyZW5jZSA9ICJTdG9wIgogICAgICAgICAgJHBhdGggPSAiZGlzdC9Eb2dDdXQvRG9nQ3V0LmV4ZSIKICAgICAgICAgICRieXRlcyA9IFtTeXN0ZW0uSU8uRmlsZV06OlJlYWRBbGxCeXRlcygkcGF0aCkKICAgICAgICAgIGlmICgkYnl0ZXMuTGVuZ3RoIC1sdCAweDEwMCAtb3IgJGJ5dGVzWzBdIC1uZSAweDREIC1vciAkYnl0ZXNbMV0gLW5lIDB4NUEpIHsgdGhyb3cgIkRvZ0N1dC5leGUgaXMgbm90IGEgV2luZG93cyBleGVjdXRhYmxlIiB9CiAgICAgICAgICAkcGUgPSBbQml0Q29udmVydGVyXTo6VG9JbnQzMigkYnl0ZXMsIDB4M0MpCiAgICAgICAgICBpZiAoW0JpdENvbnZlcnRlcl06OlRvVUludDMyKCRieXRlcywgJHBlKSAtbmUgMHgwMDAwNDU1MCkgeyB0aHJvdyAiRG9nQ3V0LmV4ZSBoYXMgbm8gUEUgaGVhZGVyIiB9CiAgICAgICAgICAjIE9wdGlvbmFsIGhlYWRlciBzdGFydHMgYXQgUEUgKyA0IChzaWduYXR1cmUpICsgMjAgKENPRkYgaGVhZGVyKS4KICAgICAgICAgICMgVGhlIFN1YnN5c3RlbSBmaWVsZCBpcyBhdCBvZmZzZXQgNjggb2YgdGhlIG9wdGlvbmFsIGhlYWRlci4KICAgICAgICAgICRzdWJzeXN0ZW0gPSBbQml0Q29udmVydGVyXTo6VG9VSW50MTYoJGJ5dGVzLCAkcGUgKyA0ICsgMjAgKyA2OCkKICAgICAgICAgIGlmICgkc3Vic3lzdGVtIC1uZSAyKSB7IHRocm93ICJEb2dDdXQuZXhlIHN1YnN5c3RlbSBpcyAkc3Vic3lzdGVtLCBleHBlY3RlZCAyIChXaW5kb3dzIEdVSSkuIEEgY29uc29sZSB3aW5kb3cgY291bGQgYXBwZWFyLiIgfQogICAgICAgICAgV3JpdGUtSG9zdCAiRG9nQ3V0LmV4ZSBQRSBzdWJzeXN0ZW06IDIgKFdpbmRvd3MgR1VJLCBubyBjb25zb2xlIGF0dGFjaGVkKSIKCiAgICAgIC0gbmFtZTogQ2hlY2sgZXZlcnkgY2hpbGQgcHJvY2VzcyBpcyBoaWRkZW4gKENSRUFURV9OT19XSU5ET1cpCiAgICAgICAgc2hlbGw6IHB3c2gKICAgICAgICBydW46IHwKICAgICAgICAgICRFcnJvckFjdGlvblByZWZlcmVuY2UgPSAiU3RvcCIKICAgICAgICAgICMgTm8gY29tbWFuZCBtYXkgYmUgc3RhcnRlZCB3aXRoIENvbW1hbmQ6Om5ldyBvdXRzaWRlIHRoZSBvbmUgaGlkZGVuCiAgICAgICAgICAjIGhlbHBlciwgc28gZXZlcnkgZmZtcGVnL2ZmcHJvYmUgY2FsbCBnb2VzIHRocm91Z2ggaXQuCiAgICAgICAgICAkYmFkID0gR2V0LUNoaWxkSXRlbSAtUGF0aCBkb2djdXQtY29yZS9zcmMsIGRvZ2N1dC1hcHAvc3JjIC1SZWN1cnNlIC1GaWx0ZXIgKi5ycyB8CiAgICAgICAgICAgIFdoZXJlLU9iamVjdCB7ICRfLk5hbWUgLW5lICJwcm9jZXNzLnJzIiB9IHwKICAgICAgICAgICAgU2VsZWN0LVN0cmluZyAtUGF0dGVybiAnQ29tbWFuZDo6bmV3XHMqXCgnCiAgICAgICAgICBpZiAoJGJhZCkgewogICAgICAgICAgICAkYmFkIHwgRm9yRWFjaC1PYmplY3QgeyBXcml0ZS1Ib3N0ICIkKCRfLlBhdGgpOiQoJF8uTGluZU51bWJlcik6ICQoJF8uTGluZS5UcmltKCkpIiB9CiAgICAgICAgICAgIHRocm93ICJGb3VuZCBDb21tYW5kOjpuZXcgb3V0c2lkZSBkb2djdXQtY29yZS9zcmMvcHJvY2Vzcy5ycyIKICAgICAgICAgIH0KICAgICAgICAgICRoZWxwZXIgPSBHZXQtQ29udGVudCBkb2djdXQtY29yZS9zcmMvcHJvY2Vzcy5ycyAtUmF3CiAgICAgICAgICBpZiAoJGhlbHBlciAtbm90bWF0Y2ggJ0NSRUFURV9OT19XSU5ET1cnKSB7IHRocm93ICJwcm9jZXNzLnJzIGRvZXMgbm90IHVzZSBDUkVBVEVfTk9fV0lORE9XIiB9CiAgICAgICAgICBpZiAoJGhlbHBlciAtbm90bWF0Y2ggJzB4MDgwMF8wMDAwJykgeyB0aHJvdyAicHJvY2Vzcy5ycyBkb2VzIG5vdCBzZXQgQ1JFQVRFX05PX1dJTkRPVyA9IDB4MDgwMF8wMDAwIiB9CiAgICAgICAgICBpZiAoJGhlbHBlciAtbm90bWF0Y2ggJ2NyZWF0aW9uX2ZsYWdzXHMqXChccypDUkVBVEVfTk9fV0lORE9XXHMqXCknKSB7IHRocm93ICJwcm9jZXNzLnJzIGRvZXMgbm90IHBhc3MgQ1JFQVRFX05PX1dJTkRPVyB0byBjcmVhdGlvbl9mbGFncyIgfQogICAgICAgICAgaWYgKCRoZWxwZXIgLW5vdG1hdGNoICdTdGRpbzo6cGlwZWQnKSB7IHRocm93ICJwcm9jZXNzLnJzIGRvZXMgbm90IGNhcHR1cmUgb3V0cHV0IHRocm91Z2ggcGlwZXMiIH0KICAgICAgICAgIGlmICgkaGVscGVyIC1tYXRjaCAnU3RkaW86OmluaGVyaXRccypcKCcpIHsgdGhyb3cgInByb2Nlc3MucnMgbXVzdCBub3QgaW5oZXJpdCBjb25zb2xlIGhhbmRsZXMiIH0KICAgICAgICAgICMgTm8gY29tbWFuZCBzaGVsbCwgc2NyaXB0IGhvc3Qgb3IgbGF1bmNoZXIgYW55d2hlcmUgaW4gdGhlIHNvdXJjZS4KICAgICAgICAgICRzaGVsbHMgPSBHZXQtQ2hpbGRJdGVtIC1QYXRoIGRvZ2N1dC1jb3JlL3NyYywgZG9nY3V0LWFwcC9zcmMgLVJlY3Vyc2UgLUZpbHRlciAqLnJzIHwKICAgICAgICAgICAgU2VsZWN0LVN0cmluZyAtUGF0dGVybiAncG93ZXJzaGVsbFwuZXhlfGNtZFwuZXhlfGNtZFxzKi9jfFwuYmF0XGJ8XC5jbWRcYnxcLnZic1xifFN0ZGlvOjppbmhlcml0XHMqXCgnCiAgICAgICAgICBpZiAoJHNoZWxscykgewogICAgICAgICAgICAkc2hlbGxzIHwgRm9yRWFjaC1PYmplY3QgeyBXcml0ZS1Ib3N0ICIkKCRfLlBhdGgpOiQoJF8uTGluZU51bWJlcik6ICQoJF8uTGluZS5UcmltKCkpIiB9CiAgICAgICAgICAgIHRocm93ICJGb3VuZCBhIHNoZWxsLCBsYXVuY2hlciBvciBpbmhlcml0ZWQgY29uc29sZSBoYW5kbGUgaW4gdGhlIHNvdXJjZSIKICAgICAgICAgIH0KICAgICAgICAgICRsYXVuY2hlcnMgPSBHZXQtQ2hpbGRJdGVtIC1QYXRoIC5cKiAtUmVjdXJzZSAtRmlsZSAtSW5jbHVkZSAqLmJhdCwgKi5jbWQsICoudmJzLCAqLnBzMSB8CiAgICAgICAgICAgIFdoZXJlLU9iamVjdCB7ICRfLkZ1bGxOYW1lIC1ub3RtYXRjaCAnXFx0YXJnZXRcXHxcXC5naXRcXCcgfQogICAgICAgICAgaWYgKCRsYXVuY2hlcnMpIHsKICAgICAgICAgICAgJGxhdW5jaGVycyB8IEZvckVhY2gtT2JqZWN0IHsgV3JpdGUtSG9zdCAkXy5GdWxsTmFtZSB9CiAgICAgICAgICAgIHRocm93ICJGb3VuZCBhIHNjcmlwdCBsYXVuY2hlciBmaWxlOyBEb2dDdXQgbXVzdCBub3QgdXNlIG9uZSIKICAgICAgICAgIH0KICAgICAgICAgIFdyaXRlLUhvc3QgIkFsbCBjaGlsZCBwcm9jZXNzZXMgdXNlIGhpZGRlbl9jb21tYW5kIHdpdGggQ1JFQVRFX05PX1dJTkRPVyBhbmQgcGlwZXMuIE5vIHNoZWxsIG9yIGxhdW5jaGVyIGZpbGVzLiIKCiAgICAgIC0gbmFtZTogUnVuIHNlbGYtdGVzdCBvbiBXaW5kb3dzIChpbmNsdWRlcyBleHBvcnQgYW5kIHdhdGNoZXMgZm9yIGNvbnNvbGUgd2luZG93cykKICAgICAgICBzaGVsbDogcHdzaAogICAgICAgIHJ1bjogfAogICAgICAgICAgJGVudjpET0dDVVRfU0VMRlRFU1RfV09SSyA9ICIkZW52OlJVTk5FUl9URU1QXGRvZ2N1dC1zZWxmdGVzdCIKICAgICAgICAgICRyZXBvcnQgPSAiJGVudjpET0dDVVRfU0VMRlRFU1RfV09SS1xyZXBvcnQudHh0IgogICAgICAgICAgaWYgKFRlc3QtUGF0aCAkcmVwb3J0KSB7IFJlbW92ZS1JdGVtICRyZXBvcnQgLUZvcmNlIH0KICAgICAgICAgICRwID0gU3RhcnQtUHJvY2VzcyAtRmlsZVBhdGggImRpc3RcRG9nQ3V0XERvZ0N1dC5leGUiIC1Bcmd1bWVudExpc3QgIi0tc2VsZi10ZXN0IiAtV2FpdCAtUGFzc1RocnUKICAgICAgICAgIGlmIChUZXN0LVBhdGggJHJlcG9ydCkgewogICAgICAgICAgICBHZXQtQ29udGVudCAkcmVwb3J0IHwgV3JpdGUtSG9zdAogICAgICAgICAgICBDb3B5LUl0ZW0gJHJlcG9ydCBkaXN0L0RvZ0N1dC9yZXBvcnQudHh0IC1Gb3JjZQogICAgICAgICAgfSBlbHNlIHsKICAgICAgICAgICAgV3JpdGUtSG9zdCAiTm8gcmVwb3J0IGZpbGUgd2FzIHdyaXR0ZW4uIgogICAgICAgICAgfQogICAgICAgICAgaWYgKCRwLkV4aXRDb2RlIC1uZSAwKSB7IHRocm93ICJEb2dDdXQgc2VsZi10ZXN0IGZhaWxlZCB3aXRoIGV4aXQgY29kZSAkKCRwLkV4aXRDb2RlKSIgfQoKICAgICAgLSBuYW1lOiBVcGxvYWQgc2VsZi10ZXN0IHJlcG9ydAogICAgICAgIGlmOiBhbHdheXMoKQogICAgICAgIHVzZXM6IGFjdGlvbnMvdXBsb2FkLWFydGlmYWN0QHY0CiAgICAgICAgd2l0aDoKICAgICAgICAgIG5hbWU6IERvZ0N1dC0wLjQuNC1zZWxmdGVzdC1yZXBvcnQKICAgICAgICAgIHBhdGg6ICR7eyBydW5uZXIudGVtcCB9fS9kb2djdXQtc2VsZnRlc3QvcmVwb3J0LnR4dAogICAgICAgICAgaWYtbm8tZmlsZXMtZm91bmQ6IGlnbm9yZQoKICAgICAgLSBuYW1lOiBQYWNrYWdlIHppcAogICAgICAgIHNoZWxsOiBwd3NoCiAgICAgICAgcnVuOiB8CiAgICAgICAgICAkemlwID0gImRpc3QvRG9nQ3V0LTAuNC40LXdpbmRvd3MteDY0LnppcCIKICAgICAgICAgIGlmIChUZXN0LVBhdGggJHppcCkgeyBSZW1vdmUtSXRlbSAkemlwIC1Gb3JjZSB9CiAgICAgICAgICBDb21wcmVzcy1BcmNoaXZlIC1QYXRoICJkaXN0XERvZ0N1dFwqIiAtRGVzdGluYXRpb25QYXRoICR6aXAgLUZvcmNlCiAgICAgICAgICBHZXQtSXRlbSAkemlwIHwgU2VsZWN0LU9iamVjdCBOYW1lLCBMZW5ndGgKCiAgICAgIC0gbmFtZTogVXBsb2FkIGJ1aWxkIGFydGlmYWN0CiAgICAgICAgdXNlczogYWN0aW9ucy91cGxvYWQtYXJ0aWZhY3RAdjQKICAgICAgICB3aXRoOgogICAgICAgICAgbmFtZTogRG9nQ3V0LTAuNC40LXdpbmRvd3MteDY0CiAgICAgICAgICBwYXRoOiBkaXN0L0RvZ0N1dC0wLjQuNC13aW5kb3dzLXg2NC56aXAKICAgICAgICAgIHJldGVudGlvbi1kYXlzOiAzMAoKICAgICAgLSBuYW1lOiBQdWJsaXNoIHJlbGVhc2UKICAgICAgICB1c2VzOiBzb2Z0cHJvcHMvYWN0aW9uLWdoLXJlbGVhc2VAdjIKICAgICAgICB3aXRoOgogICAgICAgICAgdGFnX25hbWU6IHYwLjQuNAogICAgICAgICAgbmFtZTogRG9nQ3V0IDAuNC40IC0gSGFyZHdhcmUgZXhwb3J0LCAzNiB0ZXh0IHByZXNldHMsIEZpdC9GaWxsLCBzcGVlZCwgcmV2ZXJzZSwgZnJlZXplCiAgICAgICAgICBib2R5OiB8CiAgICAgICAgICAgIERvZ0N1dCAwLjQuNCBmb3IgV2luZG93cyB4NjQuIEV2ZXJ5dGhpbmcgZnJvbSAwLjQuMyBpcyBpbmNsdWRlZCwgcGx1cyB0aGUgbmV3IGV4cG9ydCBhbmQgY2xpcCB0b29scy4KCiAgICAgICAgICAgIC0gMzYgZGlzdGluY3QgdGV4dCBwcmVzZXRzOiB0aGUgMjYgZnJvbSAwLjQuMCBwbHVzIFNoYWRvdyBQb3AsIENvbWljIFBvcCwgR2xhc3MgUGxhdGUsIEdvbGQgUGxhdGUsIFdoaXRlIEdsb3csIEJsYWNrIFN0cm9rZSwgUGluayBOZW9uLCBWYXBvcndhdmUsIFRlYWwgQm94IGFuZCBTY3JpcHQgQmx1ZS4gRXZlcnkgcHJlc2V0IGhhcyBhIHVuaXF1ZSByZW5kZXJlZCBsb29rIChjaGVja2VkIGJ5IGEgdGVzdCkuIFRoZSBFZmZlY3RzIHBhbmVsIGFscmVhZHkgaGFzIDcyIHBsYWluLW1hdGggZWZmZWN0cy4KICAgICAgICAgICAgLSBGYXN0ZXIgZXhwb3J0IG9uIHJlYWwgaGFyZHdhcmU6IE5WRU5DIGZpcnN0LCB0aGVuIFFTViwgdGhlbiBBTUYsIHdpdGggYSBwbGFpbiBDUFUgZmFsbGJhY2suIERvZ0N1dCBwcm9iZXMgdGhlIGVuY29kZXJzIHdoZW4gdGhlIGV4cG9ydCBwYW5lbCBvcGVucywgYXV0by1waWNrcyB0aGUgYmVzdCBvbmUsIHNob3dzIHRoZSBhY3RpdmUgZW5jb2RlciBpbiB0aGUgcGFuZWwsIGFuZCBrZWVwcyB0aGUgQ1JGIDE2IHF1YWxpdHkgdGFyZ2V0IHdpdGggaGlnaC1xdWFsaXR5IGhhcmR3YXJlIHR1bmluZy4KICAgICAgICAgICAgLSBFeHBvcnQgc3BlZWQ6IEZhc3QgLyBCYWxhbmNlZCAvIEJlc3QgYnV0dG9ucy4gRmFzdCB1c2VzIHZlcnlmYXN0IG9yIHRoZSBmYXN0ZXN0IGhhcmR3YXJlIHByZXNldCwgQmVzdCB1c2VzIHNsb3cgb3IgdGhlIGhpZ2hlc3QtcXVhbGl0eSBoYXJkd2FyZSBwcmVzZXQsIEJhbGFuY2VkIGlzIHRoZSBkZWZhdWx0LgogICAgICAgICAgICAtIFBlci1jbGlwIEZpdCBvciBGaWxsOiB0d28gaWNvbiBidXR0b25zIGF0IHRoZSB0b3Agb2YgdGhlIGNsaXAgaW5zcGVjdG9yLiBGaXQgc2hvd3MgdGhlIHdob2xlIHBpY3R1cmUgd2l0aCBibGFjayBiYXJzOyBGaWxsIGNvdmVycyB0aGUgZnJhbWUgYW5kIGNyb3BzIGZyb20gdGhlIGNlbnRyZS4gUHJldmlldyBhbmQgZXhwb3J0IGZvbGxvdyBlYWNoIGNsaXAuIEZpbGwgc3RheXMgdGhlIGRlZmF1bHQuCiAgICAgICAgICAgIC0gQ2xpcCB0b29sczogc3BlZWQgY29udHJvbCAoMC41eCwgMXgsIDEuNXgsIDJ4IGFuZCBtb3JlKSB3aXRoIHRoZSBvcmlnaW5hbCB2b2ljZSBwaXRjaCBrZXB0IG5vcm1hbCwgYSBSZXZlcnNlIGNsaXAgYnV0dG9uIChwaWN0dXJlIGFuZCBhdWRpbyksIGFuZCBhIEZyZWV6ZSBmcmFtZSBidXR0b24gdGhhdCBhZGRzIGEgMyBzZWNvbmQgc3RpbGwgY2xpcCBmcm9tIHRoZSBmcmFtZSBhdCB0aGUgcGxheWhlYWQgcmlnaHQgYWZ0ZXIgdGhlIHNvdXJjZSBjbGlwLiBJY29ucyBvbmx5LCBmb3VyIHRoZW1lcy4KICAgICAgICAgICAgLSBOZXcgdW5pdCB0ZXN0cyBmb3IgdGhlIDM2IHVuaXF1ZSBwcmVzZXRzLCBlbmNvZGVyIGZsYWdzIGFuZCBzcGVlZCBwcmVzZXRzLCBGaXQvRmlsbCBleHBvcnQgZmlsdGVycywgcmV2ZXJzZSBmaWx0ZXJzIGFuZCBmcmVlemUtZnJhbWUgcGxhY2VtZW50LiBDbGlwcHkgd2l0aCAtRCB3YXJuaW5ncyBhbmQgYWxsIHRlc3RzIHBhc3MuCgogICAgICAgICAgICBBbGwgMC40LjIgYW5kIGVhcmxpZXIgZmVhdHVyZXMgc3RheToKICAgICAgICAgICAgLSBDbGlwIHF1aWNrIG1lbnUsIEN0cmwrQy9DdHJsK1YgY2xpcCBjb3B5IGFuZCBwYXN0ZSwgRHVwbGljYXRlLCBjbGlwIG11dGUsIFVuZG8vUmVkbyBpY29ucyBpbiB0aGUgdG9wIGJhciwgZXhwb3J0IHF1YWxpdHkgKENSRiAxNi8yMC8yNCksIEhvbWUvRW5kIGtleXMuCiAgICAgICAgICAgIC0gMzYgcmVhbCBDYXBDdXQtc3R5bGUgdGV4dCBwcmVzZXRzIHdpdGggbGl2ZSBwcmV2aWV3cywgRWZmZWN0cywgVHJhbnNpdGlvbnMsIEZpbHRlcnMsIFN0aWNrZXJzIGFuZCBDYXB0aW9ucyBwYW5lbHMsIGZ1bGwgdGV4dCBpbnNwZWN0b3IsIFRyYW5zZm9ybSBhbmQga2V5ZnJhbWVzLCB0ZXh0IHRvIHNwZWVjaCwgdmVjdG9yIGljb25zLCBmb3VyIGZ1bGwgYXBwIHRoZW1lcyAoQmxhY2ssIFdoaXRlLCBMaWdodCBBenVyLCBMaWdodCBSb3NlKSwgbm8gQUkgaW4gRG9nQ3V0LCBubyBjb25zb2xlIHdpbmRvdyBldmVyIChQRSBzdWJzeXN0ZW0gMiksIHVuZGVyIDEwMCBNQi4KCiAgICAgICAgICAgIFdpbmRvd3MgQ0kgcnVucyBjYXJnbyB0ZXN0IC0td29ya3NwYWNlLCB0aGUgUEUtaGVhZGVyIGFuZCBoaWRkZW4tcHJvY2VzcyBjaGVja3MsIHRoZSBmdWxsIERvZ0N1dC5leGUgLS1zZWxmLXRlc3QsIHRoZW4gcGFja2FnZXMgdGhlIHppcCBhbmQgcHVibGlzaGVzIHRoaXMgcmVsZWFzZS4KCiAgICAgICAgICAgIFVuemlwIHRoZSB3aG9sZSBmb2xkZXIgYW5kIHJ1biBgRG9nQ3V0LmV4ZWAuIEtlZXAgYGZmbXBlZy5leGVgLCBgZmZwb2JlLmV4ZWAgYW5kIHRoZSBE TEwgZmlsZXMgbmV4dCB0byBpdC4KICAgICAgICAgICAgVGhpcyBidWlsZCBpcyBub3QgY29kZS1zaWduZWQsIHNvIFdpbmRvd3MgU21hcnRTY3JlZW4gbWF5IGFzayBmb3IgY29uZmlybWF0aW9uLiBDaG9vc2UgTW9yZSBpbmZvLCB0aGVuIFJ1biBhbnl3YXkuCiAgICAgICAgICBmaWxlczogZGlzdC9Eb2dDdXQtMC40LjQtd2luZG93cy14NjQuemlwCiAgICAgICAgICBmYWlsX29uX3VubWF0Y2hlZF9maWxlczogdHJ1ZQo=
+name: Windows build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Get FFmpeg shared build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-dist -Force
+          $bin = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $bin) { throw "ffmpeg.exe was not found in the archive" }
+          New-Item -ItemType Directory -Force -Path dist/DogCut | Out-Null
+          Copy-Item "$($bin.Directory.FullName)\*" dist/DogCut -Force
+          # ffplay is not used by DogCut. Removing it keeps the zip smaller.
+          Remove-Item dist/DogCut/ffplay.exe -Force -ErrorAction SilentlyContinue
+          Get-ChildItem dist/DogCut | Select-Object Name, Length
+
+      - name: Test engine and rounded corner drawing
+        shell: pwsh
+        run: cargo test --workspace
+
+      - name: Build release exe
+        shell: pwsh
+        run: |
+          cargo build --release -p dogcut-app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item target/release/DogCut.exe dist/DogCut/DogCut.exe -Force
+          Get-Item dist/DogCut/DogCut.exe | Select-Object Name, Length
+
+      - name: Check release exe is a Windows GUI app (no console)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $path = "dist/DogCut/DogCut.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($path)
+          if ($bytes.Length -lt 0x100 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "DogCut.exe is not a Windows executable" }
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x00004550) { throw "DogCut.exe has no PE header" }
+          # Optional header starts at PE + 4 (signature) + 20 (COFF header).
+          # The Subsystem field is at offset 68 of the optional header.
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 4 + 20 + 68)
+          if ($subsystem -ne 2) { throw "DogCut.exe subsystem is $subsystem, expected 2 (Windows GUI). A console window could appear." }
+          Write-Host "DogCut.exe PE subsystem: 2 (Windows GUI, no console attached)"
+
+      - name: Check every child process is hidden (CREATE_NO_WINDOW)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # No command may be started with Command::new outside the one hidden
+          # helper, so every ffmpeg/ffprobe call goes through it.
+          $bad = Get-ChildItem -Path dogcut-core/src, dogcut-app/src -Recurse -Filter *.rs |
+            Where-Object { $_.Name -ne "process.rs" } |
+            Select-String -Pattern 'Command::new\s*\('
+          if ($bad) {
+            $bad | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "Found Command::new outside dogcut-core/src/process.rs"
+          }
+          $helper = Get-Content dogcut-core/src/process.rs -Raw
+          if ($helper -notmatch 'CREATE_NO_WINDOW') { throw "process.rs does not use CREATE_NO_WINDOW" }
+          if ($helper -notmatch '0x0800_0000') { throw "process.rs does not set CREATE_NO_WINDOW = 0x0800_0000" }
+          if ($helper -notmatch 'creation_flags\s*\(\s*CREATE_NO_WINDOW\s*\)') { throw "process.rs does not pass CREATE_NO_WINDOW to creation_flags" }
+          if ($helper -notmatch 'Stdio::piped') { throw "process.rs does not capture output through pipes" }
+          if ($helper -match 'Stdio::inherit\s*\(') { throw "process.rs must not inherit console handles" }
+          # No command shell, script host or launcher anywhere in the source.
+          $shells = Get-ChildItem -Path dogcut-core/src, dogcut-app/src -Recurse -Filter *.rs |
+            Select-String -Pattern 'powershell\.exe|cmd\.exe|cmd\s*/c|\.bat\b|\.cmd\b|\.vbs\b|Stdio::inherit\s*\('
+          if ($shells) {
+            $shells | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "Found a shell, launcher or inherited console handle in the source"
+          }
+          $launchers = Get-ChildItem -Path .\* -Recurse -File -Include *.bat, *.cmd, *.vbs, *.ps1 |
+            Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' }
+          if ($launchers) {
+            $launchers | ForEach-Object { Write-Host $_.FullName }
+            throw "Found a script launcher file; DogCut must not use one"
+          }
+          Write-Host "All child processes use hidden_command with CREATE_NO_WINDOW and pipes. No shell or launcher files."
+
+      - name: Run self-test on Windows (includes export and watches for console windows)
+        shell: pwsh
+        run: |
+          $env:DOGCUT_SELFTEST_WORK = "$env:RUNNER_TEMP\dogcut-selftest"
+          $report = "$env:DOGCUT_SELFTEST_WORK\report.txt"
+          if (Test-Path $report) { Remove-Item $report -Force }
+          $p = Start-Process -FilePath "dist\DogCut\DogCut.exe" -ArgumentList "--self-test" -Wait -PassThru
+          if (Test-Path $report) {
+            Get-Content $report | Write-Host
+            Copy-Item $report dist/DogCut/report.txt -Force
+          } else {
+            Write-Host "No report file was written."
+          }
+          if ($p.ExitCode -ne 0) { throw "DogCut self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Upload self-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DogCut-0.4.4-selftest-report
+          path: ${{ runner.temp }}/dogcut-selftest/report.txt
+          if-no-files-found: ignore
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $zip = "dist/DogCut-0.4.4-windows-x64.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
+          Get-Item $zip | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DogCut-0.4.4-windows-x64
+          path: dist/DogCut-0.4.4-windows-x64.zip
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.4.4
+          name: DogCut 0.4.4 - Hardware export, 36 text presets, Fit/Fill, speed, reverse, freeze
+          body: |
+            DogCut 0.4.4 for Windows x64. Everything from 0.4.3 is included, plus the new export and clip tools.
+
+            - 36 distinct text presets: the 26 from 0.4.0 plus Shadow Pop, Comic Pop, Glass Plate, Gold Plate, White Glow, Black Stroke, Pink Neon, Vaporwave, Teal Box and Script Blue. Every preset has a unique rendered look (checked by a test). The Effects panel already has 72 plain-math effects.
+            - Faster export on real hardware: NVENC first, then QSV, then AMF, with a plain CPU fallback. DogCut probes the encoders when the export panel opens, auto-picks the best one, shows the active encoder in the panel, and keeps the CRF 16 quality target with high-quality hardware tuning.
+            - Export speed: Fast / Balanced / Best buttons. Fast uses veryfast or the fastest hardware preset, Best uses slow or the highest-quality hardware preset, Balanced is the default.
+            - Per-clip Fit or Fill: two icon buttons at the top of the clip inspector. Fit shows the whole picture with black bars; Fill covers the frame and crops from the centre. Preview and export follow each clip. Fill stays the default.
+            - Clip tools: speed control (0.5x, 1x, 1.5x, 2x and more) with the original voice pitch kept normal, a Reverse clip button (picture and audio), and a Freeze frame button that adds a 3 second still clip from the frame at the playhead right after the source clip. Icons only, four themes.
+            - New unit tests for the 36 unique presets, encoder flags and speed presets, Fit/Fill export filters, reverse filters and freeze-frame placement. Clippy with -D warnings and all tests pass.
+
+            All 0.4.2 and earlier features stay:
+            - Clip quick menu, Ctrl+C/Ctrl+V clip copy and paste, Duplicate, clip mute, Undo/Redo icons in the top bar, export quality (CRF 16/20/24), Home/End keys.
+            - 36 real CapCut-style text presets with live previews, Effects, Transitions, Filters, Stickers and Captions panels, full text inspector, Transform and keyframes, text to speech, vector icons, four full app themes (Black, White, Light Azure, Light Rose), no AI in DogCut, no console window ever (PE subsystem 2), under 100 MB.
+
+            Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
+
+            Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
+            This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
+          files: dist/DogCut-0.4.4-windows-x64.zip
+          fail_on_unmatched_files: true
