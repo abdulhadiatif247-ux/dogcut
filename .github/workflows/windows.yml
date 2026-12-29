@@ -117,14 +117,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.1-selftest-report
+          name: DogCut-0.4.2-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.1-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.2-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -132,36 +132,34 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.1-windows-x64
-          path: dist/DogCut-0.4.1-windows-x64.zip
+          name: DogCut-0.4.2-windows-x64
+          path: dist/DogCut-0.4.2-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.1
-          name: DogCut 0.4.1 - Clearer blue and pink themes
+          tag_name: v0.4.2
+          name: DogCut 0.4.2 - Clip menu, copy/paste, export quality
           body: |
-            DogCut 0.4.1 for Windows x64. This is the same 0.4.0 build with stronger, clearer Light Azure and Light Rose themes.
+            DogCut 0.4.2 for Windows x64. Everything from 0.4.1 is included, plus a faster, more CapCut-like editing flow.
 
-            - Light Azure is now clearly blue on every surface: window background, panels, top bar, timeline, tool column, right sidebar, buttons, tiles, dialogs, menus and borders. The colour is mostly azure with a little white, not mostly white.
-            - Light Rose is now clearly pink on every surface, in the same way. The colour is mostly pink with a little white.
-            - Text, icons, selected states and clip colours stay readable and calm on both themes. Both themes stay soft with the same rounded corners.
-            - The theme picker and saving work as before. Pick a theme with the palette icon in the top bar (home and editor).
+            - Clip quick menu: right-click a clip on the timeline for Split at playhead, Copy, Paste at playhead, Duplicate, Mute or Unmute clip audio, and Delete. Duplicate and Paste place the copy right after itself or at the next free spot, so clips never overlap. A muted clip shows a small Muted tag.
+            - Copy and paste clips: Ctrl+C copies the selected clip and Ctrl+V pastes it at the playhead on a track of the same kind. The clipboard stays inside DogCut, with no system clipboard and no files.
+            - Undo and Redo icons in the top bar, next to Menu, with tooltips. The timeline toolbar keeps its icons too.
+            - Export quality choice: High (CRF 16), Standard (CRF 20) or Small file (CRF 24), with the chosen CRF shown in the output summary.
+            - Home and End keys jump to the start or the end of the timeline.
+            - Theme menu now opens right under the palette button on both the home screen and the editor, instead of a fixed corner.
+            - The preview no longer shows the "Add media to get started" hint behind a text or sticker overlay on an empty project.
+            - Cleaner code: all compiler and Clippy warnings are fixed across both crates (dogcut-app and dogcut-core), with no behavior change to existing tools, and unused icon code is removed.
 
-            The rest of 0.4.0 is included:
+            All 0.4.1 and 0.4.0 features stay:
+            - Light Azure is clearly blue and Light Rose is clearly pink on every surface, with readable text, icons and selected states.
+            - 26 real CapCut-style text presets with live previews, Effects, Transitions, Filters, Stickers and Captions panels, the full text inspector with Bubble and Effects sub-tabs, Transform and keyframes, text to speech, vector icons, four full app themes (Black, White, Light Azure, Light Rose), no AI in DogCut, no console window ever (PE subsystem 2), under 100 MB.
 
-            - Text presets: 26 real CapCut-style styles on dark tiles with real "Aa" previews drawn by the shared renderer used for the preview and the exported MP4. Looks include plain white, heavy outline, bold italic, yellow outline, red neon, orange and cyan outlines, neon green, sunset gradient, chrome, fire, retro, rounded white/black/yellow/purple/pink/mint/blue plates, red box, green outline, gold glow, 3D extrude, outline only and script pink. Each preset has its own fill, outline width, drop shadow, glow, plate corner radius, contrast, letter spacing, weight, italic and typeface look (uses Windows fonts such as Impact, Arial Bold, Segoe UI Bold and Segoe Script when present, with built-in condensed, wide and script fallbacks). Switching presets clears stale outline, plate, glow, shadow and effect settings.
-            - Text panel: Text / Animation / Tracking / Text to speech / AI avatar tabs on the top right; Basic / Bubble / Effects sub-tabs; font, font size slider, B / U / I pattern row, case, colour, character and line spacing, alignment icons, then the Preset style grid with real previews.
-            - Content panels kept from 0.3.3 and made more CapCut-like: Effects, Transitions and Filters tiles now show code-drawn sample scenes with different palettes and horizons instead of recoloured gradients; Caption style tiles show real rendered "Aa" previews of each caption template; Stickers stay vector tiles.
-            - Icons instead of words: timeline Split, Delete, Undo, Redo, Add video, Add audio and Snap are icon buttons with tooltips. Timeline and preview zoom use - and + icon buttons, Fit and Fit-to-window are icon buttons.
-            - Softer look: larger rounded corners on buttons, chips, sliders, tiles, menus and windows; gentler borders and spacing.
-            - Four full app themes: Black (default dark, original black/white/gray gradient look), White (light), Light Azure (light blue) and Light Rose (light pink). One palette drives the top bar, tool column, panels, preview area, timeline, right sidebar, dialogs, menus, icons and text. Pick a theme with the palette icon in the top bar (editor and home). The choice is saved and restored on the next start.
-            - All 0.3.3 and earlier features stay. Native Rust, no Electron, no web view, no AI in DogCut, no console window ever (PE subsystem 2), dog logo, under 100 MB.
-
-            Windows CI runs all unit tests (including new checks that the 26 presets are distinct, cover plate/outline/glow/shadow/effect/font shape, draw non-empty real previews, and clear stale settings, and that Light Azure and Light Rose are clearly tinted on every surface), the full self-test with preview/export checks, UI action timing, sidebar fit at 1366x768, rounded-corner checks, no console window, and publishes the release zip.
+            Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test (preview and export quality, timeline joins, content panels, sidebar fit at 1366x768, rounded corners, UI action timing, no console window), then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.1-windows-x64.zip
+          files: dist/DogCut-0.4.2-windows-x64.zip
           fail_on_unmatched_files: true
