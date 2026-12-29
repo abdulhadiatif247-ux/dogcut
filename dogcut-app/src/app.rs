@@ -454,7 +454,15 @@ impl DogCutApp {
     ) -> Self {
         let (import_tx, import_rx) = mpsc::channel();
         let (thumb_tx, thumb_rx) = mpsc::channel();
-        let preview_worker = Self::spawn_preview_worker(cache_dir.clone());
+        let preview_worker = if cfg!(test) {
+            // Unit tests do not need a background render thread.
+            let (tx, _job_rx) = mpsc::channel();
+            let (done_tx, rx) = mpsc::channel();
+            drop(done_tx);
+            PreviewWorker { tx, rx, next_seq: 1, pending_key: None, pending_seq: 0 }
+        } else {
+            Self::spawn_preview_worker(cache_dir.clone())
+        };
         let (mem_now, mem_peak) = process_memory_bytes();
         let mut status = String::new();
         if !tools.available() {

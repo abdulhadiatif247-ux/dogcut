@@ -48,6 +48,10 @@ mod platform {
 
     impl AudioEngine {
         pub fn new() -> Self {
+            // Unit tests run without a sound card or audio thread.
+            if cfg!(test) {
+                return Self { stream: None, sink: None };
+            }
             let stream = OutputStream::try_default().ok();
             Self { stream, sink: None }
         }
