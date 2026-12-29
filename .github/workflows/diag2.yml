@@ -21,22 +21,22 @@ jobs:
           Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
           Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-dist -Force
           $bin = Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1
-          if (-not $bin) { throw "ffmpeg.exe was not found in the archive" }
           New-Item -ItemType Directory -Force -Path dist/DogCut | Out-Null
           Copy-Item "$($bin.Directory.FullName)\*" dist/DogCut -Force
           Remove-Item dist/DogCut/ffplay.exe -Force -ErrorAction SilentlyContinue
-          Get-ChildItem dist/DogCut | Select-Object Name, Length
       - name: Run tests and capture failures
         shell: pwsh
         run: |
           cargo test --workspace *> ci-full.txt
-          $code = $LASTEXITCODE
-          Write-Host "exit $code"
+          Write-Host "exit $LASTEXITCODE"
       - name: Commit error summary
+        if: always()
         shell: pwsh
         run: |
+          if (-not (Test-Path ci-full.txt)) { Set-Content ci-full.txt "no output file" }
           $lines = Get-Content ci-full.txt
-          $keep = $lines | Where-Object { $_ -match 'FAILED|panicked|failures:|test result|assertion|error|Exit code' } | Select-Object -Last 160
+          $keep = $lines | Where-Object { $_ -match 'FAILED|panicked|failures:|test result|assertion|error|Exit code|warning: unused' } | Select-Object -Last 160
+          if (-not $keep) { $keep = $lines | Select-Object -Last 120 }
           Set-Content ci-error.txt $keep
           git config user.name diag
           git config user.email diag@users.noreply.github.com
