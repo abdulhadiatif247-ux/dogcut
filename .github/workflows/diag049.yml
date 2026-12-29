@@ -1,0 +1,22 @@
+name: diag049
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  diag:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        shell: pwsh
+        run: |
+          cargo check --workspace --all-targets *> ci-error.txt
+          $code = $LASTEXITCODE
+          git config user.name diag
+          git config user.email diag@users.noreply.github.com
+          git add ci-error.txt
+          git commit -m "diag 049 [skip ci]" || true
+          git push
+          exit $code
