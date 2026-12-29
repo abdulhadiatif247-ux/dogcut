@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.4-selftest-report
+          name: DogCut-0.4.5-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.4-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.5-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,24 +131,23 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.4-windows-x64
-          path: dist/DogCut-0.4.4-windows-x64.zip
+          name: DogCut-0.4.5-windows-x64
+          path: dist/DogCut-0.4.5-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.4
-          name: DogCut 0.4.4 - Hardware export, 36 text presets, Fit/Fill, speed, reverse, freeze
+          tag_name: v0.4.5
+          name: DogCut 0.4.5 - Timeline polish, inspector tabs, clip animations, fade handles
           body: |
-            DogCut 0.4.4 for Windows x64. Everything from 0.4.3 is included, plus the new export and clip tools.
+            DogCut 0.4.5 for Windows x64. Everything from 0.4.4 is included, plus the timeline and animation polish.
 
-            - 36 distinct text presets: the 26 from 0.4.0 plus Shadow Pop, Comic Pop, Glass Plate, Gold Plate, White Glow, Black Stroke, Pink Neon, Vaporwave, Teal Box and Script Blue. Every preset has a unique rendered look (checked by a test). The Effects panel already has 72 plain-math effects.
-            - Faster export on real hardware: NVENC first, then QSV, then AMF, with a plain CPU fallback. DogCut probes the encoders when the export panel opens, auto-picks the best one, shows the active encoder in the panel, and keeps the CRF 16 quality target with high-quality hardware tuning.
-            - Export speed: Fast / Balanced / Best buttons. Fast uses veryfast or the fastest hardware preset, Best uses slow or the highest-quality hardware preset, Balanced is the default.
-            - Per-clip Fit or Fill: two icon buttons at the top of the clip inspector. Fit shows the whole picture with black bars; Fill covers the frame and crops from the centre. Preview and export follow each clip. Fill stays the default.
-            - Clip tools: speed control (0.5x, 1x, 1.5x, 2x and more) with the original voice pitch kept normal, a Reverse clip button (picture and audio), and a Freeze frame button that adds a 3 second still clip from the frame at the playhead right after the source clip. Icons only, four themes.
-            - New unit tests for the 36 unique presets, encoder flags and speed presets, Fit/Fill export filters, reverse filters and freeze-frame placement. Clippy with -D warnings and all tests pass.
+            - Timeline polish: magnet button for snapping (on by default) to the playhead, other clip edges and the start and end of the timeline. Zoom in, zoom out and the zoom slider keep the playhead in view. The fit icon zooms to fit the whole project. The playhead is a thin bright line with a dark edge so it stays visible over light clips.
+            - Clean clip inspector tabs: Video, Speed, Animation, Adjust and Audio (only when the file has sound). No AI tab on clips. Every earlier control still works in its tab.
+            - Basic animations: In, Out, Loop and Combo tabs for video and photo clips with Fade, Zoom In/Out, Slide Left/Right/Up/Down and more, plus a duration slider. Text blocks have In/Out with Fade, Pop, Slide and Typewriter. Preview and export share the same animation engine.
+            - Fade handles: small white circles at the top ends of every video and audio clip. Drag them to set fade in and fade out; dark ramps show the fade area. The value is also in the Animation tab. Preview and export use the same 45 percent cap.
+            - New unit tests for the animation presets, fade handle cap and zoom keeping the playhead in view. Clippy with -D warnings and all tests pass.
 
             All 0.4.2 and earlier features stay:
             - Clip quick menu, Ctrl+C/Ctrl+V clip copy and paste, Duplicate, clip mute, Undo/Redo icons in the top bar, export quality (CRF 16/20/24), Home/End keys.
@@ -158,5 +157,5 @@ jobs:
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.4-windows-x64.zip
+          files: dist/DogCut-0.4.5-windows-x64.zip
           fail_on_unmatched_files: true
