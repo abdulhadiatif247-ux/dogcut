@@ -1245,6 +1245,13 @@ fn build_export_command_inner(
                         // Keep the pitch normal: time-stretch each slice.
                         sc.extend(atempo_filters(*sp));
                     }
+                    // atempo output can be a few samples short on very small
+                    // slices. Pad and trim so every slice lasts exactly its
+                    // share of the clip and the audio stays in sync.
+                    let target = clip.duration / segs.len() as f64;
+                    sc.push(format!("apad=whole_dur={target:.6}"));
+                    sc.push(format!("atrim=duration={target:.6}"));
+                    sc.push("asetpts=PTS-STARTPTS".into());
                 }
                 filters.push(format!("[as{an}_{k}]{}[{}]", sc.join(","), lbl));
                 labels.push_str(&format!("[{lbl}]"));
