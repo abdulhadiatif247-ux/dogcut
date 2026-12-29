@@ -4305,6 +4305,11 @@ pub fn check_sidebar_layout(ctx: &egui::Context, app: &mut DogCutApp) -> Result<
 
 #[cfg(test)]
 mod visual_tests {
+    static APP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn lock_app() -> std::sync::MutexGuard<'static, ()> {
+        APP_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     use super::*;
     use dogcut_core::art;
     use eframe::egui::epaint::{ClippedPrimitive, ImageData, Primitive, Vertex};
@@ -4454,6 +4459,7 @@ mod visual_tests {
 
     #[test]
     fn four_themes_are_distinct_and_style_every_surface() {
+        let _app_lock = lock_app();
         let kinds = ThemeKind::ALL;
         assert_eq!(kinds.len(), 4);
         assert_eq!(ThemeKind::default(), ThemeKind::Black);
@@ -4575,6 +4581,7 @@ mod visual_tests {
 
     #[test]
     fn detach_audio_copy_settings_and_text_preset() {
+        let _app_lock = lock_app();
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());
         let tools = MediaTools::discover();
@@ -4672,6 +4679,7 @@ mod visual_tests {
 
     #[test]
     fn timeline_zoom_keeps_playhead_in_view() {
+        let _app_lock = lock_app();
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::default());
         let tools = MediaTools::discover();
