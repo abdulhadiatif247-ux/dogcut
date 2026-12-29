@@ -261,6 +261,35 @@ impl PreviewEngine {
                 }
             }
 
+            // 0.4.9 split screen: this clip lives in its own box. It gets its
+            // own Fit or Fill inside the box; the canvas shows the separators.
+            if clip.layout_cell[2] > 0.001 && clip.layout_cell[3] > 0.001 {
+                let (bx, by, bw, bh) = crate::layouts::cell_pixels(clip.layout_cell, width, height);
+                let (iw, ih) = frame.dimensions();
+                if iw > 0 && ih > 0 && bw > 1 && bh > 1 {
+                    if clip.fit {
+                        let sc = (bw as f32 / iw as f32).min(bh as f32 / ih as f32);
+                        let nw = ((iw as f32 * sc).round() as u32).max(1);
+                        let nh = ((ih as f32 * sc).round() as u32).max(1);
+                        let img = if nw == iw && nh == ih { frame } else { imageops::resize(&frame, nw, nh, imageops::FilterType::Lanczos3) };
+                        let ox = bx as i64 + ((bw as i32 - img.width() as i32) / 2) as i64;
+                        let oy = by as i64 + ((bh as i32 - img.height() as i32) / 2) as i64;
+                        blit(&mut canvas, &img, ox, oy, factor, 0);
+                    } else {
+                        let sc = (bw as f32 / iw as f32).max(bh as f32 / ih as f32);
+                        let nw = ((iw as f32 * sc).round() as u32).max(bw);
+                        let nh = ((ih as f32 * sc).round() as u32).max(bh);
+                        let img = if nw == iw && nh == ih { frame } else { imageops::resize(&frame, nw, nh, imageops::FilterType::Lanczos3) };
+                        let cx = ((img.width() - bw) / 2) as u32;
+                        let cy = ((img.height() - bh) / 2) as u32;
+                        let crop = imageops::crop_imm(&img, cx, cy, bw, bh).to_image();
+                        blit(&mut canvas, &crop, bx as i64, by as i64, factor, 0);
+                    }
+                }
+                self.last_asset = Some(asset.id);
+                continue;
+            }
+
             // Canvas background behind Fit bars: blurred copy (default), a
             // plain colour or black. Only the first Fit picture paints it.
             if clip.fit && !bg_painted {

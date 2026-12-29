@@ -14,6 +14,7 @@ pub(crate) fn tool_icon(tab: ToolTab) -> Icon {
         ToolTab::Audio => Icon::Audio,
         ToolTab::Text => Icon::Text,
         ToolTab::Stickers => Icon::Stickers,
+        ToolTab::Layout => Icon::Layout,
         ToolTab::Effects => Icon::Effects,
         ToolTab::Transitions => Icon::Transitions,
         ToolTab::Captions => Icon::Captions,

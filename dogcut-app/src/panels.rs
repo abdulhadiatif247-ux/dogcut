@@ -40,6 +40,7 @@ impl DogCutApp {
                             ToolTab::Audio => self.audio_tab(ui),
                             ToolTab::Text => self.overlay_text_tab(ui, OverlayKind::Text),
                             ToolTab::Stickers => self.stickers_panel(ui),
+                            ToolTab::Layout => self.layouts_panel(ui),
                             ToolTab::Effects => self.effects_panel(ui),
                             ToolTab::GreenScreen => self.green_screen_tab(ui),
                             ToolTab::ColorKey => self.color_key_tab(ui),

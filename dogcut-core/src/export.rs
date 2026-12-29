@@ -814,6 +814,11 @@ fn build_export_command_inner(
         let asset = c.asset;
         let speed = clip.speed.clamp(0.05, 10.0);
         let src_len = clip.source_span().max(0.02);
+        let cell_box = if clip.layout_cell[2] > 0.001 && clip.layout_cell[3] > 0.001 {
+            Some(crate::layouts::cell_pixels(clip.layout_cell, w, h))
+        } else {
+            None
+        };
         let mut chain: Vec<String> = Vec::new();
         chain.push(format!("trim=duration={}", fmt(src_len)));
         if clip.reverse && !asset.is_image {
@@ -863,7 +868,21 @@ fn build_export_command_inner(
         // Only scale when the source size does not match the target size.
         // A crop, flip or quarter turn always goes through the scale step.
         let dims_match = !clip.has_source_xform() && asset.width == w && asset.height == h;
-        if !dims_match {
+        if let Some((_, _, bw, bh)) = cell_box {
+            // 0.4.9 split screen box: Fit letterboxes inside the box, Fill
+            // covers the box and crops the extra.
+            if clip.fit {
+                chain.push(format!(
+                    "scale={bw}:{bh}:flags=lanczos:force_original_aspect_ratio=decrease:force_divisible_by=2"
+                ));
+                chain.push(format!("pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black"));
+            } else {
+                chain.push(format!(
+                    "scale={bw}:{bh}:flags=lanczos:force_original_aspect_ratio=increase:force_divisible_by=2"
+                ));
+                chain.push(format!("crop={bw}:{bh}"));
+            }
+        } else if !dims_match {
             if clip.fit {
                 // Fit: keep the whole picture inside the canvas with bars.
                 chain.push(format!(
@@ -902,7 +921,7 @@ fn build_export_command_inner(
             cur_label = format!("msk{vn}");
         }
         let scale = clip.scale.clamp(0.05, 4.0);
-        if clip.keyframes.is_empty() && (scale - 1.0).abs() > 0.001 {
+        if cell_box.is_none() && clip.keyframes.is_empty() && (scale - 1.0).abs() > 0.001 {
             chain.push(format!("scale=iw*{scale:.6}:ih*{scale:.6}:flags=lanczos"));
         }
         let keyed = clip.key_mode != KeyMode::None || clip.has_panel_fx();
@@ -926,9 +945,9 @@ fn build_export_command_inner(
             }
         }
         let has_wipe = !at.wipes.is_empty();
-        let static_rot = clip.rotation;
-        let rot_deg = at.sum(&at.rot);
-        if has_wipe || rot_deg.is_some() || static_rot.abs() > 0.01 || !clip.keyframes.is_empty() {
+        let static_rot = if cell_box.is_some() { 0.0 } else { clip.rotation };
+        let rot_deg = if cell_box.is_some() { None } else { at.sum(&at.rot) };
+        if has_wipe || rot_deg.is_some() || static_rot.abs() > 0.01 || (!clip.keyframes.is_empty() && cell_box.is_none()) {
             chain.push("format=rgba".into());
         }
         // Split the chain around the wipe masks (each wipe needs its own
@@ -1050,13 +1069,18 @@ fn build_export_command_inner(
         let kf_var = format!("(t-{:.6})", clip.start);
         let kx = kf_expr(clip, &kf_var, |k| k.x).unwrap_or_else(|| format!("{:.6}", clip.pos_x));
         let ky = kf_expr(clip, &kf_var, |k| k.y).unwrap_or_else(|| format!("{:.6}", clip.pos_y));
-        let pos_x = match at_ov.sum(&at_ov.dx) {
-            Some(dx) => format!("(main_w-overlay_w)/2+({kx})*main_w+({dx})*main_w"),
-            None => format!("(main_w-overlay_w)/2+({kx})*main_w"),
-        };
-        let pos_y = match at_ov.sum(&at_ov.dy) {
-            Some(dy) => format!("(main_h-overlay_h)/2+({ky})*main_h+({dy})*main_h"),
-            None => format!("(main_h-overlay_h)/2+({ky})*main_h"),
+        let (pos_x, pos_y) = if let Some((bx, by, _, _)) = cell_box {
+            (format!("{bx}"), format!("{by}"))
+        } else {
+            let px = match at_ov.sum(&at_ov.dx) {
+                Some(dx) => format!("(main_w-overlay_w)/2+({kx})*main_w+({dx})*main_w"),
+                None => format!("(main_w-overlay_w)/2+({kx})*main_w"),
+            };
+            let py = match at_ov.sum(&at_ov.dy) {
+                Some(dy) => format!("(main_h-overlay_h)/2+({ky})*main_h+({dy})*main_h"),
+                None => format!("(main_h-overlay_h)/2+({ky})*main_h"),
+            };
+            (px, py)
         };
         if clip.blend == 1 || clip.blend == 2 {
             // Blend modes: put the placed clip on a neutral full canvas, then
@@ -1987,6 +2011,81 @@ fn tail_build(
     }
     tail.push(format!("setpts=PTS+{}/TB", fmt(clip.start)));
     Ok(tail)
+}
+
+/// 0.4.9: save the picture at the playhead as a PNG file. Uses the same
+/// preview compositor as the screen, so masks, keys, layouts and stickers
+/// look the same.
+pub fn export_frame_png(
+    project: &crate::model::Project,
+    cache_dir: &Path,
+    time: f64,
+    output: &Path,
+) -> Result<PathBuf, String> {
+    let (w, h) = project.preview_size();
+    let mut engine = crate::preview::PreviewEngine::new(cache_dir);
+    let mut img = engine.render(project, time, w, h);
+    if project.watermark_enabled && project.watermark_mode != crate::model::WatermarkMode::Off {
+        crate::keyer::apply_watermark_preview(&mut img, project.watermark_mode, project.watermark_box);
+    }
+    let out = if output.extension().is_none() {
+        output.with_extension("png")
+    } else {
+        output.to_path_buf()
+    };
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    img.save_with_format(&out, image::ImageFormat::Png)
+        .map_err(|e| format!("Could not write the PNG picture: {e}"))?;
+    Ok(out)
+}
+
+/// 0.4.9: export the project sound as an MP3 file. The MP4 pipeline makes the
+/// mixed audio, then FFmpeg encodes the MP3 with LAME. No video is kept.
+pub fn export_audio_mp3(
+    tools: &MediaTools,
+    project: &Project,
+    opts: ExportOptions,
+    output: &Path,
+    on_progress: impl FnMut(f32, String),
+) -> Result<PathBuf, String> {
+    let out = if output.extension().is_none() {
+        output.with_extension("mp3")
+    } else {
+        output.to_path_buf()
+    };
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let tmp = export_temp_dir(&out).join("audio-mix.mp4");
+    if let Some(parent) = tmp.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let mut done = on_progress;
+    export_video(tools, project, opts, &tmp, |p, s| done(p * 0.8, s))?;
+    let mut cmd = hidden_command(&tools.ffmpeg);
+    cmd.args(["-y", "-v", "error", "-i"])
+        .arg(&tmp)
+        .args(["-vn", "-c:a", "libmp3lame", "-b:a", "192k"])
+        .arg(&out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let result = cmd.output();
+    let _ = std::fs::remove_file(&tmp);
+    match result {
+        Ok(o) if o.status.success() && out.is_file() => {
+            done(1.0, "MP3 written".into());
+            Ok(out)
+        }
+        Ok(o) => Err(format!("MP3 export failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Err(format!("Could not start FFmpeg for MP3: {e}")),
+    }
 }
 
 #[cfg(test)]

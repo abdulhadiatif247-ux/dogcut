@@ -283,6 +283,12 @@ pub struct Clip {
     pub bass: f32,
     #[serde(default)]
     pub treble: f32,
+    /// 0.4.9 equalizer: mid band 0..1 (0 = flat).
+    #[serde(default)]
+    pub eq_mid: f32,
+    /// 0.4.9 normalize loudness button (plain gain to a steady peak).
+    #[serde(default)]
+    pub normalize: bool,
     #[serde(default)]
     pub reverb: f32,
     #[serde(default)]
@@ -332,6 +338,10 @@ pub struct Clip {
     /// 0.4.7 Ducking: drop to 25 percent while a voice clip plays.
     #[serde(default)]
     pub duck: bool,
+    /// 0.4.9 split screen: box on the canvas as [x, y, w, h] in 0..1.
+    /// All zeros means a normal full frame clip.
+    #[serde(default)]
+    pub layout_cell: [f32; 4],
 }
 
 impl Clip {
@@ -1061,6 +1071,8 @@ impl Project {
             voice_boost: 0.0,
             bass: 0.0,
             treble: 0.0,
+            eq_mid: 0.0,
+            normalize: false,
             reverb: 0.0,
             muted: false,
             effect_id: 0,
@@ -1072,6 +1084,7 @@ impl Project {
             transition_dur: default_trans_dur(),
             keyframes: Vec::new(),
             duck: false,
+            layout_cell: [0.0; 4],
         });
         Some(id)
     }
@@ -1516,6 +1529,61 @@ impl Project {
     }
 }
 
+impl Project {
+    /// 0.4.9 export range: a copy of the project with only `from..to` seconds,
+    /// shifted so the range starts at zero. Clips and overlays are trimmed.
+    pub fn slice_range(&self, from: f64, to: f64) -> Project {
+        let from = from.max(0.0);
+        let to = to.min(self.total_duration());
+        let mut out = self.clone();
+        if to <= from + 0.02 {
+            return out;
+        }
+        for track in out.tracks.iter_mut() {
+            let mut kept = Vec::new();
+            for c in track.clips.drain(..) {
+                let cs = c.start;
+                let ce = c.end();
+                let s = cs.max(from);
+                let e = ce.min(to);
+                if e - s < 0.03 {
+                    continue;
+                }
+                let mut nc = c.clone();
+                let trim_start = s - cs;
+                nc.start = s - from;
+                nc.in_point += trim_start;
+                nc.duration = e - s;
+                nc.transition_in = if (s - cs).abs() < 1e-6 { nc.transition_in } else { 0 };
+                kept.push(nc);
+            }
+            kept.sort_by(|a, b| a.start.total_cmp(&b.start));
+            track.clips = kept;
+        }
+        let mut ovs = Vec::new();
+        for o in out.overlays.drain(..) {
+            let os = o.start;
+            let oe = o.end();
+            let s = os.max(from);
+            let e = oe.min(to);
+            if e - s < 0.03 {
+                continue;
+            }
+            let mut no = o.clone();
+            no.start = s - from;
+            no.duration = e - s;
+            ovs.push(no);
+        }
+        out.overlays = ovs;
+        out
+    }
+
+    /// True when any video clip carries a split screen box.
+    pub fn has_layout(&self) -> bool {
+        self.tracks.iter().any(|t| t.clips.iter().any(|c| c.layout_cell[2] > 0.001 && c.layout_cell[3] > 0.001))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1756,5 +1824,48 @@ mod tests {
         assert!(crate::model::is_voice_clip("voice-01.mp3", 0.0));
         assert!(crate::model::is_voice_clip("clip.mp4", 0.5));
         assert!(!crate::model::is_voice_clip("music.mp3", 0.0));
+    }
+    #[test]
+    fn slice_range_trims_and_shifts_clips() {
+        let mut p = Project::new();
+        let a = p.add_asset(Asset {
+            id: 0, name: "a.mp4".into(), path: "/tmp/a.mp4".into(), kind: TrackKind::Video,
+            duration: 10.0, width: 640, height: 360, fps: 30.0, has_audio: true,
+            cache_key: "slice-a".into(), is_image: false,
+        });
+        p.add_clip(0, a, 0.0, 0.0, 4.0, 1.0).unwrap();
+        p.add_clip(0, a, 5.0, 0.0, 5.0, 1.0).unwrap();
+        let q = p.slice_range(2.0, 7.0);
+        let cl: Vec<&Clip> = q.tracks[0].clips.iter().collect();
+        assert_eq!(cl.len(), 2);
+        assert!((cl[0].start - 0.0).abs() < 1e-6);
+        assert!((cl[0].in_point - 2.0).abs() < 1e-6);
+        assert!((cl[0].duration - 2.0).abs() < 1e-6);
+        assert!((cl[1].start - 3.0).abs() < 1e-6);
+        assert!((cl[1].duration - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn audio_filters_include_mid_and_normalize() {
+        let mut p = Project::new();
+        let a = p.add_asset(Asset {
+            id: 0, name: "a.wav".into(), path: "/tmp/a.wav".into(), kind: TrackKind::Audio,
+            duration: 4.0, width: 0, height: 0, fps: 0.0, has_audio: true,
+            cache_key: "fx-a".into(), is_image: false,
+        });
+        let ti = p.add_track(TrackKind::Audio);
+        let cid = p.add_clip(ti, a, 0.0, 0.0, 4.0, 1.0).unwrap();
+        {
+            let c = p.clip_mut(cid).unwrap();
+            c.bass = 0.5;
+            c.eq_mid = 0.5;
+            c.treble = 0.5;
+            c.normalize = true;
+        }
+        let f = crate::tools::audio_fx_filters(p.clip(cid).unwrap()).join(",");
+        assert!(f.contains("bass="));
+        assert!(f.contains("equalizer=f=1200"));
+        assert!(f.contains("treble="));
+        assert!(f.contains("loudnorm=I=-16"));
     }
 }

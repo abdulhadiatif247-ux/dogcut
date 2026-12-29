@@ -63,6 +63,47 @@ impl DogCutApp {
                         self.snap = !self.snap;
                         self.status = if self.snap { "Snap on".into() } else { "Snap off".into() };
                     }
+                    ui.add_space(2.0);
+                    // 0.4.9: voiceover microphone button with live level and stop.
+                    let rec = self.voice_rec.is_some();
+                    if icon_button(ui, Icon::Mic, Vec2::splat(28.0), rec, "Record voiceover from the default microphone").clicked() {
+                        self.toggle_voiceover();
+                    }
+                    if rec {
+                        let (mrect, _) = ui.allocate_exact_size(Vec2::new(46.0, 12.0), Sense::hover());
+                        let mp = ui.painter_at(mrect);
+                        rr_fill(&mp, mrect, 3.0, shade(44, 30, 32));
+                        let w = (mrect.width() - 2.0) * self.voice_level.clamp(0.0, 1.0);
+                        if w > 1.0 {
+                            let fill = Rect::from_min_size(mrect.left_top() + Vec2::new(1.0, 1.0), Vec2::new(w, mrect.height() - 2.0));
+                            rr_fill(&mp, fill, 2.0, Color32::from_rgb(236, 62, 74));
+                        }
+                        if icon_button(ui, Icon::Close, Vec2::new(28.0, 28.0), true, "Stop recording and add the voiceover clip").clicked() {
+                            self.stop_voiceover();
+                        }
+                    }
+                    ui.add_space(2.0);
+                    // 0.4.9: export In and Out points.
+                    if icon_button(ui, Icon::ArrowLeft, Vec2::splat(28.0), self.export_in.is_some(), "Set In point at playhead").clicked() {
+                        self.export_in = Some(self.playhead);
+                        self.status = format!("In point set at {}", crate::theme::format_time(self.playhead));
+                    }
+                    if icon_button(ui, Icon::ArrowRight, Vec2::splat(28.0), self.export_out.is_some(), "Set Out point at playhead").clicked() {
+                        self.export_out = Some(self.playhead);
+                        self.status = format!("Out point set at {}", crate::theme::format_time(self.playhead));
+                    }
+                    if self.export_in.is_some() || self.export_out.is_some() {
+                        let txt = format!(
+                            "{} - {}",
+                            self.export_in.map(crate::theme::format_time).unwrap_or_else(|| "0:00".into()),
+                            self.export_out.map(crate::theme::format_time).unwrap_or_else(|| "end".into())
+                        );
+                        ui.label(egui::RichText::new(txt).size(10.5).color(text_3()));
+                        if ui.small_button("x").on_hover_text("Clear In and Out points").clicked() {
+                            self.export_in = None;
+                            self.export_out = None;
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icon_button(ui, Icon::Fit, Vec2::splat(28.0), false, "Zoom to fit project").clicked() {
                             self.fit_timeline();

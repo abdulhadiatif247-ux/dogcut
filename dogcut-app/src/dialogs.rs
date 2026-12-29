@@ -1,6 +1,7 @@
 use crate::app::{draw_drop_overlay, truncate_name, DogCutApp, MEM_TARGET_MB};
 use crate::theme::*;
-use dogcut_core::export::{detect_hw_encoder, ExportOptions, HwEncoder};
+use dogcut_core::export::{detect_hw_encoder, export_frame_png, ExportOptions, HwEncoder};
+use crate::icons::{icon_button, Icon};
 use eframe::egui::{
     self, Align, Align2, Color32, Layout, Pos2, Rect, Sense, Vec2,
 };
@@ -120,6 +121,8 @@ impl DogCutApp {
         }
         let mut open = self.show_export;
         let mut export_clicked = false;
+        let mut export_png = false;
+        let mut export_mp3 = false;
         let mut close_after = false;
         egui::Window::new("Export")
             .open(&mut open)
@@ -129,7 +132,8 @@ impl DogCutApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 if let Some(exp) = &self.exporting {
-                    ui.label(egui::RichText::new("Exporting MP4").size(15.0).strong().color(text()));
+                    let head = if self.audio_export { "Exporting MP3" } else { "Exporting MP4" };
+                    ui.label(egui::RichText::new(head).size(15.0).strong().color(text()));
                     ui.add_space(6.0);
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
                     rr_fill(ui.painter(), bar, 4.0, raised());
@@ -141,7 +145,7 @@ impl DogCutApp {
                         ui.label(egui::RichText::new(truncate_name(&exp.path.to_string_lossy(), 38)).size(11.0).color(text_3()));
                     });
                     ui.add_space(4.0);
-                    ui.label(egui::RichText::new("DogCut is writing the MP4. You can keep this window open.").size(11.5).color(text_3()));
+                    ui.label(egui::RichText::new("DogCut is writing the file. You can keep this window open.").size(11.5).color(text_3()));
                 } else if let Some(result) = &self.export_result {
                     match result {
                         Ok(path) => {
@@ -251,14 +255,42 @@ impl DogCutApp {
                     ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_text}.", dogcut_core::export::speed_name(self.export_speed))).size(11.5).color(text_3()));
                     ui.label(egui::RichText::new("Source is the original file size and frame rate. No scaling when it matches.").size(10.5).color(text_3()));
                     ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
-                    ui.add_space(10.0);
-                    let can_export = total > 0.05 && self.exporting.is_none();
+                    ui.add_space(8.0);
+                    // 0.4.9: extra export icons beside the normal Export button.
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if icon_button(ui, Icon::Cover, Vec2::splat(32.0), false, "Export the frame at the playhead as a PNG picture").clicked() {
+                            export_png = true;
+                        }
+                        if icon_button(ui, Icon::Audio, Vec2::splat(32.0), false, "Export the sound as an MP3 file").clicked() {
+                            export_mp3 = true;
+                        }
+                        let range_tip = "Export range only: use the In and Out points set on the timeline";
+                        if icon_button(ui, Icon::Layout, Vec2::splat(32.0), self.export_range_on, range_tip).clicked() {
+                            self.export_range_on = !self.export_range_on;
+                        }
+                        ui.label(egui::RichText::new("PNG frame  ·  MP3 audio  ·  Range only").size(10.5).color(text_3()));
+                    });
+                    if self.export_range_on {
+                        match (self.export_in, self.export_out) {
+                            (Some(a), Some(b)) if b > a + 0.05 => {
+                                ui.label(egui::RichText::new(format!("Range: {} to {} ({})", format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
+                            }
+                            _ => {
+                                ui.label(egui::RichText::new("Range is on. Set the In and Out points with the arrow buttons on the timeline.").size(11.0).color(text_3()));
+                            }
+                        }
+                    }
+                    ui.add_space(8.0);
+                    let range_ok = !self.export_range_on
+                        || matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
+                    let can_export = total > 0.05 && self.exporting.is_none() && range_ok;
                     ui.add_enabled_ui(can_export, |ui| {
                         if primary_button(ui, "Choose file and export").clicked() {
                             export_clicked = true;
                         }
                     });
-                    if !can_export {
+                    if total <= 0.05 {
                         ui.label(egui::RichText::new("Add a clip to the timeline first.").size(11.5).color(text_3()));
                     }
                 }
@@ -293,6 +325,47 @@ impl DogCutApp {
                     path.set_extension("mp4");
                 }
                 self.start_export(opts, path);
+            }
+        }
+        if export_png {
+            let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("PNG picture", &["png"])
+                .set_file_name(&format!("{base}_frame.png"))
+                .save_file()
+            {
+                let mut path = path;
+                if path.extension().is_none() {
+                    path.set_extension("png");
+                }
+                match export_frame_png(&self.project, &self.cache_dir, self.playhead, &path) {
+                    Ok(p) => self.status = format!("Frame saved: {}", p.display()),
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        if export_mp3 {
+            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
+            let fps = match self.export_fps {
+                0 => self.project.fps,
+                1 => 30,
+                _ => 60,
+            };
+            let mut opts = ExportOptions::source(w, h, fps);
+            opts.crf = export_crf(self.export_quality);
+            opts.speed = self.export_speed;
+            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
+            let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("MP3 audio", &["mp3"])
+                .set_file_name(&format!("{base}.mp3"))
+                .save_file()
+            {
+                let mut path = path;
+                if path.extension().is_none() {
+                    path.set_extension("mp3");
+                }
+                self.start_audio_export(opts, path);
             }
         }
         self.show_export = open;

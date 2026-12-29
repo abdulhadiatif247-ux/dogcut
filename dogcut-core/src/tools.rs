@@ -528,6 +528,15 @@ pub fn audio_fx_filters(clip: &Clip) -> Vec<String> {
     if treble > 0.01 {
         out.push(format!("treble=g={:.2}", treble * 12.0));
     }
+    let mid = clip.eq_mid.clamp(0.0, 1.0);
+    if mid > 0.01 {
+        out.push(format!("equalizer=f=1200:t=q:w=1.0:g={:.2}", mid * 12.0));
+    }
+    if clip.normalize {
+        // Plain EBU R128 loudness normaliser in FFmpeg. Not a model.
+        out.push("loudnorm=I=-16:TP=-1.5:LRA=11".into());
+        out.push("aresample=48000".into());
+    }
     let rev = clip.reverb.clamp(0.0, 1.0);
     if rev > 0.01 {
         out.push(format!(

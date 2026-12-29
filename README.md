@@ -8,11 +8,20 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.8-windows-x64.zip`.
+1. Download `DogCut-0.4.9-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.9
+
+- **Split screen layouts.** The Layout tab has seven code-drawn tiles: 2 side by side, 2 stacked, 3 up, 3 down, 1 big + 2 small, 4 grid and 6 grid. Pick one and DogCut takes the video clips from the selected clip (or the playhead) forward, lines them up in equal boxes with thin separators, keeps the first clip on the main track and puts the others on video tracks above. Each box keeps its own Fit or Fill setting in the Video tab. Preview and export use the same box math and separators.
+- **More stickers.** Two new code-drawn stickers join the Stickers panel: Underline and Sparks. All 130 stickers still support Size, Rotation, Opacity, Colour, In/Out/Loop animations and keyframes.
+- **Audio tools.** The Audio tab now has an Equalizer section with Bass, Mid and Treble sliders, a Normalize loudness button and the Noise reduction strength slider. The current EQ values and Normalize state show in the Audio tab. Preview and export follow them: mid is an FFmpeg 1200 Hz equalizer band, Normalize uses `loudnorm` in export and a plain peak gain in preview.
+- **Record voiceover.** Click the microphone icon on the timeline to record from the default Windows microphone. A live level meter and a Stop button appear next to it. Recording keeps running while the video plays, so you can talk over it. On Stop the new WAV is added to the project as an audio clip at the playhead on a free audio track.
+- **Export frame, audio and range.** The Export window has three icon buttons next to the normal Export button: PNG frame (saves the preview picture at the playhead), MP3 audio (exports the mixed sound with LAME at 192k) and Range only. On the timeline, the left and right arrow buttons set the In and Out points at the playhead; with Range only on, the MP4, MP3 and PNG export uses that part. The range and its length show in the Export window.
+- **Tests.** New unit tests cover the layout boxes, range slicing, Mid/Normalize audio filters, and applying a layout to three clips. Clippy with -D warnings and all tests pass.
 
 ## What is in 0.4.8
 
@@ -282,3 +291,4 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.6: clip crop box, rotate 90 and flip tools with preview and export match; Canvas/Background for Fit bars (blurred copy, colour swatches or black) in project details; 30-second recovery auto-save with reopen offer; Save/Save As and 50-step undo/redo; Duplicate button, split-all-at-playhead icon, Ctrl+D and a shortcut help panel from the ? icon.
 0.4.7: clip Keyframe tab (Position X/Y, Scale, Rotation, Opacity and Volume) with a draggable, clickable, right-click-deletable diamond row on the timeline; mask drag and resize on the preview; Remove colour with Similarity and Smoothness; volume keyframes with a curve line on audio clips and one-toggle Ducking to 25 percent under voice.
 0.4.8: transitions draggable onto timeline joins with Dissolve, Circle and Rotate added; speed curve graph with 3 to 5 draggable points and Hero, Bullet and Jump presets drawn on clips, pitch kept normal in export; right-click Detach audio and Extract audio; Copy settings and Paste settings; Save as my preset for text with a My presets row.
+0.4.9: split screen layouts with seven tiles and thin separators in preview and export; Underline and Sparks stickers (130 total); Equalizer Bass, Mid and Treble plus Normalize loudness button and Noise reduction strength slider; voiceover recording with microphone icon, live level meter and Stop; export frame PNG, audio MP3 and In-to-Out range from the Export window.

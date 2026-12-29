@@ -18,6 +18,7 @@ mod preview_ui;
 mod theme;
 mod timeline;
 mod tts;
+mod voice;
 
 // The shipped app is for Windows. On other systems the file picker is a no-op
 // so the engine and UI can still be compiled and tested without a desktop portal.

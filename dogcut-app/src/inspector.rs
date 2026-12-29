@@ -2976,9 +2976,16 @@ impl DogCutApp {
             }
             self.after_clip_live_edit();
         }
+        section_label(ui, "Equalizer");
         if let Some(v) = self.num_slider_row(ui, "Bass", clip.bass * 100.0, 0.0..=100.0, 1.0, 0, "%") {
             if let Some(c) = self.project.clip_mut(cid) {
                 c.bass = (v / 100.0).clamp(0.0, 1.0);
+            }
+            self.after_clip_live_edit();
+        }
+        if let Some(v) = self.num_slider_row(ui, "Mid", clip.eq_mid * 100.0, 0.0..=100.0, 1.0, 0, "%") {
+            if let Some(c) = self.project.clip_mut(cid) {
+                c.eq_mid = (v / 100.0).clamp(0.0, 1.0);
             }
             self.after_clip_live_edit();
         }
@@ -2988,6 +2995,18 @@ impl DogCutApp {
             }
             self.after_clip_live_edit();
         }
+        ui.label(small_label(&format!(
+            "EQ: Bass {:.0}%  ·  Mid {:.0}%  ·  Treble {:.0}%",
+            clip.bass * 100.0, clip.eq_mid * 100.0, clip.treble * 100.0
+        )));
+        if chip_button(ui, "Normalize loudness", clip.normalize).clicked() {
+            self.edit_clip(cid, |c| c.normalize = !c.normalize);
+        }
+        ui.label(small_label(if clip.normalize {
+            "Normalize: on. The export lifts quiet sound to about -16 LUFS and preview lifts it to a steady peak."
+        } else {
+            "Normalize: off. Click to even out quiet and loud clips."
+        }));
         if let Some(v) = self.num_slider_row(ui, "Reverb", clip.reverb * 100.0, 0.0..=100.0, 1.0, 0, "%") {
             if let Some(c) = self.project.clip_mut(cid) {
                 c.reverb = (v / 100.0).clamp(0.0, 1.0);
@@ -3005,7 +3024,9 @@ impl DogCutApp {
                     c.nr_amount = 0.0;
                     c.voice_boost = 0.0;
                     c.bass = 0.0;
+                    c.eq_mid = 0.0;
                     c.treble = 0.0;
+                    c.normalize = false;
                     c.reverb = 0.0;
                 });
             }

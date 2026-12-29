@@ -105,6 +105,25 @@ impl Default for AudioFx {
     }
 }
 
+/// Peak gain for Normalize: bring the loudest sample to about -1 dB.
+/// Plain math on the PCM samples, same idea in preview and export.
+pub fn normalize_gain_for(wav: &PcmWav) -> f32 {
+    if wav.frames == 0 {
+        return 1.0;
+    }
+    let step = (wav.frames / 24000).max(1);
+    let mut peak = 0.0f32;
+    let mut f = 0i64;
+    while f < wav.frames as i64 {
+        peak = peak.max(wav.sample(f, 0).abs()).max(wav.sample(f, 1).abs());
+        f += step as i64;
+    }
+    if peak < 0.02 {
+        return 1.0;
+    }
+    (0.9 / peak).clamp(0.25, 4.0)
+}
+
 #[derive(Clone)]
 pub struct MixClip {
     pub wav: Arc<PcmWav>,
@@ -127,7 +146,10 @@ pub struct MixClip {
     pub nr: f32,
     pub voice: f32,
     pub bass: f32,
+    pub mid: f32,
     pub treble: f32,
+    /// Gain that brings the clip peak near -1 dB when Normalize is on.
+    pub normalize_gain: f32,
     pub reverb: f32,
     pub fx: AudioFx,
     /// Volume keyframes (local seconds, linear gain), sorted by time.
@@ -224,6 +246,18 @@ impl MixClip {
             l += treble * (l - self.fx.lp_tr[0]) * 2.0;
             r += treble * (r - self.fx.lp_tr[1]) * 2.0;
         }
+        let mid = self.mid.clamp(0.0, 1.0);
+        if mid > 0.001 {
+            // Mid band: difference between a 400 Hz and a 3 kHz low-pass.
+            let a_lo = coef(400.0);
+            let a_hi = coef(3000.0);
+            for (i, v) in [l, r].iter().enumerate() {
+                self.fx.lp_vlo[i] += a_lo * (*v - self.fx.lp_vlo[i]);
+                self.fx.lp_vhi[i] += a_hi * (*v - self.fx.lp_vhi[i]);
+            }
+            l += mid * (self.fx.lp_vhi[0] - self.fx.lp_vlo[0]) * 2.2;
+            r += mid * (self.fx.lp_vhi[1] - self.fx.lp_vlo[1]) * 2.2;
+        }
         let rev = self.reverb.clamp(0.0, 1.0);
         if rev > 0.001 {
             let len = self.fx.delay.len();
@@ -234,7 +268,7 @@ impl MixClip {
             l += wet[0] * rev * 0.9;
             r += wet[1] * rev * 0.9;
         }
-        let gain = self.gain_at(local);
+        let gain = self.gain_at(local) * self.normalize_gain;
         (l * gain, r * gain)
     }
 
@@ -341,7 +375,13 @@ impl TimelineAudio {
                         nr: clip.nr_amount,
                         voice: clip.voice_boost,
                         bass: clip.bass,
+                        mid: clip.eq_mid,
                         treble: clip.treble,
+                        normalize_gain: if clip.normalize {
+                            normalize_gain_for(wav)
+                        } else {
+                            1.0
+                        },
                         reverb: clip.reverb,
                         fx,
                         keys: {
@@ -578,7 +618,9 @@ mod tests {
                 nr: 0.0,
                 voice: 0.0,
                 bass: 0.0,
+                mid: 0.0,
                 treble: 0.0,
+                normalize_gain: 1.0,
                 reverb: 0.0,
                 fx: AudioFx::default(),
                 keys: Vec::new(),
@@ -617,7 +659,9 @@ mod tests {
             nr: 0.0,
             voice: 0.0,
             bass: 0.0,
+            mid: 0.0,
             treble: 0.0,
+            normalize_gain: 1.0,
             reverb: 0.0,
             fx: AudioFx::default(),
             keys: vec![(0.0, 0.2), (2.0, 1.0), (4.0, 0.4)],

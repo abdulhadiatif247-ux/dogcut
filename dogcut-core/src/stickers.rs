@@ -23,7 +23,7 @@ macro_rules! st {
     };
 }
 
-pub const STICKERS: [StickerDef; 128] = [
+pub const STICKERS: [StickerDef; 130] = [
     // Yours
     st!(1, "Square", "Yours"), st!(2, "Circle", "Yours"), st!(3, "Triangle", "Yours"), st!(4, "Star", "Yours"),
     st!(5, "Avatar Round", "Yours"), st!(6, "Avatar Cat", "Yours"), st!(7, "Avatar Bot", "Yours"), st!(8, "Avatar Star", "Yours"),
@@ -69,6 +69,7 @@ pub const STICKERS: [StickerDef; 128] = [
     st!(119, "Zero", "Numbers"), st!(120, "One", "Numbers"), st!(121, "Two", "Numbers"), st!(122, "Three", "Numbers"),
     st!(123, "Four", "Numbers"), st!(124, "Five", "Numbers"), st!(125, "Six", "Numbers"), st!(126, "Seven", "Numbers"),
     st!(127, "Eight", "Numbers"), st!(128, "Nine", "Numbers"),
+    st!(129, "Underline", "Symbols"), st!(130, "Sparks", "Trending"),
 ];
 
 pub fn sticker(id: u16) -> Option<&'static StickerDef> {
@@ -1159,6 +1160,22 @@ fn draw(c: &mut Canvas, id: u16) {
             c.disc(0.0, -0.14, 0.09, DARK);
             c.disc(0.3, -0.14, 0.09, DARK);
         }
+        129 => {
+            c.rrect(0.0, 0.48, 0.82, 0.10, 0.05, GOLD);
+            c.rrect(-0.18, 0.68, 0.42, 0.06, 0.03, YELLOW);
+        }
+        130 => {
+            // Sparks: a fan of small rays around a bright centre.
+            c.disc(0.0, 0.0, 0.16, YELLOW);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::TAU / 8.0;
+                for (rr, sz) in [(0.46, 0.10), (0.78, 0.06)] {
+                    let x = a.cos() * rr;
+                    let y = a.sin() * rr;
+                    c.disc(x, y, sz, if k % 2 == 0 { ORANGE } else { YELLOW });
+                }
+            }
+        }
         // ---- Numbers (0..9 -> ids 119..128) ----
         119..=128 => {
             let d = (id - 119) as u8;
@@ -1214,7 +1231,7 @@ mod tests {
 
     #[test]
     fn at_least_120_stickers_with_categories() {
-        assert_eq!(STICKERS.len(), 128);
+        assert_eq!(STICKERS.len(), 130);
         for (i, s) in STICKERS.iter().enumerate() {
             assert_eq!(s.id as usize, i + 1);
             assert!(CATEGORIES.contains(&s.cat), "bad category {}", s.cat);

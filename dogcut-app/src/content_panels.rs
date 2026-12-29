@@ -925,3 +925,69 @@ impl DogCutApp {
 
 #[allow(dead_code)]
 fn _keep(_: (&Clip, &egui::Context, &mut Ui)) {}
+
+impl DogCutApp {
+    /// 0.4.9 split screen layouts: seven code-drawn tiles.
+    pub(crate) fn layouts_panel(&mut self, ui: &mut Ui) {
+        ui.label(egui::RichText::new(
+            "Pick a layout. It takes video clips from the selected clip (or the playhead) forward and puts them in equal boxes with thin separators. Each box keeps its own Fit or Fill in the Video tab.",
+        ).size(11.0).color(text_3()));
+        ui.add_space(6.0);
+        let avail = ui.available_width();
+        let tw = ((avail - 8.0) / 2.0).max(80.0);
+        let mut clicked: Option<u8> = None;
+        let defs = dogcut_core::layouts::LAYOUTS;
+        let mut i = 0usize;
+        while i < defs.len() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for _ in 0..2 {
+                    if i >= defs.len() {
+                        break;
+                    }
+                    let def = &defs[i];
+                    i += 1;
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 96.0), Sense::click());
+                    let p = ui.painter_at(rect);
+                    let bg = if resp.hovered() { hover() } else { raised() };
+                    rr_fill(&p, rect, 8.0, bg);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    let prev_w = (rect.width() - 20.0).max(20.0);
+                    let prev_h = prev_w * 9.0 / 16.0;
+                    let prev = Rect::from_min_size(
+                        Pos2::new(rect.left() + 10.0, rect.top() + 9.0),
+                        Vec2::new(prev_w, prev_h),
+                    );
+                    rr_fill(&p, prev, 3.0, Color32::from_rgb(16, 16, 18));
+                    for &c in def.cells {
+                        let inset = 1.5;
+                        let b = Rect::from_min_max(
+                            Pos2::new(prev.left() + c.0 * prev.width() + inset, prev.top() + c.1 * prev.height() + inset),
+                            Pos2::new(
+                                prev.left() + (c.0 + c.2) * prev.width() - inset,
+                                prev.top() + (c.1 + c.3) * prev.height() - inset,
+                            ),
+                        );
+                        rr_fill(&p, b, 2.0, Color32::from_rgb(74, 150, 245));
+                    }
+                    p.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 15.0),
+                        Align2::CENTER_CENTER,
+                        def.name,
+                        FontId::new(12.0, egui::FontFamily::Proportional),
+                        text(),
+                    );
+                    if resp.clicked() {
+                        clicked = Some(def.id);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if let Some(id) = clicked {
+            self.apply_layout(id);
+        }
+    }
+}

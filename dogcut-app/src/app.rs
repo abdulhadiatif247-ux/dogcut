@@ -2,7 +2,7 @@ use crate::audio::AudioEngine;
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{self, *};
 use dogcut_core::audio::{find_sound_segments, AudioBank, PcmWav, TimelineAudio};
-use dogcut_core::export::{export_video, ExportOptions, HwEncoder};
+use dogcut_core::export::{export_audio_mp3, export_video, ExportOptions, HwEncoder};
 use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
@@ -50,13 +50,15 @@ pub(crate) enum ToolTab {
     Transitions,
     Captions,
     Filters,
+    Layout,
 }
 
-pub(crate) const TOOL_TABS: [ToolTab; 13] = [
+pub(crate) const TOOL_TABS: [ToolTab; 14] = [
     ToolTab::Media,
     ToolTab::Audio,
     ToolTab::Text,
     ToolTab::Stickers,
+    ToolTab::Layout,
     ToolTab::Effects,
     ToolTab::Transitions,
     ToolTab::Captions,
@@ -84,6 +86,7 @@ impl ToolTab {
             ToolTab::Transitions => "Transitions",
             ToolTab::Captions => "Captions",
             ToolTab::Filters => "Filters",
+            ToolTab::Layout => "Layout",
         }
     }
 
@@ -94,6 +97,7 @@ impl ToolTab {
             ToolTab::BgRemove => "Background Remover",
             ToolTab::Watermark => "Watermark Remover",
             ToolTab::Silence => "Remove Silent Parts",
+            ToolTab::Layout => "Split Screen Layouts",
             _ => self.label(),
         }
     }
@@ -419,6 +423,14 @@ pub struct DogCutApp {
     // 0.4.8: clip settings clipboard and saved text styles.
     pub(crate) settings_clipboard: Option<Clip>,
     pub(crate) my_text_presets: Vec<Overlay>,
+    // 0.4.9: voiceover recorder, export range and PNG/MP3 export.
+    pub(crate) voice_rec: Option<crate::voice::Recorder>,
+    pub(crate) voice_counter: u32,
+    pub(crate) voice_level: f32,
+    pub(crate) export_range_on: bool,
+    pub(crate) export_in: Option<f64>,
+    pub(crate) export_out: Option<f64>,
+    pub(crate) audio_export: bool,
 }
 
 impl DogCutApp {
@@ -594,6 +606,13 @@ impl DogCutApp {
             join_drop_rects: Vec::new(),
             settings_clipboard: None,
             my_text_presets: Vec::new(),
+            voice_rec: None,
+            voice_counter: 0,
+            voice_level: 0.0,
+            export_range_on: false,
+            export_in: None,
+            export_out: None,
+            audio_export: false,
         };
         app.ensure_logo(ctx);
         app.refresh_projects();
@@ -3044,14 +3063,207 @@ impl DogCutApp {
             path: output.clone(),
         });
         self.export_result = None;
+        self.audio_export = false;
         let tools = self.tools.clone();
-        let project = self.project.clone();
+        let mut project = self.project.clone();
+        // 0.4.9: export only the In..Out range when the range switch is on.
+        if self.export_range_on {
+            if let (Some(a), Some(b)) = (self.export_in, self.export_out) {
+                if b > a + 0.05 {
+                    project = project.slice_range(a, b);
+                }
+            }
+        }
         std::thread::spawn(move || {
             let result = export_video(&tools, &project, opts, &output, |p, text| {
                 let _ = tx.send(ExportMsg::Progress(p, text));
             });
             let _ = tx.send(ExportMsg::Done(result));
         });
+    }
+
+    /// 0.4.9: export the mixed sound as an MP3 file.
+    pub(crate) fn start_audio_export(&mut self, opts: ExportOptions, output: PathBuf) {
+        let (tx, rx) = mpsc::channel();
+        self.export_rx = Some(rx);
+        self.exporting = Some(ExportState {
+            progress: 0.0,
+            label: "Starting MP3 encoder...".into(),
+            path: output.clone(),
+        });
+        self.export_result = None;
+        self.audio_export = true;
+        let tools = self.tools.clone();
+        let mut project = self.project.clone();
+        if self.export_range_on {
+            if let (Some(a), Some(b)) = (self.export_in, self.export_out) {
+                if b > a + 0.05 {
+                    project = project.slice_range(a, b);
+                }
+            }
+        }
+        std::thread::spawn(move || {
+            let result = export_audio_mp3(&tools, &project, opts, &output, |p, text| {
+                let _ = tx.send(ExportMsg::Progress(p, text));
+            });
+            let _ = tx.send(ExportMsg::Done(result));
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // 0.4.9 voiceover, layout and export range
+    // ------------------------------------------------------------------
+
+    pub(crate) fn poll_voice(&mut self) {
+        if let Some(rec) = &self.voice_rec {
+            self.voice_level = rec.level();
+        }
+    }
+
+    pub(crate) fn toggle_voiceover(&mut self) {
+        if self.voice_rec.is_some() {
+            self.stop_voiceover();
+            return;
+        }
+        match crate::voice::start() {
+            Ok(rec) => {
+                self.voice_rec = Some(rec);
+                self.voice_level = 0.0;
+                self.status = "Recording voiceover from the default microphone. Play the video and talk, then press Stop.".into();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    pub(crate) fn stop_voiceover(&mut self) {
+        let Some(rec) = self.voice_rec.take() else { return };
+        self.voice_level = 0.0;
+        self.voice_counter += 1;
+        let dir = self.cache_dir.join("voiceover");
+        let raw = dir.join(format!("voiceover-{}.wav", self.voice_counter));
+        match rec.stop(&raw) {
+            Ok((dur, _rate)) if dur > 0.15 => {
+                let key = dogcut_core::media::cache_key_for(&raw);
+                let cached = dogcut_core::media::asset_cache_dir(&self.cache_dir, &key).join("audio.wav");
+                if let Some(parent) = cached.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::copy(&raw, &cached);
+                self.push_undo();
+                let aid = self.project.add_asset(Asset {
+                    id: 0,
+                    name: format!("Voiceover {}", self.voice_counter),
+                    path: raw.clone(),
+                    kind: TrackKind::Audio,
+                    duration: dur,
+                    width: 0,
+                    height: 0,
+                    fps: 0.0,
+                    has_audio: true,
+                    cache_key: key,
+                    is_image: false,
+                });
+                let at = self.playhead.max(0.0);
+                let mut chosen: Option<usize> = None;
+                for (ti, t) in self.project.tracks.iter().enumerate() {
+                    if t.kind != TrackKind::Audio || t.hidden || t.locked {
+                        continue;
+                    }
+                    let free = !t.clips.iter().any(|c| at < c.end() - 1e-6 && at + dur > c.start + 1e-6);
+                    if free {
+                        chosen = Some(ti);
+                        break;
+                    }
+                }
+                let ti = chosen.unwrap_or_else(|| self.project.add_track(TrackKind::Audio));
+                if let Some(cid) = self.project.add_clip(ti, aid, at, 0.0, dur, 1.0) {
+                    self.selected_clip = Some(cid);
+                    self.selected_track = Some(ti);
+                    self.selected_overlay = None;
+                    self.load_audio_for(aid);
+                    self.after_clip_live_edit();
+                    self.status = format!("Voiceover added at {}", crate::theme::format_time(at));
+                } else {
+                    self.undo.pop();
+                    self.status = "Could not add the voiceover clip".into();
+                }
+            }
+            Ok(_) => self.status = "Recording was too short. The voiceover was not added.".into(),
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// 0.4.9: put the selected clips into a split screen layout. Takes as many
+    /// clips as the layout has boxes from the selected clip forward, aligns
+    /// them, puts the first on the main track and the others on video tracks
+    /// above. Each keeps its own Fit or Fill setting.
+    pub(crate) fn apply_layout(&mut self, id: u8) {
+        let Some(def) = dogcut_core::layouts::layout(id) else { return };
+        let need = def.cells.len();
+        let Some(mut ti) = self.project.tracks.iter().position(|t| t.kind == TrackKind::Video && !t.locked) else {
+            self.status = "Add a video clip to the timeline first".into();
+            return;
+        };
+        if let Some(sel) = self.selected_clip {
+            if let Some(t) = self.project.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == sel)) {
+                if self.project.tracks[t].kind == TrackKind::Video {
+                    ti = t;
+                }
+            }
+        }
+        let anchor = self
+            .selected_clip
+            .and_then(|sel| self.project.clip(sel).map(|c| c.start))
+            .unwrap_or(self.playhead);
+        let mut ids: Vec<u64> = self.project.tracks[ti]
+            .clips
+            .iter()
+            .filter(|c| c.start >= anchor - 0.05 || (c.start <= anchor && c.end() > anchor + 0.02))
+            .filter(|c| self.project.asset(c.asset_id).map(|a| a.kind == TrackKind::Video).unwrap_or(false))
+            .map(|c| c.id)
+            .collect();
+        ids.sort_by(|a, b| {
+            let sa = self.project.clip(*a).map(|c| c.start).unwrap_or(0.0);
+            let sb = self.project.clip(*b).map(|c| c.start).unwrap_or(0.0);
+            sa.total_cmp(&sb)
+        });
+        if ids.len() < need {
+            self.status = format!("{} needs {need} video clips from this point. This track has {}.", def.name, ids.len());
+            return;
+        }
+        self.pause();
+        self.push_undo();
+        let mut chosen: Vec<Clip> = Vec::new();
+        for cid in ids.iter().take(need) {
+            if let Some(pos) = self.project.tracks[ti].clips.iter().position(|c| c.id == *cid) {
+                chosen.push(self.project.tracks[ti].clips.remove(pos));
+            }
+        }
+        let start = chosen.iter().map(|c| c.start).fold(f64::INFINITY, f64::min);
+        let dur = chosen.iter().map(|c| c.duration).fold(f64::INFINITY, f64::min).max(0.25);
+        for (i, (mut c, cell)) in chosen.into_iter().zip(def.cells.iter()).enumerate() {
+            c.start = start;
+            c.duration = dur;
+            c.layout_cell = [cell.0, cell.1, cell.2, cell.3];
+            c.scale = 1.0;
+            c.pos_x = 0.0;
+            c.pos_y = 0.0;
+            c.rotation = 0.0;
+            c.transition_in = 0;
+            c.keyframes.clear();
+            if i == 0 {
+                self.project.tracks[ti].clips.push(c);
+            } else {
+                let nti = self.project.add_track(TrackKind::Video);
+                self.project.tracks[nti].clips.push(c);
+            }
+        }
+        self.project.tracks[ti].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        self.selected_clip = ids.first().copied();
+        self.selected_track = Some(ti);
+        self.selected_overlay = None;
+        self.after_clip_live_edit();
+        self.status = format!("{}: {} clips in boxes. Use the Video tab Fit or Fill for each box.", def.name, need);
     }
 
     fn poll_export(&mut self) {
@@ -3380,6 +3592,7 @@ impl DogCutApp {
         self.poll_imports();
         self.poll_export();
         self.poll_tts();
+        self.poll_voice();
         self.update_playback(ctx);
         self.sample_memory();
         self.poll_preview(ctx);
@@ -4535,5 +4748,48 @@ mod visual_tests {
         let screen_x = app.playhead as f32 * app.zoom - app.scroll_x;
         assert!((0.0..=800.0).contains(&screen_x), "playhead at {screen_x}");
     }
-}
 
+    #[test]
+    fn layout_five_takes_three_clips_into_boxes() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let work = std::env::temp_dir().join("dogcut-049-app-test");
+        let _ = std::fs::create_dir_all(&work);
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        let mut p = dogcut_core::model::Project::new();
+        let aid = p.add_asset(dogcut_core::model::Asset {
+            id: 0,
+            name: "clip.mp4".into(),
+            path: work.join("clip.mp4"),
+            kind: TrackKind::Video,
+            duration: 9.0,
+            width: 640,
+            height: 360,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "layout-test".into(),
+            is_image: false,
+        });
+        let c1 = p.add_clip(0, aid, 0.0, 0.0, 3.0, 1.0).unwrap();
+        let _c2 = p.add_clip(0, aid, 3.0, 0.0, 2.0, 1.0).unwrap();
+        let _c3 = p.add_clip(0, aid, 5.0, 0.0, 2.5, 1.0).unwrap();
+        app.project = p;
+        app.selected_clip = Some(c1);
+        app.apply_layout(5);
+        let t0 = &app.project.tracks[0];
+        assert_eq!(t0.clips.len(), 1);
+        assert_eq!(t0.clips[0].layout_cell, [0.0, 0.0, 2.0 / 3.0, 1.0]);
+        assert!((t0.clips[0].start).abs() < 1e-6);
+        assert!((t0.clips[0].duration - 2.0).abs() < 1e-6);
+        let layout_clips: Vec<_> = app
+            .project
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.layout_cell[2] > 0.0)
+            .collect();
+        assert_eq!(layout_clips.len(), 3);
+        assert!(layout_clips.iter().all(|c| (c.start).abs() < 1e-6 && (c.duration - 2.0).abs() < 1e-6));
+    }
+}
