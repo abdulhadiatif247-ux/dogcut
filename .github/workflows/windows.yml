@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.7-selftest-report
+          name: DogCut-0.4.8-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.7-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.8-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.7-windows-x64
-          path: dist/DogCut-0.4.7-windows-x64.zip
+          name: DogCut-0.4.8-windows-x64
+          path: dist/DogCut-0.4.8-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.7
-          name: DogCut 0.4.7 - Clip keyframes, masks on preview, Remove colour, volume keys and Ducking
+          tag_name: v0.4.8
+          name: DogCut 0.4.8 - Transitions, speed curves, Detach audio, Copy settings and My presets
           body: |
-            DogCut 0.4.7 for Windows x64. Everything from 0.4.6 is included, plus motion and sound keyframes.
+            DogCut 0.4.8 for Windows x64. Everything from 0.4.7 is included, plus transitions and speed curves.
 
-            - Clip keyframes: a Keyframe tab on every clip. Add keyframes at the playhead for Position X, Position Y, Scale, Rotation and Opacity. Values animate in a straight line between keys. A diamond row under the clip on the timeline lets you click to jump, drag to move and right-click to delete. Preview and export share the same interpolation.
-            - Masks: Rectangle, Circle, Linear and Heart with Feather. The mask outline and corner handles show on the preview: drag inside to move, drag a corner to resize. Outside pixels turn transparent and the lower track shows through.
-            - Remove colour: pick a colour on the preview and tune Similarity and Smoothness to remove a green or blue background with plain math, no AI.
-            - Volume keyframes and Ducking: keyframe Volume percent at the playhead in the Audio tab, see the curve drawn on the clip, and turn Ducking on to drop the clip to 25 percent while a voice clip plays under it. Fade in and Fade out stay.
-            - New unit tests for keyframe interpolation, ducking gain and the export graph. Clippy with -D warnings and all tests pass.
+            - Transitions: a grid of 61 tiles including Fade, Dissolve, White Flash, Black Flash, Slide Left, Slide Right, Slide Up, Slide Down, Zoom In, Zoom Out, Circle and Rotate. Click a join on the timeline and click a tile, or drag a tile onto the join. A small icon and label sit on the join, and the Duration slider is in the panel. Preview and export render the same transition.
+            - Speed curves: Off, Montage, Hero (slow, fast, slow), Bullet (very slow around the middle), Jump (fast then normal) and Custom. Custom has 3 to 5 draggable points on the graph. A thin line on the clip shows the curve. Pitch stays normal, and the export follows the curve.
+            - Detach audio / Extract audio: right-click a video clip with sound. A new audio clip goes to an audio track below and keeps volume keys, fades, Ducking, speed curve and audio effects. The video clip goes silent.
+            - Copy settings and Paste settings: right-click a clip to copy Video, Speed, Animation, Adjust, Mask and Remove colour values to another clip.
+            - Save as my preset: right-click a text clip to save its style. Apply it from the My presets row in the Text > Style tab.
 
             Windows CI runs cargo test --workspace, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.7-windows-x64.zip
+          files: dist/DogCut-0.4.8-windows-x64.zip
           fail_on_unmatched_files: true
