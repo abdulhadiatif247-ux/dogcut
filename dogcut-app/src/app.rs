@@ -331,6 +331,10 @@ pub struct DogCutApp {
     /// 0.4.16 home project search and sort order (0 newest, 1 name, 2 longest).
     pub(crate) home_search: String,
     pub(crate) home_sort: u8,
+    /// 0.4.18 effects panel name search.
+    pub(crate) effect_search: String,
+    /// 0.4.18 right-click menu on empty timeline space.
+    pub(crate) tl_empty_menu: Option<Pos2>,
     pub(crate) logo_tex: Option<TextureHandle>,
     pub(crate) drag: Option<DragState>,
     pub(crate) drag_changed: bool,
@@ -598,6 +602,8 @@ impl DogCutApp {
             theater_mode: false,
             home_search: String::new(),
             home_sort: 0,
+            effect_search: String::new(),
+            tl_empty_menu: None,
             logo_tex: None,
             drag: None,
             drag_changed: false,
@@ -1051,6 +1057,22 @@ impl DogCutApp {
                 self.selected_clip = None;
             }
         }
+    }
+
+    /// 0.4.16 select every clip on unlocked tracks (Ctrl+A and timeline menu).
+    pub(crate) fn select_all_clips(&mut self) {
+        self.selected_clips.clear();
+        for t in &self.project.tracks {
+            if t.locked {
+                continue;
+            }
+            for c in &t.clips {
+                self.selected_clips.push(c.id);
+            }
+        }
+        self.selected_clip = self.selected_clips.first().copied();
+        self.selected_overlay = None;
+        self.status = format!("Selected {} clips", self.selected_clips.len());
     }
 
     /// 0.4.17 trim a clip to the playhead. `keep_left` keeps the part before
@@ -1654,6 +1676,10 @@ impl DogCutApp {
         self.relink_list.clear();
         self.relink_note.clear();
         self.track_resize = None;
+        self.tl_empty_menu = None;
+        self.effect_search.clear();
+        self.home_search.clear();
+        self.home_sort = 0;
         self.renaming_clip = None;
         self.clip_name_buf.clear();
         self.auto_undo = None;
@@ -4791,19 +4817,7 @@ impl DogCutApp {
         } else if command && d {
             self.duplicate_selected();
         } else if command && akey {
-            // 0.4.16 select every clip on unlocked tracks.
-            self.selected_clips.clear();
-            for t in &self.project.tracks {
-                if t.locked {
-                    continue;
-                }
-                for c in &t.clips {
-                    self.selected_clips.push(c.id);
-                }
-            }
-            self.selected_clip = self.selected_clips.first().copied();
-            self.selected_overlay = None;
-            self.status = format!("Selected {} clips", self.selected_clips.len());
+            self.select_all_clips();
         } else if space {
             let ctx = ctx.clone();
             self.timed("Play", |s| s.toggle_play(&ctx));

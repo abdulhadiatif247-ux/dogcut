@@ -345,6 +345,13 @@ impl DogCutApp {
         let cur_name = if clip.effect_id == 0 { "No effect".to_string() } else { effects::effect_name(clip.effect_id).to_string() };
         ui.label(egui::RichText::new(format!("Effect: {cur_name}")).size(10.5).color(text_3()));
         ui.add_space(4.0);
+        // 0.4.18 effect name search box.
+        ui.add(
+            egui::TextEdit::singleline(&mut self.effect_search)
+                .hint_text("Search effects")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(4.0);
         // Categories: All + the effect categories.
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(effects::CATEGORIES.iter().map(|s| s.to_string()));
@@ -360,9 +367,11 @@ impl DogCutApp {
         });
         ui.add_space(5.0);
         let cat_filter = if self.effect_cat == 0 { None } else { effects::CATEGORIES.get(self.effect_cat - 1).copied() };
+        let q = self.effect_search.trim().to_ascii_lowercase();
         let list: Vec<u16> = effects::EFFECTS
             .iter()
             .filter(|e| cat_filter.map(|c| e.cat == c).unwrap_or(true))
+            .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
             .map(|e| e.id)
             .collect();
         let avail = ui.available_width();
@@ -535,6 +544,44 @@ impl DogCutApp {
         ui.add_space(6.0);
         if clip.transition_in != 0 && ghost_button(ui, "Remove transition", false).clicked() {
             self.edit_clip(clip.id, |c| c.transition_in = 0);
+        }
+        // 0.4.18 apply the chosen transition and duration to every join on the
+        // main video track, like CapCut's Apply to all.
+        if clip.transition_in != 0
+            && ghost_button(ui, "Apply to all joins", false)
+                .on_hover_text("Give every join on the main video track this transition and duration")
+                .clicked()
+        {
+                let tid = clip.transition_in;
+                let dur = clip.transition_dur.max(0.1);
+                let has_join = self
+                    .project
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == dogcut_core::model::TrackKind::Video)
+                    .map(|t| (1..t.clips.len()).any(|i| (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05))
+                    .unwrap_or(false);
+                if has_join {
+                    self.push_undo();
+                    let mut n = 0usize;
+                    for t in self.project.tracks.iter_mut() {
+                        if t.kind != dogcut_core::model::TrackKind::Video {
+                            continue;
+                        }
+                        for i in 1..t.clips.len() {
+                            if (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05 {
+                                t.clips[i].transition_in = tid;
+                                t.clips[i].transition_dur = dur;
+                                n += 1;
+                            }
+                        }
+                        break;
+                    }
+                    self.auto_save();
+                    self.status = format!("Applied {} to {n} join(s)", transitions::trans_name(tid));
+                } else {
+                    self.status = "No other joins on the main video track.".into();
+                }
         }
         ui.add_space(4.0);
         ui.label(egui::RichText::new("The transition plays centred on the cut and renders in the preview and the exported MP4.").size(10.5).color(text_3()));

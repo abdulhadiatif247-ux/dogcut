@@ -32,6 +32,7 @@ impl DogCutApp {
         self.top_bar(ctx);
         self.timeline_panel(ctx);
         self.clip_menu(ctx);
+        self.tl_empty_menu_ui(ctx);
         self.clip_rename_window(ctx);
         self.overlay_menu(ctx);
         self.kf_menu_ui(ctx);

@@ -355,6 +355,69 @@ impl DogCutApp {
         }
     }
 
+    /// 0.4.18 quick menu for empty timeline space.
+    pub(crate) fn tl_empty_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some(pos) = self.tl_empty_menu else { return };
+        let screen = ctx.screen_rect();
+        let menu_pos = Pos2::new(
+            pos.x.min(screen.right() - 190.0).max(6.0),
+            pos.y.min(screen.bottom() - 190.0).max(6.0),
+        );
+        let has_clip = self.clip_clipboard.is_some();
+        let has_range = self.export_in.is_some() || self.export_out.is_some();
+        let mut act: Option<&str> = None;
+        let area = egui::Area::new(egui::Id::new("dogcut_empty_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu_pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(shade(25, 25, 26))
+                    .stroke(Stroke::new(1.0_f32, border()))
+                    .rounding(Rounding::same(7.0))
+                    .inner_margin(Margin::same(5.0))
+                    .show(ui, |ui| {
+                        ui.set_width(180.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if has_clip && icon_menu_row(ui, Icon::Plus, "Paste at playhead", "Ctrl+V") {
+                            act = Some("paste");
+                        }
+                        if icon_menu_row(ui, Icon::Copy, "Select all clips", "Ctrl+A") {
+                            act = Some("select_all");
+                        }
+                        if icon_menu_row(ui, Icon::Marker, "Add marker at playhead", "M") {
+                            act = Some("marker");
+                        }
+                        if has_range && icon_menu_row(ui, Icon::Close, "Clear In and Out points", "") {
+                            act = Some("clear_range");
+                        }
+                        if icon_menu_row(ui, Icon::Fit, "Zoom to fit project", "") {
+                            act = Some("fit");
+                        }
+                    });
+            });
+        if let Some(a) = act {
+            self.tl_empty_menu = None;
+            match a {
+                "paste" => self.paste_clip(),
+                "select_all" => self.select_all_clips(),
+                "marker" => self.add_marker_at_playhead(),
+                "clear_range" => {
+                    self.export_in = None;
+                    self.export_out = None;
+                    self.status = "Cleared In and Out points".into();
+                }
+                "fit" => self.fit_timeline(),
+                _ => {}
+            }
+        } else {
+            let pointer = ctx.input(|i| i.pointer.interact_pos()).unwrap_or(Pos2::ZERO);
+            let clicked_out = ctx.input(|i| i.pointer.primary_pressed()) && !area.response.rect.contains(pointer);
+            if clicked_out || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.tl_empty_menu = None;
+            }
+        }
+    }
+
     /// Quick menu for a text, caption or sticker overlay (right-click on the
     /// overlay lane).
     pub(crate) fn overlay_menu(&mut self, ctx: &egui::Context) {
@@ -1467,8 +1530,10 @@ impl DogCutApp {
                         self.overlay_menu = None;
                         self.clip_menu = Some((hit.clip_id, pos));
                     } else {
+                        // 0.4.18 right-click on empty timeline space opens a small menu.
                         self.clip_menu = None;
                         self.overlay_menu = None;
+                        self.tl_empty_menu = Some(pos);
                     }
                 } else {
                     self.clip_menu = None;
@@ -1479,6 +1544,7 @@ impl DogCutApp {
             self.clip_menu = None;
             self.overlay_menu = None;
             self.kf_menu = None;
+            self.tl_empty_menu = None;
         }
 
         if pressed {
