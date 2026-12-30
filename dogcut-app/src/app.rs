@@ -457,6 +457,8 @@ pub struct DogCutApp {
     pub(crate) transition_cat: usize,
     /// 0.4.21 transition name filter in the Transitions panel.
     pub(crate) transition_search: String,
+    /// 0.4.22 look name filter in the Filters panel.
+    pub(crate) filter_search: String,
     pub(crate) filter_cat: usize,
     pub(crate) selected_join: Option<u64>,
     pub(crate) caption_input: String,
@@ -707,6 +709,7 @@ impl DogCutApp {
             effect_cat: 0,
             transition_cat: 0,
             transition_search: String::new(),
+            filter_search: String::new(),
             filter_cat: 0,
             selected_join: None,
             caption_input: String::new(),
@@ -1760,6 +1763,7 @@ impl DogCutApp {
         self.tl_empty_menu = None;
         self.effect_search.clear();
         self.transition_search.clear();
+        self.filter_search.clear();
         self.home_search.clear();
         self.home_sort = 0;
         self.renaming_clip = None;
@@ -5639,6 +5643,13 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             run_frame(ctx, &mut app);
             out.push(("effect search".into(), t.elapsed().as_secs_f64() * 1000.0));
             app.effect_search.clear();
+            run_frame(ctx, &mut app);
+            let t = Instant::now();
+            app.filter_search = "film".into();
+            app.active_tab = ToolTab::Filters;
+            run_frame(ctx, &mut app);
+            out.push(("filter search".into(), t.elapsed().as_secs_f64() * 1000.0));
+            app.filter_search.clear();
             run_frame(ctx, &mut app);
             let t = Instant::now();
             app.active_tab = ToolTab::Transitions;

@@ -379,6 +379,10 @@ impl DogCutApp {
         let gap = 5.0;
         let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(60.0);
         let th = (tw * 0.56).floor().max(40.0);
+        if list.is_empty() {
+            // 0.4.22: say so when the name search has no match.
+            ui.label(egui::RichText::new("No effect matches this name.").size(11.0).color(text_3()));
+        }
         let mut clicked: Option<u16> = None;
         egui::Grid::new("effect_grid")
             .spacing(Vec2::new(gap, gap))
@@ -591,6 +595,17 @@ impl DogCutApp {
         let cur_name = if clip.filter_id == 0 { "No filter".to_string() } else { filters::look(clip.filter_id).map(|l| l.name).unwrap_or("None").to_string() };
         ui.label(egui::RichText::new(format!("Filter: {cur_name}")).size(10.5).color(text_3()));
         ui.add_space(4.0);
+        // 0.4.22 look name search above the category chips, like Effects.
+        let mut q = self.filter_search.clone();
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut q)
+                .hint_text("Search looks")
+                .desired_width(ui.available_width()),
+        );
+        if resp.changed() {
+            self.filter_search = q;
+        }
+        ui.add_space(4.0);
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(filters::CATEGORIES.iter().map(|s| s.to_string()));
         ScrollArea::horizontal().id_salt("fl_cats").show(ui, |ui| {
@@ -605,11 +620,16 @@ impl DogCutApp {
         });
         ui.add_space(5.0);
         let cat_filter = if self.filter_cat == 0 { None } else { filters::CATEGORIES.get(self.filter_cat - 1).copied() };
+        let query = self.filter_search.trim().to_ascii_lowercase();
         let list: Vec<u16> = filters::LOOKS
             .iter()
             .filter(|l| cat_filter.map(|c| l.cat == c).unwrap_or(true))
+            .filter(|l| query.is_empty() || l.name.to_ascii_lowercase().contains(&query))
             .map(|l| l.id)
             .collect();
+        if list.is_empty() {
+            ui.label(egui::RichText::new("No look matches this name.").size(11.0).color(text_3()));
+        }
         let avail = ui.available_width();
         let cols = 3usize;
         let gap = 4.0;
