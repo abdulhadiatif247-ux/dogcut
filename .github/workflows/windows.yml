@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.25-selftest-report
+          name: DogCut-0.4.26-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.25-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.26-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,26 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.25-windows-x64
-          path: dist/DogCut-0.4.25-windows-x64.zip
+          name: DogCut-0.4.26-windows-x64
+          path: dist/DogCut-0.4.26-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.25
-          name: DogCut 0.4.25 - Four visual fixes
+          tag_name: v0.4.26
+          name: DogCut 0.4.26 - Export layout, scroll bars, style names
           body: |
-            DogCut 0.4.25 for Windows x64. Everything from 0.4.24 is included, plus four visual fixes.
+            DogCut 0.4.26 for Windows x64. Everything from 0.4.25 is included, plus three visual fixes.
 
-            - Font chip: the "System font" row in the Text tab now draws its chip inside the row. Long font names are cut with "..." to fit and never pass the panel edge. The full name shows on hover.
-            - Export dialog: it is now 560 px wide with 22 px side padding and more space between groups. Preset chips and size boxes fit on single rows, so the dialog is shorter and easier to read.
-            - Right inspector: 14 px side padding, 12 px bottom padding, a slim scroll bar that is always visible, and an 18 px gap after the last row so the bottom control can scroll fully into view. Value boxes no longer sit on the edge.
-            - Text style grid: now 4 larger tiles per row instead of 6. Each tile has the style name written under it. Tiles are 54 px tall with name text below; the full name shows on hover.
-            - Screenshots: the tour is regenerated in docs/shots and the changed panels were checked by eye.
+            - Export dialog: two columns now. The left column holds format, codec, encoder, resolution, frame rate and speed. The right column holds presets, quality and bitrate, and saving a preset. Finished export options sit in a short scroll area with a fixed footer, so the "Choose file and export" button and the estimated size are always visible at 1600x900.
+            - Scroll bars: the theme now uses a 12 px solid scroll bar with a light track (24% at rest, 44% while active) instead of the thin floating 8 px bar. Panels still keep the same width.
+            - Text style grid: tiles are taller (90 px, 54 px preview) and the style name is written under each tile in full, wrapped to two lines when needed. Names like "Classic White" now show in full.
+            - Screenshots regenerated in docs/shots and the changed panels were checked by eye.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.25-windows-x64.zip
+          files: dist/DogCut-0.4.26-windows-x64.zip
           fail_on_unmatched_files: true
