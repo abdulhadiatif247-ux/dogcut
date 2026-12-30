@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.14-selftest-report
+          name: DogCut-0.4.15-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.14-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.15-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,26 +131,25 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.14-windows-x64
-          path: dist/DogCut-0.4.14-windows-x64.zip
+          name: DogCut-0.4.15-windows-x64
+          path: dist/DogCut-0.4.15-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.14
-          name: DogCut 0.4.14 - Export presets, relink, track heights, Auto enhance
+          tag_name: v0.4.15
+          name: DogCut 0.4.15 - Real waveforms, full screen preview
           body: |
-            DogCut 0.4.14 for Windows x64. Everything from 0.4.13 is included, plus export presets and quality controls, missing media relink, track heights, clip colours and names, and Auto enhance.
+            DogCut 0.4.15 for Windows x64. Everything from 0.4.14 is included, plus real audio waveforms on the timeline, full screen preview, and faster keyboard control.
 
-            - Export presets and quality: preset row with YouTube 1080p, YouTube 4K, Shorts / Reels 1080x1920, WhatsApp small and Custom. Width, height, FPS, target bitrate in Mbps and CRF can be changed. The encoder picker lists Auto and only the encoders this PC supports (x264, x265, NVENC, QSV, AMF) and says what it found. The window shows the estimated file size. Custom presets save, load and delete.
-            - Missing media relink: when files moved or were deleted, a small non-blocking window lists them. Use Locate, Locate folder (searches subfolders by the same name) or Skip. Relink all found fixes everything it can at once. Trims, effects and keyframes stay.
-            - Track heights, clip colours, clip names: drag a track bottom edge to resize, double-click to reset. Right-click a clip for CapCut label colours and Rename clip. The name shows on the timeline and in the inspector.
-            - Auto enhance: one button in the Adjust tab sets brightness, contrast, saturation, temperature, sharpen and audio gain from plain maths on the clip. Undo puts the previous values back. No AI.
+            - Real audio waveforms: audio clips on the timeline now draw the real sound shape from the audio copy instead of sample bars. The bars follow trimming, speed changes and reverse, so the wave matches what plays at that point of the clip.
+            - Full screen preview: the new full screen button in the player strip (or the F key) shows the preview on a black screen fitted to the canvas. Click to play or pause. Click the X or press Esc to exit.
+            - Keyboard: I and O set the In and Out points at the playhead for range export. Ctrl + mouse wheel zooms the timeline around the pointer. The shortcut help panel lists the new keys.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.14-windows-x64.zip
+          files: dist/DogCut-0.4.15-windows-x64.zip
           fail_on_unmatched_files: true
