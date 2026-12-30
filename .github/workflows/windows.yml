@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.19-selftest-report
+          name: DogCut-0.4.20-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.19-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.20-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,25 +131,24 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.19-windows-x64
-          path: dist/DogCut-0.4.19-windows-x64.zip
+          name: DogCut-0.4.20-windows-x64
+          path: dist/DogCut-0.4.20-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.19
-          name: DogCut 0.4.19 - More canvas ratios
+          tag_name: v0.4.20
+          name: DogCut 0.4.20 - Timeline zoom keys
           body: |
-            DogCut 0.4.19 for Windows x64. Everything from 0.4.18 is included, plus three more canvas ratios.
+            DogCut 0.4.20 for Windows x64. Everything from 0.4.19 is included, plus keyboard zoom for the timeline.
 
-            - More canvas ratios: the ratio menu on the player now has seven presets: 16:9, 9:16, 1:1, 4:5, 4:3, 3:4 and 21:9. Each one shows its own small canvas glyph. Preview, export sizes and project saving follow the chosen ratio.
-            - Project settings presets: 1440x1080 (4:3), 1080x1440 (3:4) and 2520x1080 (21:9) are new preset chips. Typing a custom width and height picks the closest ratio from all seven.
-            - Tests: new checks cover the canvas size for the three new ratios at 1080p and 720p.
+            - Zoom keys: press = to zoom the timeline in and - to zoom it out around the playhead. Press Z to zoom to the selected clip or clips, with a small margin. Press Shift+Z to fit the whole project. The shortcut help panel lists the three new rows.
+            - Tests: a new unit test checks that zoom to selected clip puts the clip on screen near both edges and that an empty selection leaves the zoom alone.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.19-windows-x64.zip
+          files: dist/DogCut-0.4.20-windows-x64.zip
           fail_on_unmatched_files: true
