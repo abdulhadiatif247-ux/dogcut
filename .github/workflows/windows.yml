@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.17-selftest-report
+          name: DogCut-0.4.18-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.17-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.18-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,25 +131,25 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.17-windows-x64
-          path: dist/DogCut-0.4.17-windows-x64.zip
+          name: DogCut-0.4.18-windows-x64
+          path: dist/DogCut-0.4.18-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.17
-          name: DogCut 0.4.17 - Trim to playhead, timeline auto-scroll
+          tag_name: v0.4.18
+          name: DogCut 0.4.18 - Apply transition to all, effect search, timeline menu
           body: |
-            DogCut 0.4.17 for Windows x64. Everything from 0.4.16 is included, plus trim to playhead and timeline auto-scroll while dragging.
+            DogCut 0.4.18 for Windows x64. Everything from 0.4.17 is included, plus Apply to all joins for transitions, an effect search box, and a right-click menu on empty timeline space.
 
-            - Trim to playhead: right-click a clip for Trim start to playhead and Trim end to playhead, or select a clip and press Q (trim start) or W (trim end). The clip is cut at the playhead and the other side is removed, like CapCut. Speed and trim stay in sync. Undo brings it back.
-            - Timeline auto-scroll: while you drag a clip, the timeline scrolls left or right when the pointer comes near an edge, so you can move clips across a long project in one drag.
-            - Tests: a new unit test checks trim to playhead with speed, edge refusal and undo.
+            - Apply transition to all joins: in the Transitions panel, with a transition on the selected join, click Apply to all joins. Every join on the main video track gets the same transition and duration in one click. Undo brings it back.
+            - Effect search: the Effects panel has a search box above the category chips. Type part of an effect name to filter the 72 tiles.
+            - Empty timeline menu: right-click on empty timeline space for Paste at playhead, Select all clips, Add marker at playhead, Clear In and Out points and Zoom to fit project.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.17-windows-x64.zip
+          files: dist/DogCut-0.4.18-windows-x64.zip
           fail_on_unmatched_files: true
