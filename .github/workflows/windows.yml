@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.21-selftest-report
+          name: DogCut-0.4.22-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.21-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.22-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,25 +131,25 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.21-windows-x64
-          path: dist/DogCut-0.4.21-windows-x64.zip
+          name: DogCut-0.4.22-windows-x64
+          path: dist/DogCut-0.4.22-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.21
-          name: DogCut 0.4.21 - Transition search and click timing checks
+          tag_name: v0.4.22
+          name: DogCut 0.4.22 - Looks search and empty search messages
           body: |
-            DogCut 0.4.21 for Windows x64. Everything from 0.4.20 is included, plus transition search and click timing checks in the self-test.
+            DogCut 0.4.22 for Windows x64. Everything from 0.4.21 is included, plus a look search and clearer empty search messages.
 
-            - Transitions search: the Transitions panel has a search box above the category chips. Type part of a transition name to filter the tiles. If nothing matches, the panel says so.
-            - Click timing checks in the self-test: the app's own self-test now times every control added from 0.4.15 to 0.4.20 and one repaint frame: select all clips, zoom in and out keys, zoom to selected clip, zoom to fit, full screen preview toggle, In and Out points, the ratio menu, 4:3, 3:4 and 21:9 canvas changes, the trim to playhead menu action, effects search, transition search, Apply to all joins, home search and home sort. The Windows build fails if any of these takes 500 ms or more.
-            - Refactor: Apply to all joins is now one app method, so the button and the timing check run the same code.
+            - Looks search: the Filters panel now has a search box above the category chips, like Stickers, Effects and Transitions. Type part of a look name to filter the tiles.
+            - Empty search messages: the Effects and Filters panels now say "No effect matches this name." or "No look matches this name." when a search finds nothing. Before, the grid was just empty.
+            - Self-test: the filters search is added to the click timing checks.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.21-windows-x64.zip
+          files: dist/DogCut-0.4.22-windows-x64.zip
           fail_on_unmatched_files: true
