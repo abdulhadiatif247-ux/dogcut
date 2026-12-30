@@ -179,6 +179,7 @@ impl DogCutApp {
             pos.y.min(screen.bottom() - 240.0).max(6.0),
         );
         let mut act: Option<&str> = None;
+        let mut color_act: Option<u8> = None;
         let area = egui::Area::new(egui::Id::new("dogcut_clip_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(menu_pos)
@@ -234,15 +235,64 @@ impl DogCutApp {
                                 act = Some("detach_audio");
                             }
                         }
+                        if icon_menu_row(ui, Icon::Text, "Rename clip...", "") {
+                            act = Some("rename");
+                        }
                         if icon_menu_row(ui, Icon::Media, "Replace clip...", "") {
                             act = Some("replace");
                         }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Label colour").size(10.0).color(text_3()).strong());
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            let cols: [(u8, Color32); 9] = [
+                                (8, Color32::from_rgb(126, 126, 132)),
+                                (1, Color32::from_rgb(239, 68, 68)),
+                                (2, Color32::from_rgb(249, 115, 22)),
+                                (3, Color32::from_rgb(234, 179, 8)),
+                                (4, Color32::from_rgb(34, 197, 94)),
+                                (5, Color32::from_rgb(59, 130, 246)),
+                                (6, Color32::from_rgb(168, 85, 247)),
+                                (7, Color32::from_rgb(236, 72, 153)),
+                                (0, shade(44, 44, 46)),
+                            ];
+                            for (c, col) in cols {
+                                let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                                let p = ui.painter_at(r);
+                                rr_fill(&p, r, 4.0, col);
+                                if clip.color == c {
+                                    rr_stroke(&p, r, 4.0, Stroke::new(2.0_f32, text()));
+                                } else if c == 0 {
+                                    p.line_segment([r.left_center() + Vec2::new(3.0, 3.0), r.right_center() + Vec2::new(-3.0, 3.0)], Stroke::new(1.4_f32, text_3()));
+                                }
+                                if resp.clicked() {
+                                    color_act = Some(c);
+                                }
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                            }
+                        });
                         if icon_menu_row(ui, Icon::Trash, "Delete", "Del") {
                             act = Some("delete");
                         }
                     });
             });
-        if let Some(a) = act {
+        if let Some(c) = color_act {
+            self.set_clip_color(clip_id, c);
+            self.clip_menu = None;
+            self.status = match c {
+                0 => "Clip label cleared".into(),
+                1 => "Clip label: red".into(),
+                2 => "Clip label: orange".into(),
+                3 => "Clip label: yellow".into(),
+                4 => "Clip label: green".into(),
+                5 => "Clip label: blue".into(),
+                6 => "Clip label: purple".into(),
+                7 => "Clip label: pink".into(),
+                _ => "Clip label: grey".into(),
+            };
+        } else if let Some(a) = act {
             self.clip_menu = None;
             match a {
                 "split" => {
@@ -266,6 +316,11 @@ impl DogCutApp {
                 "copy_settings" => self.copy_clip_settings(clip_id),
                 "paste_settings" => self.paste_clip_settings(clip_id),
                 "detach_audio" => self.extract_audio_from_clip(clip_id),
+                "rename" => {
+                    self.selected_clip = Some(clip_id);
+                    self.clip_name_buf = clip.name.clone();
+                    self.renaming_clip = Some(clip_id);
+                }
                 "replace" => {
                     self.selected_clip = Some(clip_id);
                     self.replace_clip_dialog(clip_id);
@@ -454,6 +509,46 @@ impl DogCutApp {
         }
     }
 
+    /// 0.4.14 small rename window for one clip. The new name shows on the
+    /// timeline and at the top of the inspector.
+    pub(crate) fn clip_rename_window(&mut self, ctx: &egui::Context) {
+        let Some(cid) = self.renaming_clip else { return };
+        if self.project.clip(cid).is_none() {
+            self.renaming_clip = None;
+            return;
+        }
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Rename clip")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("New clip name. Leave it empty to use the media file name.").size(11.0).color(text_3()));
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.clip_name_buf).hint_text("Clip name").desired_width(300.0));
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    save = true;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, "Save name").clicked() {
+                        save = true;
+                    }
+                    if ghost_button(ui, "Cancel", false).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if save {
+            self.apply_clip_rename(cid);
+        } else if cancel || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.renaming_clip = None;
+        }
+    }
+
     fn draw_timeline(&mut self, ui: &mut Ui) {
         let project = self.project.clone();
         let avail = ui.available_size();
@@ -483,12 +578,20 @@ impl DogCutApp {
         }
 
         let display = self.display_tracks();
-        let row_pitch = TRACK_H + TRACK_GAP;
-        // One extra lane at the top for text, captions and stickers, then the
-        // video tracks (overlay track above main track) and audio tracks.
+        // 0.4.14 each track can be taller or shorter; 0 means the normal height.
+        let heights: Vec<f32> = display
+            .iter()
+            .map(|&ti| {
+                self.project
+                    .tracks
+                    .get(ti)
+                    .map(|t| if t.height > 0.0 { t.height.clamp(40.0, 170.0) } else { TRACK_H })
+                    .unwrap_or(TRACK_H)
+            })
+            .collect();
         let total_rows = display.len() + 1;
         let tracks_view_h = (height - RULER_H - 10.0).max(40.0);
-        let total_tracks_h = total_rows as f32 * row_pitch - TRACK_GAP;
+        let total_tracks_h = TRACK_H + heights.iter().map(|h| h + TRACK_GAP).sum::<f32>();
         let max_scroll_y = (total_tracks_h - tracks_view_h + 12.0).max(0.0);
         let total = self.total_duration();
         let content_span = (total as f32 + 10.0) * self.zoom;
@@ -514,6 +617,14 @@ impl DogCutApp {
         }
 
         let tracks_top = area.top() + RULER_H + 4.0 - self.scroll_y;
+        // Top of every displayed track row, after the fixed overlay row.
+        let mut row_ys: Vec<f32> = Vec::with_capacity(heights.len());
+        let mut cy = tracks_top + TRACK_H + TRACK_GAP;
+        for h in &heights {
+            row_ys.push(cy);
+            cy += *h + TRACK_GAP;
+        }
+        let _ = total_rows;
         let content_painter = painter.with_clip_rect(content);
         let lane_painter = ui.painter_at(content);
 
@@ -627,6 +738,7 @@ impl DogCutApp {
         let mut hits: Vec<ClipHit> = Vec::new();
         let mut overlay_hits: Vec<(u64, Rect)> = Vec::new();
         let mut track_btn_hits: Vec<(usize, u8, Rect)> = Vec::new();
+        let mut track_edge_hits: Vec<(usize, Rect)> = Vec::new();
         let min_clip_width = 2.0f32;
         let header_clip = Rect::from_min_max(
             Pos2::new(area.left(), area.top() + RULER_H),
@@ -742,8 +854,9 @@ impl DogCutApp {
 
         // --- Video and audio tracks ---
         for (di, &ti) in display.iter().enumerate() {
-            let y = tracks_top + (di as f32 + 1.0) * row_pitch;
-            if y + TRACK_H < area.top() + RULER_H || y > area.bottom() + 4.0 {
+            let th = heights.get(di).copied().unwrap_or(TRACK_H);
+            let y = row_ys.get(di).copied().unwrap_or(tracks_top + TRACK_H + TRACK_GAP);
+            if y + th < area.top() + RULER_H || y > area.bottom() + 4.0 {
                 continue;
             }
             let Some(track) = project.tracks.get(ti) else { continue };
@@ -756,7 +869,7 @@ impl DogCutApp {
             };
 
             // Track header.
-            let header = Rect::from_min_size(Pos2::new(area.left() + 2.0, y), Vec2::new(HEADER_W - 8.0, TRACK_H));
+            let header = Rect::from_min_size(Pos2::new(area.left() + 2.0, y), Vec2::new(HEADER_W - 8.0, th));
             rr_fill(&hp, header, 5.0, shade(28, 28, 30));
             rr_stroke(&hp, header, 5.0, Stroke::new(1.0_f32, border_soft()));
             hp.text(
@@ -803,12 +916,20 @@ impl DogCutApp {
             }
 
             // Lane background (flat lane, no square corners over the card).
-            let lane = Rect::from_min_size(Pos2::new(content_left, y), Vec2::new(content_w, TRACK_H));
+            let lane = Rect::from_min_size(Pos2::new(content_left, y), Vec2::new(content_w, th));
             lane_painter.rect_filled(lane, Rounding::ZERO, shade(23, 23, 24));
             lane_painter.line_segment(
                 [Pos2::new(lane.left(), lane.bottom()), Pos2::new(lane.right(), lane.bottom())],
                 Stroke::new(1.0_f32, border_soft()),
             );
+            // 0.4.14 bottom edge grip: drag to change this track's height.
+            let edge = Rect::from_min_size(Pos2::new(area.left() + 2.0, y + th - 4.0), Vec2::new(area.right() - area.left() - 6.0, 8.0));
+            track_edge_hits.push((ti, edge));
+            if edge.contains(mouse) && self.track_resize.is_none() && self.drag.is_none() {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+                let hx = area.left() + HEADER_W - 18.0;
+                painter.line_segment([Pos2::new(hx, y + th - 0.5), Pos2::new(hx + 18.0, y + th - 0.5)], Stroke::new(2.0_f32, text_3()));
+            }
 
             // Clips.
             for clip in &track.clips {
@@ -818,10 +939,21 @@ impl DogCutApp {
                 if x1 < content_left || x0 > content_right - 4.0 {
                     continue;
                 }
-                let rect = Rect::from_min_max(Pos2::new(x0, y + 3.0), Pos2::new(x1, y + TRACK_H - 3.0));
+                let rect = Rect::from_min_max(Pos2::new(x0, y + 3.0), Pos2::new(x1, y + th - 3.0));
                 let selected = self.selected_clip == Some(clip.id);
                 let top = if selected { shade(78, 78, 80) } else { shade(52, 52, 54) };
                 let bottom = if selected { shade(46, 46, 48) } else { shade(32, 32, 34) };
+                let label_rgb: Option<[u8; 3]> = match clip.color {
+                    1 => Some([239, 68, 68]),
+                    2 => Some([249, 115, 22]),
+                    3 => Some([234, 179, 8]),
+                    4 => Some([34, 197, 94]),
+                    5 => Some([59, 130, 246]),
+                    6 => Some([168, 85, 247]),
+                    7 => Some([236, 72, 153]),
+                    8 => Some([126, 126, 132]),
+                    _ => None,
+                };
                 // Rounded clip card: gradient and thumbnails stay inside the
                 // rounded corners.
                 rr_gradient(&content_painter, rect, 4.0, top, bottom);
@@ -865,15 +997,31 @@ impl DogCutApp {
                         k += 1;
                     }
                 }
+                // 0.4.14 colour label drawn on the clip body and trim handles.
+                if let Some(c) = label_rgb {
+                    let col = Color32::from_rgb(c[0], c[1], c[2]);
+                    rr_fill(&content_painter, rect, 4.0, Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 58));
+                    if rect.width() > 8.0 {
+                        let lh = Rect::from_min_size(Pos2::new(rect.left() + 2.0, rect.top() + 2.0), Vec2::new((rect.width() - 4.0).max(2.0), 3.5));
+                        rr_fill(&content_painter, lh, 1.5, col);
+                        let ll = Rect::from_center_size(Pos2::new(rect.left() + 3.0, rect.center().y), Vec2::new(3.5, (rect.height() - 8.0).max(6.0)));
+                        let lr = Rect::from_center_size(Pos2::new(rect.right() - 3.0, rect.center().y), Vec2::new(3.5, (rect.height() - 8.0).max(6.0)));
+                        rr_fill(&content_painter, ll, 1.5, col);
+                        rr_fill(&content_painter, lr, 1.5, col);
+                    }
+                }
                 rr_stroke(
                     &content_painter,
                     rect,
                     4.0,
-                    Stroke::new(if selected { 1.6 } else { 1.0_f32 }, if selected { text() } else { shade(74, 74, 76) }),
+                    Stroke::new(
+                        if selected { 1.6 } else { 1.0_f32 },
+                        if selected { text() } else { match label_rgb { Some(c) => Color32::from_rgb(c[0], c[1], c[2]), None => shade(74, 74, 76) } },
+                    ),
                 );
                 // Visible trim grips on the selected clip.
                 if selected && rect.width() > EDGE * 2.0 + 6.0 {
-                    let grip_col = shade(235, 235, 235);
+                    let grip_col = match label_rgb { Some(c) => Color32::from_rgb(c[0].saturating_add(40), c[1].saturating_add(40), c[2].saturating_add(40)), None => shade(235, 235, 235) };
                     let gl = Rect::from_center_size(Pos2::new(rect.left() + 3.0, rect.center().y), Vec2::new(2.5, rect.height() - 14.0));
                     let gr = Rect::from_center_size(Pos2::new(rect.right() - 3.0, rect.center().y), Vec2::new(2.5, rect.height() - 14.0));
                     rr_fill(&content_painter, gl, 1.2, grip_col);
@@ -884,12 +1032,14 @@ impl DogCutApp {
                     .asset(clip.asset_id)
                     .map(|a| a.name.clone())
                     .unwrap_or_else(|| "Clip".into());
+                // 0.4.14 custom clip name shows on the clip, else media name.
+                let shown_name = if clip.name.trim().is_empty() { asset_name } else { clip.name.clone() };
                 if w > 54.0 {
                     let cpx = content_painter.with_clip_rect(rect.intersect(content).shrink(1.0));
                     cpx.text(
                         Pos2::new(rect.left() + 7.0, rect.top() + 8.0),
                         Align2::LEFT_CENTER,
-                        truncate_name(&asset_name, ((w - 14.0) / 6.2).max(3.0) as usize),
+                        truncate_name(&shown_name, ((w - 14.0) / 6.2).max(3.0) as usize),
                         FontId::new(10.5, egui::FontFamily::Proportional),
                         text(),
                     );
@@ -1049,13 +1199,13 @@ impl DogCutApp {
                                 let half = (j.dur * 0.5) * self.zoom;
                                 let band = Rect::from_min_max(
                                     Pos2::new((jx - half).max(content_left), y + 4.0),
-                                    Pos2::new((jx + half).min(content_right), y + TRACK_H - 4.0),
+                                    Pos2::new((jx + half).min(content_right), y + th - 4.0),
                                 );
                                 if band.width() > 2.0 {
                                     rr_fill(&content_painter, band, 3.0, Color32::from_white_alpha(34));
                                 }
                             }
-                            let near = (mouse.x - jx).abs() < 11.0 && mouse.y >= y && mouse.y <= y + TRACK_H;
+                            let near = (mouse.x - jx).abs() < 11.0 && mouse.y >= y && mouse.y <= y + th;
                             if let Some(j) = jdef {
                                 // Marker: a light diamond at the cut with the duration.
                                 let c = Pos2::new(jx, y + 11.0);
@@ -1079,7 +1229,7 @@ impl DogCutApp {
                                 let c = Pos2::new(jx, rect.bottom() - 2.0);
                                 let br = 8.5;
                                 let above = !content_painter.clip_rect().contains(c);
-                                let c = if above { Pos2::new(jx, y + TRACK_H * 0.5) } else { c };
+                                let c = if above { Pos2::new(jx, y + th * 0.5) } else { c };
                                 content_painter.circle_filled(c, br, shade(246, 246, 246));
                                 content_painter.circle_stroke(c, br, Stroke::new(1.0_f32, shade(24, 24, 24)));
                                 let plus = if jdef.is_some() { 0.0 } else { 1.0 };
@@ -1089,7 +1239,7 @@ impl DogCutApp {
                                 join_btn_hits.push((clip.id, Rect::from_center_size(c, Vec2::splat(22.0))));
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 content_painter.text(
-                                    Pos2::new(jx + 13.0, y + TRACK_H * 0.5),
+                                    Pos2::new(jx + 13.0, y + th * 0.5),
                                     Align2::LEFT_CENTER,
                                     match jdef {
                                         Some(j) => format!("{} {:.1}s", dogcut_core::transitions::trans_name(j.kind), j.dur),
@@ -1123,7 +1273,7 @@ impl DogCutApp {
 
         // Empty state hint.
         if project.tracks.iter().all(|t| t.clips.is_empty()) && project.overlays.is_empty() {
-            let hint_y = tracks_top + TRACK_H * 0.5 + row_pitch;
+            let hint_y = tracks_top + TRACK_H * 0.5 + (TRACK_H + TRACK_GAP);
             if hint_y > area.top() + RULER_H && hint_y < area.bottom() - 10.0 {
                 lane_painter.text(
                     Pos2::new(content_left + 22.0, hint_y),
@@ -1163,6 +1313,38 @@ impl DogCutApp {
         self.join_drop_rects = join_btn_hits.iter().map(|(cid, r)| (*cid, r.expand(18.0))).collect();
         let pressed = ui.input(|i| i.pointer.primary_pressed());
         let down = ui.input(|i| i.pointer.primary_down());
+        let double_click = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        // 0.4.14 drag a track bottom edge to resize it. Release commits the new height.
+        if let Some((ti, start_y, start_h)) = self.track_resize {
+            if down {
+                if let Some(p) = pointer {
+                    if let Some(t) = self.project.tracks.get_mut(ti) {
+                        t.height = (start_h + (p.y - start_y)).clamp(40.0, 170.0);
+                    }
+                }
+            } else {
+                self.track_resize = None;
+                self.after_clip_live_edit();
+                let h = self.project.tracks.get(ti).map(|t| t.height).unwrap_or(TRACK_H);
+                self.status = format!("Track height: {:.0} px. Double-click the edge to reset.", h);
+            }
+        }
+        // 0.4.14 double-click a track edge to reset its height.
+        if double_click {
+            if let Some(p) = pointer {
+                if let Some(&(ti, _)) = track_edge_hits.iter().find(|(_, r)| r.contains(p)) {
+                    if self.project.tracks.get(ti).map(|t| t.height > 0.0).unwrap_or(false) {
+                        self.push_undo();
+                        if let Some(t) = self.project.tracks.get_mut(ti) {
+                            t.height = 0.0;
+                        }
+                        self.after_clip_live_edit();
+                        self.status = "Track height reset".into();
+                    }
+                    self.track_resize = None;
+                }
+            }
+        }
 
         // Right-click a clip to open its quick menu (split, copy, paste,
         // duplicate, mute, delete).
@@ -1220,7 +1402,20 @@ impl DogCutApp {
         if pressed {
             if let Some(pos) = pointer {
                 if area.contains(pos) {
-                    if let Some(&(mi, _)) = marker_hits.iter().find(|(_, r)| r.contains(pos)) {
+                    if double_click {
+                        // Handled above: a double-click resets track height.
+                    } else if let Some(&(ti, _)) = track_edge_hits.iter().find(|(_, r)| r.contains(pos)) {
+                        self.pause();
+                        self.push_undo();
+                        let cur_h = self.project.tracks.get(ti).map(|t| if t.height > 0.0 { t.height } else { TRACK_H }).unwrap_or(TRACK_H);
+                        self.track_resize = Some((ti, pos.y, cur_h));
+                        self.drag = None;
+                        self.overlay_drag = None;
+                        self.scrub = false;
+                        self.marquee = None;
+                        self.clip_menu = None;
+                        self.overlay_menu = None;
+                    } else if let Some(&(mi, _)) = marker_hits.iter().find(|(_, r)| r.contains(pos)) {
                         self.pause();
                         if let Some(&mt) = self.project.markers.get(mi) {
                             self.playhead = mt.clamp(0.0, self.total_duration().max(mt));
@@ -1481,7 +1676,8 @@ impl DogCutApp {
                 self.drag = None;
                 self.drag_changed = false;
             } else if let Some(pos) = pointer {
-                self.apply_drag(&drag, pos, &display, tracks_top + row_pitch, content_left);
+                let first_track_top = row_ys.first().copied().unwrap_or(tracks_top + TRACK_H + TRACK_GAP);
+                self.apply_drag(&drag, pos, &display, first_track_top, content_left);
                 match drag.mode {
                     DragMode::Move => ui.ctx().set_cursor_icon(CursorIcon::Grabbing),
                     DragMode::TrimLeft | DragMode::TrimRight | DragMode::FadeIn | DragMode::FadeOut | DragMode::Keyframe => {
@@ -1658,7 +1854,19 @@ impl DogCutApp {
                 start = start.max(0.0);
 
                 // Pick the lane under the pointer if it can hold this clip.
-                let target_lane = ((pos.y - tracks_top) / (TRACK_H + TRACK_GAP)).floor() as isize;
+                // `tracks_top` is the top of the first displayed track row.
+                // Map the pointer to a row with the current per-track heights.
+                let rel_y = pos.y - tracks_top;
+                let mut target_lane: isize = -1;
+                let mut lane_y = 0.0f32;
+                for (di, &ti) in display.iter().enumerate() {
+                    let h = self.project.tracks.get(ti).map(|t| if t.height > 0.0 { t.height.clamp(40.0, 170.0) } else { TRACK_H }).unwrap_or(TRACK_H);
+                    if rel_y >= lane_y && rel_y < lane_y + h + TRACK_GAP * 0.5 {
+                        target_lane = di as isize;
+                        break;
+                    }
+                    lane_y += h + TRACK_GAP;
+                }
                 let mut target_ti = cur_ti;
                 if target_lane >= 0 && (target_lane as usize) < display.len() {
                     let candidate = display[target_lane as usize];

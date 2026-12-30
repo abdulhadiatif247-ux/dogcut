@@ -302,6 +302,13 @@ pub struct Clip {
     /// 0.4.13 colour curves for All, Red, Green and Blue.
     #[serde(default = "default_color_curves")]
     pub color_curves: [[[f32; 2]; 3]; 4],
+    /// 0.4.14 clip label name (empty = asset name).
+    #[serde(default)]
+    pub name: String,
+    /// 0.4.14 CapCut colour label: 0 none, 1 red, 2 orange, 3 yellow,
+    /// 4 green, 5 blue, 6 purple, 7 pink, 8 grey.
+    #[serde(default)]
+    pub color: u8,
     /// 0.3.2 speed curve: 0 constant, 1 montage, 2 hero, 3 bullet time,
     /// 4 jump cut, 5 custom ramp.
     #[serde(default)]
@@ -828,6 +835,9 @@ pub struct Track {
     /// 0.4.10 mixer strip volume 0..2 (1 = normal).
     #[serde(default = "default_unit")]
     pub volume: f32,
+    /// 0.4.14 track height in pixels. 0 uses the normal height.
+    #[serde(default)]
+    pub height: f32,
 }
 
 fn default_unit() -> f32 {
@@ -939,6 +949,7 @@ impl Project {
             muted: false,
             solo: false,
             volume: 1.0,
+            height: 0.0,
         });
         self.tracks.len() - 1
     }
@@ -1165,6 +1176,8 @@ impl Project {
             adjust_sharpen: 0.0,
             adjust_vignette: 0.0,
             color_curves: default_color_curves(),
+            name: String::new(),
+            color: 0,
             speed_curve: 0,
             speed_ramp: 0.0,
             speed_points: Vec::new(),

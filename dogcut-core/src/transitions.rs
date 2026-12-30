@@ -1078,7 +1078,7 @@ mod tests {
             key_tolerance: 0.35, key_feather: 0.15, key_spill: 0.6, rotation: 0.0, opacity: 1.0, blend: 0,
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,
             mask_feather: 0.0, mask_rot: 0.0, mask_invert: false, adjust_exposure: 0.0, adjust_highlights: 0.0,
-            adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0, color_curves: crate::model::default_color_curves(),
+            adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0, color_curves: crate::model::default_color_curves(), name: String::new(), color: 0,
             speed_curve: 0, speed_ramp: 0.0, speed_points: Vec::new(), pitch_speed: false, eq_mid: 0.0, normalize: false, layout_cell: [0.0; 4], stabilize: 0.0, sharpen: 0.0, audio_fade_in: 0.0, audio_fade_out: 0.0,
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
@@ -1092,7 +1092,7 @@ mod tests {
             key_tolerance: 0.35, key_feather: 0.15, key_spill: 0.6, rotation: 0.0, opacity: 1.0, blend: 0,
             key_shrink: 0.0, mask_shape: 0, mask_x: 0.5, mask_y: 0.5, mask_w: 0.5, mask_h: 0.5,
             mask_feather: 0.0, mask_rot: 0.0, mask_invert: false, adjust_exposure: 0.0, adjust_highlights: 0.0,
-            adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0, color_curves: crate::model::default_color_curves(),
+            adjust_shadows: 0.0, adjust_temp: 0.0, adjust_tint: 0.0, adjust_sharpen: 0.0, adjust_vignette: 0.0, color_curves: crate::model::default_color_curves(), name: String::new(), color: 0,
             speed_curve: 0, speed_ramp: 0.0, speed_points: Vec::new(), pitch_speed: false, eq_mid: 0.0, normalize: false, layout_cell: [0.0; 4], stabilize: 0.0, sharpen: 0.0, audio_fade_in: 0.0, audio_fade_out: 0.0,
             nr_amount: 0.0, voice_boost: 0.0, bass: 0.0, treble: 0.0, reverb: 0.0, muted: false,
             anim_in: 0, anim_out: 0, anim_loop: 0, anim_dur_in: 0.8, anim_dur_out: 0.8, anim_dur_loop: 2.0,
@@ -1118,6 +1118,7 @@ mod tests {
             muted: false,
             solo: false,
             volume: 1.0,
+            height: 0.0,
         };
     }
 }

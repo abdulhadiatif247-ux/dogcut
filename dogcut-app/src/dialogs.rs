@@ -1,21 +1,12 @@
 use crate::app::{draw_drop_overlay, truncate_name, DogCutApp, MEM_TARGET_MB};
 use crate::theme::*;
-use dogcut_core::export::{detect_hw_encoder, export_frame_png, ExportOptions, HwEncoder};
+use dogcut_core::export::{export_frame_png, HwEncoder};
 use crate::icons::{icon_button, Icon};
 use eframe::egui::{
-    self, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2,
+    self, Align, Align2, Color32, Frame, Layout, Margin, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, Vec2,
 };
 #[cfg(not(windows))]
 use crate::rfd;
-
-/// H.264 quality for the three export choices: 0 High, 1 Standard, 2 Small file.
-fn export_crf(quality: u8) -> u8 {
-    match quality {
-        1 => 20,
-        2 => 24,
-        _ => 16,
-    }
-}
 
 impl DogCutApp {
     pub(crate) fn performance_window(&mut self, ctx: &egui::Context) {
@@ -110,13 +101,13 @@ impl DogCutApp {
         if !self.show_export {
             return;
         }
-        // Check for a real hardware encoder once, in the background.
-        if self.hw_encoder.is_none() && self.hw_probe_rx.is_none() {
+        // Check which encoders this PC supports once, in the background.
+        if self.hw_supported.is_empty() && self.hw_probe_rx.is_none() {
             let (tx, rx) = std::sync::mpsc::channel();
             self.hw_probe_rx = Some(rx);
             let tools = self.tools.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(detect_hw_encoder(&tools));
+                let _ = tx.send(dogcut_core::export::supported_encoders(&tools));
             });
         }
         let mut open = self.show_export;
@@ -185,47 +176,70 @@ impl DogCutApp {
                             .color(text_2()),
                     );
                     ui.add_space(8.0);
-                    section_label(ui, "Resolution");
+                    section_label(ui, "Preset");
                     ui.horizontal_wrapped(|ui| {
-                        if chip_button(ui, &format!("Source  {} x {}", self.project.width, self.project.height), self.export_size == 0).clicked() {
-                            self.export_size = 0;
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        for (i, p) in dogcut_core::export::NAMED_PRESETS.iter().enumerate() {
+                            let on = self.export_preset == i as u8 && self.preset_sel.is_none();
+                            if chip_button(ui, p.name, on).clicked() {
+                                self.apply_named_export_preset(i as u8);
+                            }
                         }
-                        let (aw, ah) = DogCutApp::export_size_for(&self.project, 1);
-                        if chip_button(ui, &format!("1080p  {aw} x {ah}"), self.export_size == 1).clicked() {
-                            self.export_size = 1;
-                        }
-                        let (bw, bh) = DogCutApp::export_size_for(&self.project, 2);
-                        if chip_button(ui, &format!("720p  {bw} x {bh}"), self.export_size == 2).clicked() {
-                            self.export_size = 2;
+                        if chip_button(ui, "Custom", self.export_preset == 4 && self.preset_sel.is_none()).clicked() {
+                            self.apply_named_export_preset(255);
+                            self.export_preset = 4;
                         }
                     });
-                    ui.add_space(6.0);
-                    section_label(ui, "Frame rate");
+                    if !self.export_presets.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                            for i in 0..self.export_presets.len() {
+                                let name = self.export_presets[i].name.clone();
+                                if chip_button(ui, &name, self.preset_sel == Some(i)).clicked() {
+                                    self.apply_saved_export_preset(i);
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Width").size(11.0).color(text_3()));
+                        ui.add(egui::DragValue::new(&mut self.export_w).range(64..=7680).speed(8.0));
+                        ui.label(egui::RichText::new("Height").size(11.0).color(text_3()));
+                        ui.add(egui::DragValue::new(&mut self.export_h).range(64..=4320).speed(8.0));
+                        ui.label(egui::RichText::new("FPS").size(11.0).color(text_3()));
+                        ui.add(egui::DragValue::new(&mut self.export_fps_val).range(1..=120).speed(1.0));
+                    });
+                    ui.add_space(4.0);
+                    section_label(ui, "Quality and bitrate");
+                    ui.add(egui::Slider::new(&mut self.export_bitrate, 0.0..=80.0).step_by(0.5).text("Mbps target (0 = CRF only)"));
+                    ui.add(egui::Slider::new(&mut self.export_crf, 10..=34).text("CRF quality (lower is better)"));
+                    ui.add_space(4.0);
+                    section_label(ui, "Encoder");
                     ui.horizontal_wrapped(|ui| {
-                        if chip_button(ui, &format!("Source  {} fps", self.project.fps), self.export_fps == 0).clicked() {
-                            self.export_fps = 0;
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        if chip_button(ui, "Auto", self.export_encoder == HwEncoder::Auto).clicked() {
+                            self.export_encoder = HwEncoder::Auto;
                         }
-                        if chip_button(ui, "30 fps", self.export_fps == 1).clicked() {
-                            self.export_fps = 1;
-                        }
-                        if chip_button(ui, "60 fps", self.export_fps == 2).clicked() {
-                            self.export_fps = 2;
+                        for &e in &self.hw_supported {
+                            if chip_button(ui, e.label(), self.export_encoder == e).clicked() {
+                                self.export_encoder = e;
+                            }
                         }
                     });
-                    ui.add_space(6.0);
-                    section_label(ui, "Quality");
-                    ui.horizontal_wrapped(|ui| {
-                        if chip_button(ui, "High  CRF 16", self.export_quality == 0).clicked() {
-                            self.export_quality = 0;
+                    let hw_found = self.hw_supported.iter().any(|e| e.is_hw());
+                    let enc_text = if self.hw_supported.is_empty() {
+                        "Checking this PC for encoders...".to_string()
+                    } else {
+                        let names: Vec<&str> = self.hw_supported.iter().map(|e| e.label()).collect();
+                        if hw_found {
+                            format!("This PC supports: Auto, {}. No other encoders are listed.", names.join(", "))
+                        } else {
+                            format!("This PC supports: Auto, {}. No hardware encoder found on this PC, so software only.", names.join(", "))
                         }
-                        if chip_button(ui, "Standard  CRF 20", self.export_quality == 1).clicked() {
-                            self.export_quality = 1;
-                        }
-                        if chip_button(ui, "Small file  CRF 24", self.export_quality == 2).clicked() {
-                            self.export_quality = 2;
-                        }
-                    });
-                    ui.add_space(6.0);
+                    };
+                    ui.label(egui::RichText::new(enc_text).size(10.5).color(text_3()));
+                    ui.add_space(4.0);
                     section_label(ui, "Export speed");
                     ui.horizontal_wrapped(|ui| {
                         for (i, name) in [(0u8, "Fast"), (1, "Balanced"), (2, "Best")] {
@@ -234,26 +248,41 @@ impl DogCutApp {
                             }
                         }
                     });
-                    let enc_text = match self.hw_encoder {
-                        Some(HwEncoder::Cpu) => "CPU (x264) - no hardware encoder found".to_string(),
-                        Some(e) => format!("{} hardware (auto-picked)", e.label()),
-                        None => "checking hardware...".to_string(),
-                    };
-                    ui.label(egui::RichText::new(format!("Encoder: {enc_text}")).size(11.0).color(text_2()));
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(egui::TextEdit::singleline(&mut self.preset_name_buf).hint_text("Preset name").desired_width(180.0));
+                        let _ = resp;
+                        if ghost_button(ui, "Save preset", false).on_hover_text("Save these size, frame rate, bitrate, CRF and encoder values as a custom preset").clicked() {
+                            self.save_export_preset();
+                        }
+                    });
+                    if let Some(i) = self.preset_sel {
+                        if ghost_button(ui, "Delete saved preset", false).clicked() {
+                            self.delete_export_preset(i);
+                        }
+                    }
+                    ui.add_space(6.0);
                     divider(ui);
                     ui.add_space(6.0);
                     let total = self.total_duration();
-                    let crf = export_crf(self.export_quality);
-                    let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
-                    let fps = match self.export_fps {
-                        0 => self.project.fps,
-                        1 => 30,
-                        _ => 60,
+                    let (w, h) = (self.export_w.max(64), self.export_h.max(64));
+                    let fps = self.export_fps_val.max(1);
+                    let opts_preview = self.current_export_options();
+                    let est = dogcut_core::export::estimate_size_mb(&opts_preview, total);
+                    let enc_name = if self.export_encoder == HwEncoder::Auto {
+                        match self.hw_encoder {
+                            Some(HwEncoder::Cpu) => "Auto (CPU x264)".to_string(),
+                            Some(e) => format!("Auto ({})", e.label()),
+                            None => "Auto (checking...)".to_string(),
+                        }
+                    } else {
+                        self.export_encoder.label().to_string()
                     };
                     ui.label(egui::RichText::new(format!("Length: {}", format_time(total))).size(12.0).color(text_2()));
-                    ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, H.264 CRF {crf}, AAC 192k, MP4.")).size(11.5).color(text_3()));
-                    ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_text}.", dogcut_core::export::speed_name(self.export_speed))).size(11.5).color(text_3()));
+                    let br_text = if self.export_bitrate > 0.05 { format!("{:.1} Mbps target", self.export_bitrate) } else { format!("CRF {}", self.export_crf) };
+                    ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, {br_text}, CRF {}, AAC 192k, MP4.", self.export_crf)).size(11.5).color(text_3()));
+                    ui.label(egui::RichText::new(format!("Estimated file size: {est:.1} MB")).size(12.0).strong().color(text()));
+                    ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_name}.", dogcut_core::export::speed_name(self.export_speed))).size(11.5).color(text_3()));
                     ui.label(egui::RichText::new("Source is the original file size and frame rate. No scaling when it matches.").size(10.5).color(text_3()));
                     ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
                     ui.add_space(8.0);
@@ -344,22 +373,10 @@ impl DogCutApp {
             self.show_export = true;
         }
         if export_clicked {
-            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
-            let fps = match self.export_fps {
-                0 => self.project.fps,
-                1 => 30,
-                _ => 60,
-            };
-            let mut opts = ExportOptions::source(w, h, fps);
-            opts.crf = export_crf(self.export_quality);
-            opts.speed = self.export_speed;
-            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
+            let opts = self.current_export_options();
+            let (w, h) = (opts.width, opts.height);
             let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
-            let default_name = if self.export_size == 0 {
-                format!("{base}.mp4")
-            } else {
-                format!("{base}_{}p.mp4", h.min(w))
-            };
+            let default_name = format!("{base}_{}p.mp4", h.min(w));
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("MP4 video", &["mp4"])
                 .set_file_name(&default_name)
@@ -390,16 +407,7 @@ impl DogCutApp {
             }
         }
         if export_mp3 {
-            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
-            let fps = match self.export_fps {
-                0 => self.project.fps,
-                1 => 30,
-                _ => 60,
-            };
-            let mut opts = ExportOptions::source(w, h, fps);
-            opts.crf = export_crf(self.export_quality);
-            opts.speed = self.export_speed;
-            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
+            let opts = self.current_export_options();
             let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("MP3 audio", &["mp3"])
@@ -414,21 +422,110 @@ impl DogCutApp {
             }
         }
         if export_batch {
-            let (w, h) = DogCutApp::export_size_for(&self.project, self.export_size);
-            let fps = match self.export_fps {
-                0 => self.project.fps,
-                1 => 30,
-                _ => 60,
-            };
-            let mut opts = ExportOptions::source(w, h, fps);
-            opts.crf = export_crf(self.export_quality);
-            opts.speed = self.export_speed;
-            opts.encoder = self.hw_encoder.unwrap_or(HwEncoder::Auto);
+            let opts = self.current_export_options();
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                 self.start_batch_export(opts, folder);
             }
         }
         self.show_export = open;
+    }
+
+    /// 0.4.14 Missing media window. It is a normal window, not a modal, so
+    /// the rest of the project still works while it is open.
+    pub(crate) fn relink_window(&mut self, ctx: &egui::Context) {
+        if !self.show_relink {
+            return;
+        }
+        let mut open = self.show_relink;
+        let missing = self.relink_list.clone();
+        let note = self.relink_note.clone();
+        let assets: Vec<dogcut_core::model::Asset> = missing
+            .iter()
+            .filter_map(|&id| self.project.asset(id).cloned())
+            .collect();
+        let mut locate: Option<u64> = None;
+        let mut locate_folder: Option<u64> = None;
+        let mut skip: Option<u64> = None;
+        let mut relink_all = false;
+        let mut skip_all = false;
+        let mut close_btn = false;
+        egui::Window::new("Missing media")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .anchor(Align2::CENTER_TOP, [0.0, 62.0])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("{} media file(s) moved or were deleted. Clips are still on the timeline. Locate each file to reconnect it. Trims, effects and keyframes stay.", assets.len())).size(12.0).color(text_2()));
+                ui.add_space(6.0);
+                ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+                    for a in &assets {
+                        Frame::none()
+                            .fill(shade(23, 23, 24))
+                            .stroke(Stroke::new(1.0_f32, border_soft()))
+                            .rounding(Rounding::same(7.0))
+                            .inner_margin(Margin::same(8.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(truncate_name(&a.name, 34)).size(12.0).strong().color(text()));
+                                        ui.label(egui::RichText::new(truncate_name(&a.path.to_string_lossy(), 58)).size(10.0).color(text_3()));
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if chip_button(ui, "Skip", false).clicked() {
+                                            skip = Some(a.id);
+                                        }
+                                        if chip_button(ui, "Locate folder", false).on_hover_text("Pick a folder. DogCut searches it and its subfolders for the same file name").clicked() {
+                                            locate_folder = Some(a.id);
+                                        }
+                                        if chip_button(ui, "Locate", false).on_hover_text("Pick the moved file").clicked() {
+                                            locate = Some(a.id);
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                });
+                if !note.is_empty() {
+                    ui.label(egui::RichText::new(note.clone()).size(11.0).color(text_2()));
+                    ui.add_space(4.0);
+                }
+                ui.horizontal(|ui| {
+                    if !assets.is_empty() && primary_button(ui, "Relink all found").on_hover_text("Search the old folder and the project folder for every missing file").clicked() {
+                        relink_all = true;
+                    }
+                    if !assets.is_empty() && ghost_button(ui, "Skip all", false).clicked() {
+                        skip_all = true;
+                    }
+                    if ghost_button(ui, "Close", false).clicked() {
+                        close_btn = true;
+                    }
+                });
+                ui.label(egui::RichText::new("The project stays usable while this window is open.").size(10.0).color(text_3()));
+            });
+        if let Some(id) = locate {
+            self.relink_locate(id);
+        }
+        if let Some(id) = locate_folder {
+            self.relink_locate_folder(id);
+        }
+        if let Some(id) = skip {
+            self.relink_skip(id);
+        }
+        if relink_all {
+            self.relink_all_found();
+        }
+        if skip_all {
+            self.relink_list.clear();
+            open = false;
+        }
+        if close_btn {
+            open = false;
+        }
+        self.show_relink = open && !self.relink_list.is_empty();
     }
 
     /// 0.4.13 Version history: list of the last 10 manual saves, with time

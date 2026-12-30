@@ -401,3 +401,109 @@ mod version_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+// ---------------------------------------------------------------------------
+// 0.4.14 Missing media relink helpers.
+// ---------------------------------------------------------------------------
+
+/// Asset ids whose media file is not on disk now.
+pub fn missing_asset_ids(project: &Project) -> Vec<u64> {
+    project
+        .assets
+        .iter()
+        .filter(|a| !a.path.is_file())
+        .map(|a| a.id)
+        .collect()
+}
+
+/// Find a file with the same name inside `folder`, including subfolders.
+/// Returns the shallowest match. Stops after a fixed number of folder reads so
+/// a huge drive cannot stall the window.
+pub fn find_file_by_name(folder: &Path, file_name: &str) -> Option<PathBuf> {
+    if file_name.is_empty() || !folder.is_dir() {
+        return None;
+    }
+    let want = file_name.to_ascii_lowercase();
+    let mut queue: std::collections::VecDeque<(PathBuf, u32)> = std::collections::VecDeque::new();
+    queue.push_back((folder.to_path_buf(), 0));
+    let mut seen = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        seen += 1;
+        if seen > 4000 {
+            break;
+        }
+        let mut subdirs = Vec::new();
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if p.is_file() && name.eq_ignore_ascii_case(&want) {
+                return Some(p);
+            }
+            if depth < 8 && p.is_dir() && !name.starts_with('.') {
+                subdirs.push(p);
+            }
+        }
+        subdirs.sort();
+        for d in subdirs {
+            queue.push_back((d, depth + 1));
+        }
+    }
+    None
+}
+
+/// Point one asset at a new file. The asset id stays the same, so every clip,
+/// trim, effect and keyframe that uses it stays connected.
+pub fn relink_asset(project: &mut Project, asset_id: u64, new_path: &Path, fresh: &Asset) -> bool {
+    let Some(asset) = project.assets.iter_mut().find(|a| a.id == asset_id) else {
+        return false;
+    };
+    asset.path = new_path.to_path_buf();
+    asset.name = fresh.name.clone();
+    asset.duration = fresh.duration;
+    asset.width = fresh.width;
+    asset.height = fresh.height;
+    asset.fps = fresh.fps;
+    asset.has_audio = fresh.has_audio;
+    asset.kind = fresh.kind;
+    asset.cache_key = fresh.cache_key.clone();
+    asset.is_image = fresh.is_image;
+    true
+}
+
+#[cfg(test)]
+mod relink_tests {
+    use super::*;
+
+    #[test]
+    fn finds_file_in_subfolder_and_ignores_case() {
+        let base = std::env::temp_dir().join(format!("dogcut-relink-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sub = base.join("a").join("b");
+        std::fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("Holiday Clip.MP4");
+        std::fs::write(&file, b"x").unwrap();
+        let found = find_file_by_name(&base, "holiday clip.mp4");
+        assert_eq!(found.as_deref(), Some(file.as_path()));
+        assert!(find_file_by_name(&base, "nope.mp4").is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+/// 0.4.14 load saved export presets from a JSON file.
+pub fn load_export_presets(path: &Path) -> Vec<crate::export::ExportPreset> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Vec<crate::export::ExportPreset>>(&t).ok())
+        .unwrap_or_default()
+}
+
+/// 0.4.14 save export presets as a JSON file.
+pub fn save_export_presets(path: &Path, list: &[crate::export::ExportPreset]) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(t) = serde_json::to_string_pretty(list) {
+        let _ = std::fs::write(path, t);
+    }
+}

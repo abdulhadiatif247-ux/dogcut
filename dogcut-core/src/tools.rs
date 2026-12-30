@@ -833,3 +833,203 @@ mod custom_curve_tests {
     }
 
 }
+
+// ---------------------------------------------------------------------------
+// 0.4.14 Auto enhance: plain histogram and level math, no models.
+// ---------------------------------------------------------------------------
+
+/// Values set by Auto enhance. All are in the same units as the clip sliders.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AutoEnhance {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub temperature: f32,
+    pub sharpen: f32,
+    /// Linear volume gain for audio clips (1.0 = no change).
+    pub gain: f32,
+    pub has_video: bool,
+    pub has_audio: bool,
+}
+
+/// Raw picture and sound numbers from one analysed clip.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EnhanceStats {
+    pub mean_luma: f32,
+    pub luma_std: f32,
+    pub mean_r: f32,
+    pub mean_b: f32,
+    pub chroma: f32,
+    pub sharpness: f32,
+    pub mean_db: Option<f32>,
+}
+
+/// Turn plain statistics into gentle slider values.
+pub fn enhance_from_stats(s: &EnhanceStats, has_video: bool, has_audio: bool) -> AutoEnhance {
+    let mut out = AutoEnhance { contrast: 1.0, saturation: 1.0, gain: 1.0, has_video, has_audio, ..Default::default() };
+    if has_video {
+        out.brightness = ((0.48 - s.mean_luma) * 0.85).clamp(-0.30, 0.30);
+        out.contrast = (1.0 + (0.20 - s.luma_std) * 1.20).clamp(0.80, 1.32);
+        out.temperature = (-(s.mean_r - s.mean_b) * 0.85).clamp(-0.35, 0.35);
+        out.saturation = (1.0 + (0.20 - s.chroma) * 1.50).clamp(0.80, 1.40);
+        out.sharpen = ((0.050 - s.sharpness) * 7.0).clamp(0.0, 0.55);
+    }
+    if let Some(db) = s.mean_db {
+        let gain_db = (-14.0 - db).clamp(-12.0, 12.0);
+        out.gain = 10f32.powf(gain_db / 20.0).clamp(0.25, 2.0);
+    }
+    out
+}
+
+/// Statistics from an RGB24 frame. A plain histogram gives brightness and
+/// spread; channel averages give white balance; chroma spread gives
+/// saturation; neighbour differences give sharpness.
+pub fn stats_from_rgb(pixels: &[u8], w: usize, h: usize) -> Option<EnhanceStats> {
+    if w < 2 || h < 2 || pixels.len() < w * h * 3 {
+        return None;
+    }
+    let n = (w * h) as f32;
+    let mut hist = [0u32; 32];
+    let mut sum_r = 0.0f32;
+    let mut sum_b = 0.0f32;
+    let mut sum_y = 0.0f32;
+    let mut sum_y2 = 0.0f32;
+    let mut sum_chroma = 0.0f32;
+    let mut sum_diff = 0.0f32;
+    let mut diffs = 0.0f32;
+    let luma = |x: usize, y: usize| -> f32 {
+        let i = (y * w + x) * 3;
+        (0.299 * pixels[i] as f32 + 0.587 * pixels[i + 1] as f32 + 0.114 * pixels[i + 2] as f32) / 255.0
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 3;
+            let r = pixels[i] as f32 / 255.0;
+            let g = pixels[i + 1] as f32 / 255.0;
+            let b = pixels[i + 2] as f32 / 255.0;
+            let l = 0.299 * r + 0.587 * g + 0.114 * b;
+            sum_r += r;
+            sum_b += b;
+            sum_y += l;
+            sum_y2 += l * l;
+            hist[((l * 31.0).round() as usize).min(31)] += 1;
+            let mx = r.max(g).max(b);
+            let mn = r.min(g).min(b);
+            sum_chroma += mx - mn;
+            if x + 1 < w {
+                sum_diff += (l - luma(x + 1, y)).abs();
+                diffs += 1.0;
+            }
+            if y + 1 < h {
+                sum_diff += (l - luma(x, y + 1)).abs();
+                diffs += 1.0;
+            }
+        }
+    }
+    let _ = hist;
+    let mean_y = sum_y / n;
+    let var = (sum_y2 / n - mean_y * mean_y).max(0.0);
+    Some(EnhanceStats {
+        mean_luma: mean_y,
+        luma_std: var.sqrt(),
+        mean_r: sum_r / n,
+        mean_b: sum_b / n,
+        chroma: sum_chroma / n,
+        sharpness: if diffs > 0.0 { sum_diff / diffs } else { 0.0 },
+        mean_db: None,
+    })
+}
+
+/// Analyse one media file at `time` seconds with FFmpeg and return slider
+/// values. Picture uses one small RGB frame; audio uses a short loudness scan.
+pub fn auto_enhance_asset(
+    tools: &crate::media::MediaTools,
+    path: &std::path::Path,
+    time: f64,
+    want_video: bool,
+    want_audio: bool,
+) -> Result<AutoEnhance, String> {
+    if !path.is_file() {
+        return Err("The media file is missing.".into());
+    }
+    let mut st = EnhanceStats::default();
+    let mut has_video = false;
+    if want_video {
+        let mut cmd = crate::process::hidden_command(&tools.ffmpeg);
+        cmd.args(["-hide_banner", "-v", "error", "-ss", &format!("{time:.3}"), "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", "scale=64:36", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]);
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                let px = out.stdout;
+                if let Some(s) = stats_from_rgb(&px, 64, 36) {
+                    st = s;
+                    has_video = true;
+                }
+            }
+        }
+    }
+    if want_audio {
+        let mut cmd = crate::process::hidden_command(&tools.ffmpeg);
+        cmd.args(["-hide_banner", "-v", "info", "-t", "4", "-i"])
+            .arg(path)
+            .args(["-vn", "-af", "volumedetect", "-f", "null", "-"]);
+        if let Ok(out) = cmd.output() {
+            let text = String::from_utf8_lossy(&out.stderr);
+            for line in text.lines() {
+                if let Some(pos) = line.find("mean_volume:") {
+                    let num = line[pos + "mean_volume:".len()..].split_whitespace().next().unwrap_or("");
+                    if let Ok(db) = num.parse::<f32>() {
+                        st.mean_db = Some(db);
+                    }
+                }
+            }
+        }
+    }
+    Ok(enhance_from_stats(&st, has_video, st.mean_db.is_some()))
+}
+
+#[cfg(test)]
+mod auto_enhance_tests {
+    use super::*;
+
+    #[test]
+    fn auto_enhance_moves_sliders_toward_sensible_values() {
+        // Dark, flat, red, dull picture with poor audio.
+        let s = EnhanceStats {
+            mean_luma: 0.20, luma_std: 0.08, mean_r: 0.45, mean_b: 0.20,
+            chroma: 0.06, sharpness: 0.01, mean_db: Some(-28.0),
+        };
+        let v = enhance_from_stats(&s, true, true);
+        assert!(v.brightness > 0.10, "dark frame needs more brightness: {}", v.brightness);
+        assert!(v.contrast > 1.05, "flat frame needs more contrast: {}", v.contrast);
+        assert!(v.temperature < -0.05, "red frame needs cooling: {}", v.temperature);
+        assert!(v.saturation > 1.05, "dull frame needs more saturation: {}", v.saturation);
+        assert!(v.sharpen > 0.05, "soft frame needs sharpening: {}", v.sharpen);
+        assert!(v.gain > 1.5, "quiet audio needs gain: {}", v.gain);
+        // A bright, busy, neutral clip stays near neutral.
+        let s2 = EnhanceStats {
+            mean_luma: 0.48, luma_std: 0.20, mean_r: 0.20, mean_b: 0.20,
+            chroma: 0.20, sharpness: 0.05, mean_db: Some(-14.0),
+        };
+        let n = enhance_from_stats(&s2, true, true);
+        assert!(n.brightness.abs() < 0.01 && (n.contrast - 1.0).abs() < 0.01);
+        assert!((n.saturation - 1.0).abs() < 0.01 && n.sharpen < 0.01);
+        assert!((n.gain - 1.0).abs() < 0.01 && (n.temperature).abs() < 0.01);
+        // Audio-only clip changes gain only.
+        let a = enhance_from_stats(&s, false, true);
+        assert!(a.gain > 1.5 && a.brightness == 0.0 && a.sharpen == 0.0);
+        // Pixel statistics from a dark image and a white image.
+        let dark = vec![20u8; 64 * 36 * 3];
+        let ds = stats_from_rgb(&dark, 64, 36).unwrap();
+        assert!(ds.mean_luma < 0.1 && ds.luma_std < 0.01 && ds.sharpness < 0.001);
+        let mut split = vec![0u8; 64 * 36 * 3];
+        for y in 0..36 { for x in 0..64 {
+            let i = (y * 64 + x) * 3;
+            let v = if (x / 8 + y / 8) % 2 == 0 { 220u8 } else { 30u8 };
+            split[i] = v; split[i + 1] = v; split[i + 2] = v;
+        }}
+        let ss = stats_from_rgb(&split, 64, 36).unwrap();
+        assert!(ss.luma_std > 0.25 && ss.sharpness > 0.05 && ss.mean_r > 0.2);
+    }
+}

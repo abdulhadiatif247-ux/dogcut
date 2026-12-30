@@ -2,6 +2,7 @@ use crate::keyer::{apply_keyer_full, clone_source_rect, watermark_rect};
 use crate::media::MediaTools;
 use crate::model::{KeyMode, OverlayKind, Project, TrackKind, WatermarkMode};
 use crate::process::hidden_command;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ pub enum HwEncoder {
     Qsv,
     Amf,
     Cpu,
+    X265,
 }
 
 impl HwEncoder {
@@ -26,6 +28,7 @@ impl HwEncoder {
             HwEncoder::Qsv => "qsv",
             HwEncoder::Amf => "amf",
             HwEncoder::Cpu => "cpu",
+            HwEncoder::X265 => "x265",
         }
     }
 
@@ -37,6 +40,7 @@ impl HwEncoder {
             HwEncoder::Qsv => "Intel Quick Sync",
             HwEncoder::Amf => "AMD AMF",
             HwEncoder::Cpu => "CPU (x264)",
+            HwEncoder::X265 => "CPU (x265)",
         }
     }
 
@@ -59,43 +63,83 @@ pub fn speed_name(speed: u8) -> &'static str {
 /// Fast, Balanced and Best all use the same quality target, so no speed makes
 /// the picture worse than the 0.4.3 CRF 16 / preset medium output.
 pub fn encoder_args(enc: HwEncoder, speed: u8, crf: u8) -> Vec<String> {
+    encoder_args_b(enc, speed, crf, 0.0)
+}
+
+/// Encoder flags with an optional target bitrate in Mbps. Bitrate 0 uses the
+/// quality target only (CRF/CQ). A bitrate above 0 sets a video bitrate cap.
+pub fn encoder_args_b(enc: HwEncoder, speed: u8, crf: u8, bitrate_mbps: f32) -> Vec<String> {
     let q = crf.clamp(0, 51);
     let sp = speed.min(2) as usize;
+    let br = (bitrate_mbps.max(0.0) * 1000.0).round() as u32;
     let mut a: Vec<String> = Vec::new();
     let mut add = |parts: &[&str]| {
         for p in parts {
             a.push((*p).to_string());
         }
     };
+    if br > 0 && matches!(enc, HwEncoder::Cpu | HwEncoder::X265) {
+        let preset = ["veryfast", "medium", "slow"][sp];
+        let codec = if enc == HwEncoder::X265 { "libx265" } else { "libx264" };
+        let rate = format!("{br}k");
+        let buf = format!("{}k", br * 2);
+        add(&["-c:v", codec, "-preset", preset, "-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf]);
+        if enc == HwEncoder::X265 {
+            add(&["-tag:v", "hvc1", "-pix_fmt", "yuv420p"]);
+        } else {
+            add(&["-profile:v", "high", "-pix_fmt", "yuv420p"]);
+        }
+        return a;
+    }
     match enc {
         HwEncoder::Nvenc => {
             let preset = ["p3", "p5", "p7"][sp];
             let look = ["16", "32", "32"][sp];
             let qs = q.to_string();
+            let b = if br > 0 { format!("{br}k") } else { "0".to_string() };
             add(&[
                 "-c:v", "h264_nvenc", "-preset", preset, "-tune", "hq", "-rc", "vbr", "-cq", &qs,
-                "-b:v", "0", "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", look,
+                "-b:v", &b, "-spatial-aq", "1", "-temporal-aq", "1", "-rc-lookahead", look,
                 "-profile:v", "high", "-pix_fmt", "yuv420p",
             ]);
+            if br > 0 {
+                let rate = format!("{br}k");
+                let buf = format!("{}k", br * 2);
+                add(&["-maxrate", &rate, "-bufsize", &buf]);
+            }
         }
         HwEncoder::Qsv => {
             let preset = ["veryfast", "medium", "slow"][sp];
             let look = ["0", "1", "1"][sp];
             let qs = q.to_string();
-            add(&[
-                "-c:v", "h264_qsv", "-preset", preset, "-global_quality", &qs, "-look_ahead", look,
-                "-profile:v", "high", "-pix_fmt", "nv12",
-            ]);
+            let rate = format!("{br}k");
+            add(&["-c:v", "h264_qsv", "-preset", preset]);
+            if br > 0 {
+                let buf = format!("{}k", br * 2);
+                add(&["-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf]);
+            } else {
+                add(&["-global_quality", &qs]);
+            }
+            add(&["-look_ahead", look, "-profile:v", "high", "-pix_fmt", "nv12"]);
         }
         HwEncoder::Amf => {
             let quality = ["speed", "balanced", "quality"][sp];
             let qp_p = (q + 2).min(51).to_string();
             let qp_b = (q + 4).min(51).to_string();
             let qs = q.to_string();
-            add(&[
-                "-c:v", "h264_amf", "-quality", quality, "-rc", "cqp", "-qp_i", &qs, "-qp_p", &qp_p,
-                "-qp_b", &qp_b, "-profile:v", "high", "-pix_fmt", "yuv420p",
-            ]);
+            add(&["-c:v", "h264_amf", "-quality", quality]);
+            if br > 0 {
+                let rate = format!("{br}k");
+                add(&["-rc", "vbr_peak", "-b:v", &rate]);
+            } else {
+                add(&["-rc", "cqp", "-qp_i", &qs, "-qp_p", &qp_p, "-qp_b", &qp_b]);
+            }
+            add(&["-profile:v", "high", "-pix_fmt", "yuv420p"]);
+        }
+        HwEncoder::X265 => {
+            let preset = ["veryfast", "medium", "slow"][sp];
+            let qs = q.to_string();
+            add(&["-c:v", "libx265", "-preset", preset, "-crf", &qs, "-tag:v", "hvc1", "-pix_fmt", "yuv420p"]);
         }
         _ => {
             let preset = ["veryfast", "medium", "slow"][sp];
@@ -130,6 +174,84 @@ pub fn detect_hw_encoder(tools: &MediaTools) -> HwEncoder {
     HwEncoder::Cpu
 }
 
+/// 0.4.14 encoders this PC can really run: software x264, software x265
+/// when the build has it, and each hardware encoder that passes a test encode.
+pub fn supported_encoders(tools: &MediaTools) -> Vec<HwEncoder> {
+    let mut out = vec![HwEncoder::Cpu];
+    let mut cmd = hidden_command(&tools.ffmpeg);
+    cmd.args(["-hide_banner", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=128x72:r=30", "-frames:v", "2", "-an"]);
+    cmd.args(encoder_args(HwEncoder::X265, 0, 28));
+    cmd.args(["-f", "null", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if cmd.spawn().ok().and_then(|mut c| c.wait().ok()).map(|s| s.success()).unwrap_or(false) {
+        out.push(HwEncoder::X265);
+    }
+    for enc in [HwEncoder::Nvenc, HwEncoder::Qsv, HwEncoder::Amf] {
+        if probe_hw_encoder(&tools.ffmpeg, enc) {
+            out.push(enc);
+        }
+    }
+    out
+}
+
+/// 0.4.14 saved export preset: size, frame rate, quality and encoder choice.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExportPreset {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: f32,
+    pub crf: u8,
+    pub encoder: String,
+}
+
+/// 0.4.14 named presets shown as a row in the export window.
+#[derive(Clone, Copy, Debug)]
+pub struct NamedPreset {
+    pub name: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: f32,
+    pub crf: u8,
+}
+
+pub const NAMED_PRESETS: [NamedPreset; 4] = [
+    NamedPreset { name: "YouTube 1080p", width: 1920, height: 1080, fps: 30, bitrate_mbps: 12.0, crf: 20 },
+    NamedPreset { name: "YouTube 4K", width: 3840, height: 2160, fps: 30, bitrate_mbps: 40.0, crf: 20 },
+    NamedPreset { name: "Shorts / Reels", width: 1080, height: 1920, fps: 30, bitrate_mbps: 10.0, crf: 20 },
+    NamedPreset { name: "WhatsApp small", width: 854, height: 480, fps: 30, bitrate_mbps: 2.0, crf: 26 },
+];
+
+/// Rough output size in megabytes before export. Uses the target bitrate when
+/// set, else a plain bits-per-pixel estimate for the CRF value.
+pub fn estimate_size_mb(opts: &ExportOptions, seconds: f64) -> f64 {
+    if seconds <= 0.0 {
+        return 0.0;
+    }
+    let kbps = if opts.bitrate_mbps > 0.05 {
+        opts.bitrate_mbps as f64 * 1000.0
+    } else {
+        let pixels = opts.width as f64 * opts.height as f64 * opts.fps.max(1) as f64;
+        let crf = opts.crf.clamp(0, 51) as f64;
+        let bpp = 0.085 * 0.62f64.powf((crf - 18.0) / 6.0);
+        pixels * bpp / 1000.0
+    };
+    (kbps + 192.0) * seconds / 8.0 / 1024.0
+}
+
+pub fn encoder_by_id(id: &str) -> HwEncoder {
+    match id {
+        "nvenc" => HwEncoder::Nvenc,
+        "qsv" => HwEncoder::Qsv,
+        "amf" => HwEncoder::Amf,
+        "cpu" => HwEncoder::Cpu,
+        "x265" => HwEncoder::X265,
+        _ => HwEncoder::Auto,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
     pub width: u32,
@@ -141,18 +263,20 @@ pub struct ExportOptions {
     pub speed: u8,
     /// Encoder choice. Auto picks the best hardware encoder or the CPU.
     pub encoder: HwEncoder,
+    /// 0.4.14 target video bitrate in Mbps. 0 uses CRF/CQ only.
+    pub bitrate_mbps: f32,
 }
 
 impl ExportOptions {
     /// Keep the project's source resolution and frame rate.
     pub fn source(width: u32, height: u32, fps: u32) -> Self {
-        Self { width, height, fps: fps.max(1), crf: 16, speed: 1, encoder: HwEncoder::Auto }
+        Self { width, height, fps: fps.max(1), crf: 16, speed: 1, encoder: HwEncoder::Auto, bitrate_mbps: 0.0 }
     }
     pub fn hd720() -> Self {
-        Self { width: 1280, height: 720, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto }
+        Self { width: 1280, height: 720, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto, bitrate_mbps: 0.0 }
     }
     pub fn hd1080() -> Self {
-        Self { width: 1920, height: 1080, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto }
+        Self { width: 1920, height: 1080, fps: 30, crf: 16, speed: 1, encoder: HwEncoder::Auto, bitrate_mbps: 0.0 }
     }
 }
 
@@ -1409,7 +1533,7 @@ fn build_export_command_inner(
             HwEncoder::Auto => HwEncoder::Cpu,
             e => e,
         };
-        args.extend(encoder_args(enc, opts.speed, opts.crf));
+        args.extend(encoder_args_b(enc, opts.speed, opts.crf, opts.bitrate_mbps));
         args.push("-c:a".into());
         args.push("aac".into());
         args.push("-b:a".into());
@@ -1534,13 +1658,14 @@ fn run_transition_pass(
     ])
     .arg(inter)
     .args(["-map", "0:v", "-map", "1:a?", "-t", &fmt(total), "-r", &fps.to_string()])
-    .args(encoder_args(
+    .args(encoder_args_b(
         match opts.encoder {
             HwEncoder::Auto => HwEncoder::Cpu,
             e => e,
         },
         opts.speed,
         opts.crf,
+        opts.bitrate_mbps,
     ))
     .args(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-map_metadata", "-1"])
     .arg(&output_abs)

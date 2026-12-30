@@ -32,6 +32,7 @@ impl DogCutApp {
         self.top_bar(ctx);
         self.timeline_panel(ctx);
         self.clip_menu(ctx);
+        self.clip_rename_window(ctx);
         self.overlay_menu(ctx);
         self.kf_menu_ui(ctx);
         self.tool_column(ctx);
@@ -47,6 +48,7 @@ impl DogCutApp {
         self.mixer_window(ctx);
         self.settings_window(ctx);
         self.versions_window(ctx);
+        self.relink_window(ctx);
         self.transition_drag_overlay(ctx);
     }
 

@@ -151,6 +151,54 @@ impl DogCutApp {
                 divider(ui);
                 ui.add_space(4.0);
 
+                // 0.4.14 clip name row: custom name shows here and on the timeline.
+                if let Mode::Clip(cid) = &mode {
+                    let cid = *cid;
+                    let clip_now = self.project.clip(cid).cloned();
+                    if let Some(c) = clip_now {
+                        let custom = !c.name.trim().is_empty();
+                        let shown = if custom {
+                            c.name.clone()
+                        } else {
+                            self.project.asset(c.asset_id).map(|a| a.name.clone()).unwrap_or_else(|| "Clip".into())
+                        };
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(small_label("Clip name"));
+                                ui.label(egui::RichText::new(truncate_name(&shown, 28)).size(12.5).strong().color(text()));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if chip_button(ui, "Rename", false).clicked() {
+                                    self.clip_name_buf = c.name.clone();
+                                    self.renaming_clip = Some(cid);
+                                }
+                            });
+                        });
+                        if self.renaming_clip == Some(cid) {
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.clip_name_buf)
+                                    .hint_text("Clip name (empty = media name)")
+                                    .desired_width(ui.available_width()),
+                            );
+                            let mut save = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            ui.horizontal(|ui| {
+                                if primary_button(ui, "Save name").clicked() {
+                                    save = true;
+                                }
+                                if ghost_button(ui, "Cancel", false).clicked() {
+                                    self.renaming_clip = None;
+                                }
+                            });
+                            if save {
+                                self.apply_clip_rename(cid);
+                            }
+                        }
+                        ui.add_space(3.0);
+                        divider(ui);
+                        ui.add_space(4.0);
+                    }
+                }
+
                 // 0.3.1: pinned animation sub-tabs (In | Out | Loop | Mix) stay
                 // at the top while the tile grid scrolls below.
                 if matches!(self.inspector_tab, InspectorTab::Animation) {
@@ -3173,6 +3221,19 @@ impl DogCutApp {
     }
 
     fn adjust_tab_ui(&mut self, ui: &mut Ui, cid: u64, clip: &Clip) {
+        // 0.4.14 Auto enhance: plain maths sets the sliders, with one-click undo.
+        ui.horizontal(|ui| {
+            if primary_button(ui, "Auto enhance").on_hover_text("Analyse this clip: brightness histogram, contrast, white balance, saturation, sharpness and audio level. Sets the sliders below.").clicked() {
+                self.auto_enhance_clip(cid);
+            }
+            if self.auto_undo.map(|a| a.clip_id == cid).unwrap_or(false)
+                && ghost_button(ui, "Undo auto enhance", false).on_hover_text("Put the previous slider values back").clicked()
+            {
+                self.undo_auto_enhance(cid);
+            }
+        });
+        ui.label(small_label("Plain maths, no AI. Sets brightness, contrast, saturation, temperature, sharpen and audio gain. Undo puts the old values back."));
+        ui.add_space(6.0);
         section_label(ui, "Light");
         if let Some(v) = self.num_slider_row(ui, "Exposure", clip.adjust_exposure, -2.0..=2.0, 0.05, 2, " EV") {
             if let Some(c) = self.project.clip_mut(cid) {

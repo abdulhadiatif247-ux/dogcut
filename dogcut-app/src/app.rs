@@ -335,12 +335,9 @@ pub struct DogCutApp {
     pub(crate) selected_clips: Vec<u64>,
     pub(crate) marquee: Option<(Pos2, Pos2)>,
     pub(crate) multi_clipboard: Vec<Clip>,
-    pub(crate) export_size: u8,
-    pub(crate) export_fps: u8,
-    pub(crate) export_quality: u8,
     pub(crate) export_speed: u8,
     pub(crate) hw_encoder: Option<HwEncoder>,
-    pub(crate) hw_probe_rx: Option<mpsc::Receiver<HwEncoder>>,
+    pub(crate) hw_probe_rx: Option<mpsc::Receiver<Vec<HwEncoder>>>,
     pub(crate) export_rx: Option<Receiver<ExportMsg>>,
     pub(crate) exporting: Option<ExportState>,
     pub(crate) export_result: Option<Result<PathBuf, String>>,
@@ -476,6 +473,38 @@ pub struct DogCutApp {
     pub(crate) export_in: Option<f64>,
     pub(crate) export_out: Option<f64>,
     pub(crate) audio_export: bool,
+    /// 0.4.14 export presets, bitrate/CRF, encoder list and custom presets.
+    pub(crate) export_preset: u8,
+    pub(crate) export_w: u32,
+    pub(crate) export_h: u32,
+    pub(crate) export_fps_val: u32,
+    pub(crate) export_crf: u8,
+    pub(crate) export_bitrate: f32,
+    pub(crate) export_encoder: HwEncoder,
+    pub(crate) hw_supported: Vec<HwEncoder>,
+    pub(crate) export_presets: Vec<dogcut_core::export::ExportPreset>,
+    pub(crate) preset_name_buf: String,
+    pub(crate) preset_sel: Option<usize>,
+    /// 0.4.14 missing media relink, clip rename/label and Auto enhance undo.
+    pub(crate) show_relink: bool,
+    pub(crate) relink_list: Vec<u64>,
+    pub(crate) relink_note: String,
+    pub(crate) track_resize: Option<(usize, f32, f32)>,
+    pub(crate) renaming_clip: Option<u64>,
+    pub(crate) clip_name_buf: String,
+    pub(crate) auto_undo: Option<AutoUndo>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AutoUndo {
+    pub clip_id: u64,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    pub adjust_temp: f32,
+    pub adjust_sharpen: f32,
+    pub volume: f32,
+    pub normalize: bool,
 }
 
 impl DogCutApp {
@@ -562,9 +591,6 @@ impl DogCutApp {
             scrub: false,
             last_timeline_width: 800.0,
             show_export: false,
-            export_size: 0,
-            export_fps: 0,
-            export_quality: 0,
             export_speed: 1,
             hw_encoder: None,
             hw_probe_rx: None,
@@ -688,7 +714,26 @@ impl DogCutApp {
             export_in: None,
             export_out: None,
             audio_export: false,
+            export_preset: 0,
+            export_w: 1920,
+            export_h: 1080,
+            export_fps_val: 30,
+            export_crf: 20,
+            export_bitrate: 12.0,
+            export_encoder: HwEncoder::Auto,
+            hw_supported: Vec::new(),
+            export_presets: Vec::new(),
+            preset_name_buf: String::new(),
+            preset_sel: None,
+            show_relink: false,
+            relink_list: Vec::new(),
+            relink_note: String::new(),
+            track_resize: None,
+            renaming_clip: None,
+            clip_name_buf: String::new(),
+            auto_undo: None,
         };
+        app.load_export_presets();
         app.ensure_logo(ctx);
         app.refresh_projects();
         app
@@ -781,15 +826,6 @@ impl DogCutApp {
     // ------------------------------------------------------------------
     // 0.4.3 Canvas aspect ratio (16:9, 9:16, 1:1, 4:5)
     // ------------------------------------------------------------------
-
-    /// Export pixels for the picked size: 0 = Source, 1 = 1080p, 2 = 720p.
-    pub(crate) fn export_size_for(project: &Project, export_size: u8) -> (u32, u32) {
-        match export_size {
-            0 => (project.width, project.height),
-            1 => Project::aspect_size(project.aspect, true),
-            _ => Project::aspect_size(project.aspect, false),
-        }
-    }
 
     pub(crate) fn set_aspect(&mut self, aspect: u8) {
         self.aspect_menu_pos = None;
@@ -1552,6 +1588,14 @@ impl DogCutApp {
         self.version_confirm = None;
         self.curve_drag = None;
         self.curve_channel = 0;
+        self.show_relink = false;
+        self.relink_list.clear();
+        self.relink_note.clear();
+        self.track_resize = None;
+        self.renaming_clip = None;
+        self.clip_name_buf.clear();
+        self.auto_undo = None;
+        self.preset_sel = None;
     }
 
     /// Start a new empty project straight in the editor. The user can add
@@ -1619,9 +1663,298 @@ impl DogCutApp {
                     "Opened {}",
                     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
                 );
+                self.open_relink_for_missing();
             }
             Err(e) => self.status = e,
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 0.4.14 export presets, missing media relink, clip labels, Auto enhance
+    // ------------------------------------------------------------------
+
+    fn export_presets_path(&self) -> PathBuf {
+        self.projects_dir.join("export_presets.json")
+    }
+
+    pub(crate) fn load_export_presets(&mut self) {
+        self.export_presets = library::load_export_presets(&self.export_presets_path());
+    }
+
+    fn store_export_presets(&self) {
+        library::save_export_presets(&self.export_presets_path(), &self.export_presets);
+    }
+
+    /// Fill width, height, fps, bitrate and CRF from a named export preset.
+    pub(crate) fn apply_named_export_preset(&mut self, idx: u8) {
+        if let Some(p) = dogcut_core::export::NAMED_PRESETS.get(idx as usize) {
+            self.export_preset = idx;
+            self.preset_sel = None;
+            self.export_w = p.width;
+            self.export_h = p.height;
+            self.export_fps_val = p.fps;
+            self.export_bitrate = p.bitrate_mbps;
+            self.export_crf = p.crf;
+            self.status = format!("Export preset: {}", p.name);
+        } else {
+            self.export_preset = 4;
+            self.preset_sel = None;
+        }
+    }
+
+    pub(crate) fn apply_saved_export_preset(&mut self, idx: usize) {
+        let Some(p) = self.export_presets.get(idx).cloned() else { return };
+        self.export_preset = 4;
+        self.preset_sel = Some(idx);
+        self.export_w = p.width.clamp(64, 7680);
+        self.export_h = p.height.clamp(64, 4320);
+        self.export_fps_val = p.fps.clamp(1, 120);
+        self.export_bitrate = p.bitrate_mbps.clamp(0.0, 200.0);
+        self.export_crf = p.crf.clamp(0, 51);
+        self.export_encoder = dogcut_core::export::encoder_by_id(&p.encoder);
+        self.status = format!("Export preset: {}", p.name);
+    }
+
+    pub(crate) fn save_export_preset(&mut self) {
+        let mut name = self.preset_name_buf.trim().to_string();
+        if name.is_empty() {
+            name = format!("My preset {}", self.export_presets.len() + 1);
+        }
+        let entry = dogcut_core::export::ExportPreset {
+            name: name.clone(),
+            width: self.export_w,
+            height: self.export_h,
+            fps: self.export_fps_val,
+            bitrate_mbps: self.export_bitrate,
+            crf: self.export_crf,
+            encoder: self.export_encoder.id().to_string(),
+        };
+        if let Some(pos) = self.export_presets.iter().position(|p| p.name.eq_ignore_ascii_case(&name)) {
+            self.export_presets[pos] = entry;
+            self.preset_sel = Some(pos);
+        } else {
+            self.export_presets.push(entry);
+            self.preset_sel = Some(self.export_presets.len() - 1);
+        }
+        self.preset_name_buf.clear();
+        self.store_export_presets();
+        self.status = format!("Saved export preset: {name}");
+    }
+
+    pub(crate) fn delete_export_preset(&mut self, idx: usize) {
+        if idx < self.export_presets.len() {
+            let name = self.export_presets.remove(idx).name;
+            if self.preset_sel == Some(idx) {
+                self.preset_sel = None;
+            } else if let Some(s) = self.preset_sel {
+                if s > idx {
+                    self.preset_sel = Some(s - 1);
+                }
+            }
+            self.store_export_presets();
+            self.status = format!("Deleted export preset: {name}");
+        }
+    }
+
+    /// Export options from the current fields in the export window.
+    pub(crate) fn current_export_options(&self) -> ExportOptions {
+        let mut opts = ExportOptions::source(self.export_w.max(64), self.export_h.max(64), self.export_fps_val.max(1));
+        opts.crf = self.export_crf;
+        opts.speed = self.export_speed;
+        opts.bitrate_mbps = self.export_bitrate.max(0.0);
+        opts.encoder = if self.export_encoder == HwEncoder::Auto {
+            self.hw_encoder.unwrap_or(HwEncoder::Auto)
+        } else {
+            self.export_encoder
+        };
+        opts
+    }
+
+    /// Show the relink window when some media files cannot be found.
+    pub(crate) fn open_relink_for_missing(&mut self) {
+        let ids = library::missing_asset_ids(&self.project);
+        self.relink_list = ids;
+        self.relink_note.clear();
+        self.show_relink = !self.relink_list.is_empty();
+    }
+
+    /// Point one asset at a new file. Clip trims, effects and keyframes stay.
+    pub(crate) fn relink_asset_to(&mut self, asset_id: u64, path: PathBuf) {
+        let fresh = match prepare_asset(&self.tools, &self.cache_dir, &path) {
+            Ok(a) => a,
+            Err(e) => {
+                self.relink_note = e;
+                return;
+            }
+        };
+        self.push_undo();
+        if library::relink_asset(&mut self.project, asset_id, &path, &fresh) {
+            self.relink_list.retain(|&id| id != asset_id);
+            self.load_audio_for(asset_id);
+            self.after_clip_live_edit();
+            let name = fresh.name.clone();
+            self.relink_note = format!("Relinked {name}");
+            self.status = format!("Media relinked: {name}");
+        } else {
+            self.undo.pop();
+        }
+        if self.relink_list.is_empty() {
+            self.show_relink = false;
+        }
+    }
+
+    pub(crate) fn relink_skip(&mut self, asset_id: u64) {
+        self.relink_list.retain(|&id| id != asset_id);
+        if self.relink_list.is_empty() {
+            self.show_relink = false;
+        }
+    }
+
+    /// Search the old folder and the project folder for every missing file by
+    /// its original name. Returns how many were fixed.
+    pub(crate) fn relink_all_found(&mut self) {
+        let ids = self.relink_list.clone();
+        let project_dir = self.project_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let mut fixed = 0usize;
+        for aid in ids {
+            let Some(asset) = self.project.asset(aid).cloned() else { continue };
+            if asset.path.is_file() {
+                self.relink_list.retain(|&id| id != aid);
+                continue;
+            }
+            let fname = asset.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let mut found = None;
+            if let Some(parent) = asset.path.parent() {
+                found = library::find_file_by_name(parent, &fname);
+            }
+            if found.is_none() {
+                if let Some(dir) = &project_dir {
+                    found = library::find_file_by_name(dir, &fname);
+                }
+            }
+            if let Some(p) = found {
+                let before = self.relink_list.len();
+                self.relink_asset_to(aid, p);
+                if self.relink_list.len() < before {
+                    fixed += 1;
+                }
+            }
+        }
+        if fixed > 0 {
+            self.relink_note = format!("Relinked {fixed} of {} file(s)", self.relink_list.len() + fixed);
+        } else {
+            self.relink_note = "No matching files were found in the old or project folders. Use Locate or Locate folder.".into();
+        }
+    }
+    
+    pub(crate) fn relink_locate(&mut self, asset_id: u64) {
+        if self.project.asset(asset_id).is_none() {
+            return;
+        }
+        let dlg = rfd::FileDialog::new();
+        if let Some(path) = dlg.pick_file() {
+            self.relink_asset_to(asset_id, path);
+        }
+    }
+
+    pub(crate) fn relink_locate_folder(&mut self, asset_id: u64) {
+        let Some(asset) = self.project.asset(asset_id).cloned() else { return };
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+        let fname = asset.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        match library::find_file_by_name(&dir, &fname) {
+            Some(p) => self.relink_asset_to(asset_id, p),
+            None => self.relink_note = format!("{fname} was not found in that folder."),
+        }
+    }
+
+    pub(crate) fn set_clip_color(&mut self, clip_id: u64, color: u8) {
+        if self.project.clip(clip_id).map(|c| c.color == color).unwrap_or(true) {
+            self.clip_menu = None;
+            return;
+        }
+        self.edit_clip(clip_id, |c| c.color = color);
+        self.clip_menu = None;
+    }
+
+    pub(crate) fn apply_clip_rename(&mut self, clip_id: u64) {
+        let name = self.clip_name_buf.trim().to_string();
+        self.renaming_clip = None;
+        let Some(clip) = self.project.clip(clip_id).cloned() else { return };
+        if clip.name == name {
+            return;
+        }
+        self.edit_clip(clip_id, |c| c.name = name.clone());
+        self.status = if name.is_empty() { "Clip name reset to media name".into() } else { format!("Clip named {name}") };
+    }
+
+    pub(crate) fn auto_enhance_clip(&mut self, clip_id: u64) {
+        let Some(clip) = self.project.clip(clip_id).cloned() else { return };
+        let Some(asset) = self.project.asset(clip.asset_id).cloned() else { return };
+        let is_audio_track = self
+            .project
+            .tracks
+            .iter()
+            .any(|t| t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.id == clip_id));
+        let want_video = !is_audio_track && asset.kind == TrackKind::Video && !asset.is_image;
+        let want_picture = !is_audio_track && asset.kind == TrackKind::Video;
+        let want_audio = asset.has_audio;
+        let t = clip.in_point + clip.duration * 0.5;
+        let res = dogcut_core::tools::auto_enhance_asset(&self.tools, &asset.path, t, want_picture, want_audio);
+        match res {
+            Ok(v) => {
+                if !v.has_video && !v.has_audio {
+                    self.status = "Auto enhance could not read this clip. Check that the media file exists.".into();
+                    return;
+                }
+                self.push_undo();
+                self.auto_undo = Some(AutoUndo {
+                    clip_id,
+                    brightness: clip.brightness,
+                    contrast: clip.contrast,
+                    saturation: clip.saturation,
+                    adjust_temp: clip.adjust_temp,
+                    adjust_sharpen: clip.adjust_sharpen,
+                    volume: clip.volume,
+                    normalize: clip.normalize,
+                });
+                if let Some(c) = self.project.clip_mut(clip_id) {
+                    if !is_audio_track && v.has_video {
+                        c.brightness = v.brightness.clamp(-0.5, 0.5);
+                        c.contrast = v.contrast.clamp(0.5, 1.5);
+                        c.saturation = v.saturation.clamp(0.0, 2.0);
+                        c.adjust_temp = v.temperature.clamp(-1.0, 1.0);
+                        c.adjust_sharpen = v.sharpen.clamp(0.0, 1.0);
+                    }
+                    if v.has_audio {
+                        c.volume = v.gain.clamp(0.0, 2.0);
+                    }
+                }
+                let _ = want_video;
+                self.after_clip_live_edit();
+                self.status = "Auto enhance applied: brightness, contrast, saturation, temperature, sharpen and audio gain. Use Undo to go back.".into();
+            }
+            Err(e) => self.status = format!("Auto enhance: {e}"),
+        }
+    }
+
+    pub(crate) fn undo_auto_enhance(&mut self, clip_id: u64) {
+        let Some(prev) = self.auto_undo else { return };
+        if prev.clip_id != clip_id {
+            return;
+        }
+        self.push_undo();
+        if let Some(c) = self.project.clip_mut(clip_id) {
+            c.brightness = prev.brightness;
+            c.contrast = prev.contrast;
+            c.saturation = prev.saturation;
+            c.adjust_temp = prev.adjust_temp;
+            c.adjust_sharpen = prev.adjust_sharpen;
+            c.volume = prev.volume;
+            c.normalize = prev.normalize;
+        }
+        self.auto_undo = None;
+        self.after_clip_live_edit();
+        self.status = "Auto enhance undone. Previous values are back.".into();
     }
 
     pub(crate) fn import_folder_dialog(&mut self) {
@@ -2127,7 +2460,21 @@ impl DogCutApp {
         };
         let zoom = self.zoom.max(0.1) as f64;
         let time = (((pos.x - self.tl_content.left() + self.scroll_x) as f64) / zoom).max(0.0);
-        let row = ((pos.y - self.tl_tracks_top) / (TRACK_H + TRACK_GAP)).floor() as isize;
+        // Map the pointer row with the current track heights.
+        let rel_y = pos.y - self.tl_tracks_top;
+        let mut row: isize = if rel_y < TRACK_H + TRACK_GAP { 0 } else { -1 };
+        let mut lane_y = TRACK_H + TRACK_GAP;
+        for (di, &ti) in self.tl_display.iter().enumerate() {
+            let h = self.project.tracks.get(ti).map(|t| if t.height > 0.0 { t.height.clamp(40.0, 170.0) } else { TRACK_H }).unwrap_or(TRACK_H);
+            if rel_y >= lane_y && rel_y < lane_y + h + TRACK_GAP * 0.5 {
+                row = di as isize + 1;
+                break;
+            }
+            lane_y += h + TRACK_GAP;
+        }
+        if row < 0 {
+            row = self.tl_display.len() as isize;
+        }
         let dur = asset.duration.max(0.1);
 
         let video_tracks: Vec<usize> = self
@@ -4198,16 +4545,20 @@ impl DogCutApp {
 
     fn poll_export(&mut self) {
         if self.hw_probe_rx.is_some() {
-            let mut result: Option<HwEncoder> = None;
+            let mut result: Option<Vec<HwEncoder>> = None;
             if let Some(rx) = &self.hw_probe_rx {
                 match rx.try_recv() {
-                    Ok(e) => result = Some(e),
+                    Ok(v) => result = Some(v),
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(_) => result = Some(HwEncoder::Cpu),
+                    Err(_) => result = Some(vec![HwEncoder::Cpu]),
                 }
             }
-            if let Some(e) = result {
-                self.hw_encoder = Some(e);
+            if let Some(v) = result {
+                self.hw_supported = v;
+                if !self.hw_supported.is_empty() {
+                    let auto = self.hw_supported.iter().copied().find(|e| e.is_hw()).unwrap_or(HwEncoder::Cpu);
+                    self.hw_encoder = Some(auto);
+                }
                 self.hw_probe_rx = None;
             }
         }
