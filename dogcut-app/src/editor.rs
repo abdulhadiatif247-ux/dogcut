@@ -200,7 +200,7 @@ impl DogCutApp {
                         ui.add_space(6.0);
                         divider(ui);
                         ui.add_space(6.0);
-                        let rows: [(&str, &str); 19] = [
+                        let rows: [(&str, &str); 21] = [
                             ("Space", "Play or pause"),
                             ("F", "Full screen preview"),
                             ("Delete", "Delete selected clip"),
@@ -216,6 +216,8 @@ impl DogCutApp {
                             ("Ctrl+C / Ctrl+V", "Copy or paste clip"),
                             ("Ctrl+E", "Export"),
                             ("Ctrl+Wheel", "Zoom the timeline"),
+                            ("= / -", "Zoom timeline in / out"),
+                            ("Z / Shift+Z", "Zoom to selected clip / fit project"),
                             ("Shift+Wheel", "Scroll the timeline"),
                             ("Left / Right", "Step one frame"),
                             ("Home / End", "Jump to start or end"),

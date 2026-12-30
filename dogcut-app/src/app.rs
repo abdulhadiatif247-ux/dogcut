@@ -1060,6 +1060,38 @@ impl DogCutApp {
         }
     }
 
+    /// 0.4.20 zoom the timeline to show the selected clips with a small margin.
+    pub(crate) fn zoom_to_selection(&mut self) {
+        let mut lo = f64::MAX;
+        let mut hi = 0.0_f64;
+        let mut n = 0usize;
+        for t in &self.project.tracks {
+            for c in &t.clips {
+                if self.selected_clips.contains(&c.id) {
+                    lo = lo.min(c.start);
+                    hi = hi.max(c.start + c.duration);
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            self.status = "Select a clip first, then press Z.".into();
+            return;
+        }
+        let width = (self.last_timeline_width - 40.0).max(100.0);
+        let span = ((hi - lo) as f32).max(0.5);
+        self.zoom = ((width - 24.0) / (span + 0.5)).clamp(4.0, 120.0);
+        let total = self.total_duration() as f32;
+        let max_scroll = ((total + 10.0) * self.zoom - width).max(0.0);
+        self.scroll_x = (lo as f32 * self.zoom - 16.0).clamp(0.0, max_scroll);
+        self.fit_pending = false;
+        self.status = format!(
+            "Zoomed to {} selected clip{}",
+            n,
+            if n == 1 { "" } else { "s" }
+        );
+    }
+
     /// 0.4.16 select every clip on unlocked tracks (Ctrl+A and timeline menu).
     pub(crate) fn select_all_clips(&mut self) {
         self.selected_clips.clear();
@@ -4753,7 +4785,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, d, akey, left, right, home, end, esc, mkey, ikey, fkey, qkey, wkey) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, akey, left, right, home, end, esc, mkey, ikey, fkey, qkey, wkey, eqkey, minuskey) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -4778,6 +4810,8 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::F),
                 i.key_pressed(egui::Key::Q),
                 i.key_pressed(egui::Key::W),
+                i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus),
+                i.key_pressed(egui::Key::Minus),
             )
         });
         if esc {
@@ -4835,6 +4869,16 @@ impl DogCutApp {
         } else if o && !command {
             self.export_out = Some(self.playhead);
             self.status = format!("Out point set at {}", crate::theme::format_time(self.playhead));
+        } else if (eqkey || minuskey) && !command {
+            // 0.4.20 zoom keys: = zooms in and - zooms out around the playhead.
+            let nz = if eqkey { self.zoom * 1.25 } else { self.zoom / 1.25 };
+            self.set_timeline_zoom(nz);
+            self.status = format!("Timeline zoom {:.0}", self.zoom.round());
+        } else if z && !command && shift {
+            self.fit_timeline();
+            self.status = "Zoomed to fit the project".into();
+        } else if z && !command {
+            self.zoom_to_selection();
         } else if s && !command {
             self.timed("Split", |s| s.split_selected());
         } else if (qkey || wkey) && !command {
@@ -6265,6 +6309,47 @@ mod visual_tests {
         app.undo();
         let c = app.project.clip(cid).unwrap();
         assert!((c.duration - 3.0).abs() < 1e-9, "undo duration {}", c.duration);
+    }
+
+    #[test]
+    fn zoom_to_selection_fits_the_clip() {
+        let _app_lock = lock_app();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let work = std::env::temp_dir().join("dogcut-zoomsel-test");
+        let _ = std::fs::create_dir_all(&work);
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        app.screen = Screen::Editor;
+        let mut p = dogcut_core::model::Project::new();
+        let aid = p.add_asset(dogcut_core::model::Asset {
+            id: 0,
+            name: "a.mp4".into(),
+            path: work.join("a.mp4"),
+            kind: dogcut_core::model::TrackKind::Video,
+            duration: 40.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "zoom-test".into(),
+            is_image: false,
+        });
+        let cid = p.add_clip(0, aid, 10.0, 0.0, 20.0, 1.0).unwrap();
+        app.project = p;
+        app.last_timeline_width = 1040.0;
+        app.zoom = 10.0;
+        app.scroll_x = 0.0;
+        // With no selection the zoom stays where it was.
+        app.zoom_to_selection();
+        assert!((app.zoom - 10.0).abs() < 1e-6);
+        app.selected_clips = vec![cid];
+        app.zoom_to_selection();
+        let width = 1000.0_f32;
+        let left = 10.0 * app.zoom - app.scroll_x;
+        let right = 30.0 * app.zoom - app.scroll_x;
+        assert!((0.0..40.0).contains(&left), "left edge at {left}");
+        assert!(right <= width && right > width - 40.0, "right edge at {right}");
     }
 
 }

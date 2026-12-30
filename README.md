@@ -8,11 +8,16 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.19-windows-x64.zip`.
+1. Download `DogCut-0.4.20-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.20
+
+- Zoom keys: press = to zoom the timeline in and - to zoom it out around the playhead. Press Z to zoom to the selected clip or clips, with a small margin. Press Shift+Z to fit the whole project. The shortcut help panel lists the three new rows.
+- Tests: a new unit test checks that zoom to selected clip puts the clip on screen near both edges and that an empty selection leaves the zoom alone.
 
 ## What is in 0.4.19
 
@@ -356,6 +361,7 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.11: keyframe easing menu with curve icon in preview and export; preview drag outline with corner and rotate handles; text panel with nine bundled fonts and spacing, stroke, background and align controls; code-made sound effects row with preview play and add at playhead.
 0.4.12: media library with Import folder, search, favorite stars, sort by name/date/length and filmstrip video cards; right-click Replace clip keeps place, length, speed, keyframes and effects; Detect beats with blue B markers on the ruler and Snap to beats; batch export of several In/Out ranges as name_01.mp4, name_02.mp4 in one folder; project templates saved from the top bar and shown as cards on the start screen with media asked again.
 0.4.13: subtitle panel with SRT import/export and editable list with Go to; preview quality dropdown Full/Half/Quarter with disk frame cache; project version history keeps the last 10 manual saves with Open and confirmed Restore; RGB colour curves in the Adjust tab with All, Red, Green and Blue channels, a point-drag graph and Reset, used in preview and export.
+0.4.20: zoom keys (= and -), Z zooms to the selected clip, Shift+Z fits the project; help panel lists them.
 0.4.19: three more canvas ratios (4:3, 3:4, 21:9) in the ratio menu and settings presets; custom size picks the closest of all seven ratios.
 0.4.18: Apply to all joins for transitions; effect name search box; right-click menu on empty timeline space (paste, select all, marker, clear In/Out, zoom to fit).
 0.4.17: trim start or end to the playhead from the clip menu or Q and W; timeline auto-scrolls while a clip is dragged near an edge.
