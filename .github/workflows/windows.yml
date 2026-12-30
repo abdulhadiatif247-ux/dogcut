@@ -139,12 +139,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.4.15
-          name: DogCut 0.4.15 - Real waveforms, full screen preview
+          name: DogCut 0.4.15 - Real waveforms, full screen preview, GIF export
           body: |
-            DogCut 0.4.15 for Windows x64. Everything from 0.4.14 is included, plus real audio waveforms on the timeline, full screen preview, and faster keyboard control.
+            DogCut 0.4.15 for Windows x64. Everything from 0.4.14 is included, plus real audio waveforms on the timeline, full screen preview, GIF export, and faster keyboard control.
 
             - Real audio waveforms: audio clips on the timeline now draw the real sound shape from the audio copy instead of sample bars. The bars follow trimming, speed changes and reverse, so the wave matches what plays at that point of the clip.
             - Full screen preview: the new full screen button in the player strip (or the F key) shows the preview on a black screen fitted to the canvas. Click to play or pause. Click the X or press Esc to exit.
+            - GIF export: the Export window has a GIF button next to the PNG frame and MP3 audio buttons. It writes a 480 px wide GIF at 15 fps, up to 8 seconds from the start (or the In and Out range when Range only is on). Effects, text, stickers, filters and transitions are in the GIF.
             - Keyboard: I and O set the In and Out points at the playhead for range export. Ctrl + mouse wheel zooms the timeline around the pointer. The shortcut help panel lists the new keys.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.

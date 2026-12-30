@@ -13,9 +13,9 @@ jobs:
       - name: Fetch and unpack source
         run: |
           set -e
-          curl -sL -o p1 https://envs.sh/DQAj0V8i.bin
-          curl -sL -o p2 https://envs.sh/yPeXQm9M.bin
-          curl -sL -o p3 https://envs.sh/GF86i4tF.bin
+          curl -sL -o p1 https://envs.sh/QTCQi8S6.bin
+          curl -sL -o p2 https://envs.sh/1aKi3kvQ.bin
+          curl -sL -o p3 https://envs.sh/SjA36IHU.bin
           cat p1 p2 p3 > src.tgz
           rm -f p1 p2 p3
           tar -xzf src.tgz -C .
