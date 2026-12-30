@@ -2,7 +2,7 @@ use crate::audio::AudioEngine;
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{self, *};
 use dogcut_core::audio::{detect_beats, find_sound_segments, AudioBank, PcmWav, TimelineAudio};
-use dogcut_core::export::{export_audio_mp3, export_video, ExportOptions, HwEncoder};
+use dogcut_core::export::{export_audio_mp3, export_gif, export_video, ExportOptions, HwEncoder};
 use dogcut_core::library::{self, ProjectCard};
 use dogcut_core::media::{
     default_cache_dir, default_projects_dir, is_image_path, prepare_asset, proxy_audio_path, proxy_video_path, MediaTools,
@@ -477,6 +477,8 @@ pub struct DogCutApp {
     pub(crate) export_in: Option<f64>,
     pub(crate) export_out: Option<f64>,
     pub(crate) audio_export: bool,
+    /// 0.4.16 true while a GIF export runs.
+    pub(crate) gif_export: bool,
     /// 0.4.14 export presets, bitrate/CRF, encoder list and custom presets.
     pub(crate) export_preset: u8,
     pub(crate) export_w: u32,
@@ -720,6 +722,7 @@ impl DogCutApp {
             export_in: None,
             export_out: None,
             audio_export: false,
+            gif_export: false,
             export_preset: 0,
             export_w: 1920,
             export_h: 1080,
@@ -4289,6 +4292,7 @@ impl DogCutApp {
         });
         self.export_result = None;
         self.audio_export = false;
+        self.gif_export = false;
         let tools = self.tools.clone();
         let mut project = self.project.clone();
         // 0.4.9: export only the In..Out range when the range switch is on.
@@ -4318,6 +4322,7 @@ impl DogCutApp {
         });
         self.export_result = None;
         self.audio_export = true;
+        self.gif_export = false;
         let tools = self.tools.clone();
         let mut project = self.project.clone();
         if self.export_range_on {
@@ -4329,6 +4334,35 @@ impl DogCutApp {
         }
         std::thread::spawn(move || {
             let result = export_audio_mp3(&tools, &project, opts, &output, |p, text| {
+                let _ = tx.send(ExportMsg::Progress(p, text));
+            });
+            let _ = tx.send(ExportMsg::Done(result));
+        });
+    }
+
+    /// 0.4.16: export a short GIF (480 px wide, 15 fps, up to 8 seconds).
+    pub(crate) fn start_gif_export(&mut self, opts: ExportOptions, output: PathBuf) {
+        let (tx, rx) = mpsc::channel();
+        self.export_rx = Some(rx);
+        self.exporting = Some(ExportState {
+            progress: 0.0,
+            label: "Starting GIF export...".into(),
+            path: output.clone(),
+        });
+        self.export_result = None;
+        self.audio_export = false;
+        self.gif_export = true;
+        let tools = self.tools.clone();
+        let mut project = self.project.clone();
+        if self.export_range_on {
+            if let (Some(a), Some(b)) = (self.export_in, self.export_out) {
+                if b > a + 0.05 {
+                    project = project.slice_range(a, b);
+                }
+            }
+        }
+        std::thread::spawn(move || {
+            let result = export_gif(&tools, &project, opts, &output, |p, text| {
                 let _ = tx.send(ExportMsg::Progress(p, text));
             });
             let _ = tx.send(ExportMsg::Done(result));

@@ -2260,6 +2260,74 @@ pub fn export_audio_mp3(
     }
 }
 
+/// 0.4.16 Export a GIF: the MP4 pipeline makes a short 480 px wide clip (at
+/// most 8 seconds from the start), then FFmpeg writes a palette GIF at 15
+/// fps. Uses the same project, overlays, effects and audio-free picture as
+/// MP4 export. Range only slices the project before this call.
+pub fn export_gif(
+    tools: &MediaTools,
+    project: &Project,
+    opts: ExportOptions,
+    output: &Path,
+    on_progress: impl FnMut(f32, String),
+) -> Result<PathBuf, String> {
+    let out = if output.extension().is_none() {
+        output.with_extension("gif")
+    } else {
+        output.to_path_buf()
+    };
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let tmp = export_temp_dir(&out).join("gif-source.mp4");
+    if let Some(parent) = tmp.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Could not create export temp folder: {e}"))?;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    let src = if project.total_duration() > 8.0 {
+        project.slice_range(0.0, 8.0)
+    } else {
+        project.clone()
+    };
+    let (aw, ah) = Project::aspect_ratio(project.aspect);
+    let gw = 480u32;
+    let gh = (((gw as f32) * ah as f32 / aw.max(1) as f32).round() as u32).max(2) & !1;
+    let mut gopts = opts;
+    gopts.width = gw;
+    gopts.height = gh;
+    gopts.fps = 15;
+    gopts.crf = 20;
+    gopts.speed = 0;
+    gopts.encoder = HwEncoder::Cpu;
+    gopts.bitrate_mbps = 0.0;
+    let mut done = on_progress;
+    export_video(tools, &src, gopts, &tmp, |p, s| done(p * 0.75, s))?;
+    let mut cmd = hidden_command(&tools.ffmpeg);
+    cmd.args(["-y", "-v", "error", "-i"])
+        .arg(&tmp)
+        .args([
+            "-vf",
+            "fps=15,split[s0][s1];[s0]palettegen=max_colors=256[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4",
+            "-loop",
+            "0",
+        ])
+        .arg(&out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let result = cmd.output();
+    let _ = std::fs::remove_file(&tmp);
+    match result {
+        Ok(o) if o.status.success() && out.is_file() => {
+            done(1.0, "GIF written".into());
+            Ok(out)
+        }
+        Ok(o) => Err(format!("GIF export failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+        Err(e) => Err(format!("Could not start FFmpeg for GIF: {e}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

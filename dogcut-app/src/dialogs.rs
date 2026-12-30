@@ -114,6 +114,7 @@ impl DogCutApp {
         let mut export_clicked = false;
         let mut export_png = false;
         let mut export_mp3 = false;
+        let mut export_gif_clicked = false;
         let mut export_batch = false;
         let mut close_after = false;
         egui::Window::new("Export")
@@ -124,7 +125,7 @@ impl DogCutApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 if let Some(exp) = &self.exporting {
-                    let head = if self.audio_export { "Exporting MP3" } else { "Exporting MP4" };
+                    let head = if self.gif_export { "Exporting GIF" } else if self.audio_export { "Exporting MP3" } else { "Exporting MP4" };
                     ui.label(egui::RichText::new(head).size(15.0).strong().color(text()));
                     ui.add_space(6.0);
                     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
@@ -295,11 +296,14 @@ impl DogCutApp {
                         if icon_button(ui, Icon::Audio, Vec2::splat(32.0), false, "Export the sound as an MP3 file").clicked() {
                             export_mp3 = true;
                         }
+                        if icon_button(ui, Icon::Stickers, Vec2::splat(32.0), false, "Export a short GIF: 480 px wide, 15 fps, up to 8 seconds").clicked() {
+                            export_gif_clicked = true;
+                        }
                         let range_tip = "Export range only: use the In and Out points set on the timeline";
                         if icon_button(ui, Icon::Layout, Vec2::splat(32.0), self.export_range_on, range_tip).clicked() {
                             self.export_range_on = !self.export_range_on;
                         }
-                        ui.label(egui::RichText::new("PNG frame  ·  MP3 audio  ·  Range only").size(10.5).color(text_3()));
+                        ui.label(egui::RichText::new("PNG frame  ·  MP3 audio  ·  GIF  ·  Range only").size(10.5).color(text_3()));
                     });
                     if self.export_range_on {
                         match (self.export_in, self.export_out) {
@@ -419,6 +423,21 @@ impl DogCutApp {
                     path.set_extension("mp3");
                 }
                 self.start_audio_export(opts, path);
+            }
+        }
+        if export_gif_clicked {
+            let opts = self.current_export_options();
+            let base = if self.project.name.trim().is_empty() { "dogcut" } else { self.project.name.trim() };
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("GIF picture", &["gif"])
+                .set_file_name(&format!("{base}.gif"))
+                .save_file()
+            {
+                let mut path = path;
+                if path.extension().is_none() {
+                    path.set_extension("gif");
+                }
+                self.start_gif_export(opts, path);
             }
         }
         if export_batch {
