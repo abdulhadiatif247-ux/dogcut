@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.20-selftest-report
+          name: DogCut-0.4.21-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.20-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.21-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,24 +131,25 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.20-windows-x64
-          path: dist/DogCut-0.4.20-windows-x64.zip
+          name: DogCut-0.4.21-windows-x64
+          path: dist/DogCut-0.4.21-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.20
-          name: DogCut 0.4.20 - Timeline zoom keys
+          tag_name: v0.4.21
+          name: DogCut 0.4.21 - Transition search and click timing checks
           body: |
-            DogCut 0.4.20 for Windows x64. Everything from 0.4.19 is included, plus keyboard zoom for the timeline.
+            DogCut 0.4.21 for Windows x64. Everything from 0.4.20 is included, plus transition search and click timing checks in the self-test.
 
-            - Zoom keys: press = to zoom the timeline in and - to zoom it out around the playhead. Press Z to zoom to the selected clip or clips, with a small margin. Press Shift+Z to fit the whole project. The shortcut help panel lists the three new rows.
-            - Tests: a new unit test checks that zoom to selected clip puts the clip on screen near both edges and that an empty selection leaves the zoom alone.
+            - Transitions search: the Transitions panel has a search box above the category chips. Type part of a transition name to filter the tiles. If nothing matches, the panel says so.
+            - Click timing checks in the self-test: the app's own self-test now times every control added from 0.4.15 to 0.4.20 and one repaint frame: select all clips, zoom in and out keys, zoom to selected clip, zoom to fit, full screen preview toggle, In and Out points, the ratio menu, 4:3, 3:4 and 21:9 canvas changes, the trim to playhead menu action, effects search, transition search, Apply to all joins, home search and home sort. The Windows build fails if any of these takes 500 ms or more.
+            - Refactor: Apply to all joins is now one app method, so the button and the timing check run the same code.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.20-windows-x64.zip
+          files: dist/DogCut-0.4.21-windows-x64.zip
           fail_on_unmatched_files: true
