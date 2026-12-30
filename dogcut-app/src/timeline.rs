@@ -195,6 +195,13 @@ impl DogCutApp {
                         if icon_menu_row(ui, Icon::Scissors, "Split at playhead", "S") {
                             act = Some("split");
                         }
+                        // 0.4.17 trim to playhead, like CapCut's trim shortcuts.
+                        if icon_menu_row(ui, Icon::ArrowLeft, "Trim start to playhead", "Q") {
+                            act = Some("trim_start");
+                        }
+                        if icon_menu_row(ui, Icon::ArrowRight, "Trim end to playhead", "W") {
+                            act = Some("trim_end");
+                        }
                         if icon_menu_row(ui, Icon::Copy, "Copy", "Ctrl+C") {
                             act = Some("copy");
                         }
@@ -298,6 +305,14 @@ impl DogCutApp {
                 "split" => {
                     self.selected_clip = Some(clip_id);
                     self.timed("Split", |s| s.split_selected());
+                }
+                "trim_start" => {
+                    self.selected_clip = Some(clip_id);
+                    self.trim_clip_to_playhead(clip_id, false);
+                }
+                "trim_end" => {
+                    self.selected_clip = Some(clip_id);
+                    self.trim_clip_to_playhead(clip_id, true);
                 }
                 "copy" => {
                     if self.selected_clips.len() > 1 && self.selected_clips.contains(&clip_id) {
@@ -1743,6 +1758,14 @@ impl DogCutApp {
                 self.drag = None;
                 self.drag_changed = false;
             } else if let Some(pos) = pointer {
+                // 0.4.17 auto-scroll while a clip is dragged near the timeline edge.
+                if content_w > 1.0 {
+                    if pos.x < content_left + 22.0 && self.scroll_x > 0.0 {
+                        self.scroll_x = (self.scroll_x - 14.0).clamp(0.0, max_scroll_x);
+                    } else if pos.x > content_right - 22.0 && self.scroll_x < max_scroll_x {
+                        self.scroll_x = (self.scroll_x + 14.0).clamp(0.0, max_scroll_x);
+                    }
+                }
                 let first_track_top = row_ys.first().copied().unwrap_or(tracks_top + TRACK_H + TRACK_GAP);
                 self.apply_drag(&drag, pos, &display, first_track_top, content_left);
                 match drag.mode {

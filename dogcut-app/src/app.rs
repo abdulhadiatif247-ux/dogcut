@@ -1053,6 +1053,43 @@ impl DogCutApp {
         }
     }
 
+    /// 0.4.17 trim a clip to the playhead. `keep_left` keeps the part before
+    /// the playhead and drops the rest (trim end); false keeps the part after.
+    pub(crate) fn trim_clip_to_playhead(&mut self, cid: u64, keep_left: bool) {
+        self.pause();
+        let Some(clip) = self.project.clip(cid).cloned() else { return };
+        let t = self.playhead;
+        let ok = if keep_left {
+            t > clip.start + 0.05 && t < clip.end() - 1e-6
+        } else {
+            t > clip.start + 1e-6 && t < clip.end() - 0.05
+        };
+        if !ok {
+            self.status = "Move the playhead inside the clip, away from the edges.".into();
+            return;
+        }
+        self.push_undo();
+        if let Some(c) = self.project.clip_mut(cid) {
+            if keep_left {
+                c.duration = t - c.start;
+            } else {
+                let d = t - c.start;
+                c.in_point += d * c.speed.max(0.01) as f64;
+                c.start = t;
+                c.duration -= d;
+            }
+        }
+        self.dirty = true;
+        self.preview_rev = self.preview_rev.wrapping_add(1);
+        self.auto_save();
+        self.status = if keep_left {
+            "Trimmed clip end to the playhead"
+        } else {
+            "Trimmed clip start to the playhead"
+        }
+        .into();
+    }
+
     pub(crate) fn load_audio_bank(&mut self) {
         self.bank.clear();
         for asset in &self.project.assets {
@@ -4689,7 +4726,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, d, akey, left, right, home, end, esc, mkey, ikey, fkey) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, akey, left, right, home, end, esc, mkey, ikey, fkey, qkey, wkey) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -4712,6 +4749,8 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::M),
                 i.key_pressed(egui::Key::I),
                 i.key_pressed(egui::Key::F),
+                i.key_pressed(egui::Key::Q),
+                i.key_pressed(egui::Key::W),
             )
         });
         if esc {
@@ -4783,6 +4822,12 @@ impl DogCutApp {
             self.status = format!("Out point set at {}", crate::theme::format_time(self.playhead));
         } else if s && !command {
             self.timed("Split", |s| s.split_selected());
+        } else if (qkey || wkey) && !command {
+            if let Some(id) = self.selected_clip {
+                self.trim_clip_to_playhead(id, wkey);
+            } else {
+                self.status = "Select a clip first, then press Q or W.".into();
+            }
         } else if left && !command {
             self.nudge_playhead(-1.0 / self.project.fps.max(1) as f64);
         } else if right && !command {
@@ -6155,6 +6200,56 @@ mod visual_tests {
         app.set_timeline_zoom(20.0);
         let screen_x = app.playhead as f32 * app.zoom - app.scroll_x;
         assert!((0.0..=800.0).contains(&screen_x), "playhead at {screen_x}");
+    }
+
+    #[test]
+    fn trim_to_playhead_keeps_the_right_half() {
+        let _app_lock = lock_app();
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::default());
+        let tools = MediaTools::discover();
+        let work = std::env::temp_dir().join("dogcut-trim-test");
+        let _ = std::fs::create_dir_all(&work);
+        let mut app = DogCutApp::build(&ctx, tools, work.join("cache"), work.join("projects"));
+        app.screen = Screen::Editor;
+        let mut p = dogcut_core::model::Project::new();
+        let aid = p.add_asset(dogcut_core::model::Asset {
+            id: 0,
+            name: "a.mp4".into(),
+            path: work.join("a.mp4"),
+            kind: dogcut_core::model::TrackKind::Video,
+            duration: 20.0,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            has_audio: false,
+            cache_key: "trim-test".into(),
+            is_image: false,
+        });
+        let cid = p.add_clip(0, aid, 1.0, 2.0, 4.0, 1.0).unwrap();
+        p.clip_mut(cid).unwrap().speed = 2.0;
+        app.project = p;
+        // Playhead before the clip does nothing.
+        app.playhead = 0.5;
+        app.trim_clip_to_playhead(cid, false);
+        assert!((app.project.clip(cid).unwrap().start - 1.0).abs() < 1e-9);
+        // Trim the start to the playhead at 2.0 s: 1 s of timeline = 2 s of source.
+        app.playhead = 2.0;
+        app.trim_clip_to_playhead(cid, false);
+        let c = app.project.clip(cid).unwrap();
+        assert!((c.start - 2.0).abs() < 1e-9, "start {}", c.start);
+        assert!((c.duration - 3.0).abs() < 1e-9, "duration {}", c.duration);
+        assert!((c.in_point - 4.0).abs() < 1e-9, "in_point {}", c.in_point);
+        // Trim the end to the playhead at 3.0 s keeps the first second.
+        app.playhead = 3.0;
+        app.trim_clip_to_playhead(cid, true);
+        let c = app.project.clip(cid).unwrap();
+        assert!((c.start - 2.0).abs() < 1e-9);
+        assert!((c.duration - 1.0).abs() < 1e-9, "duration {}", c.duration);
+        // Undo brings the full clip back.
+        app.undo();
+        let c = app.project.clip(cid).unwrap();
+        assert!((c.duration - 3.0).abs() < 1e-9, "undo duration {}", c.duration);
     }
 
 }

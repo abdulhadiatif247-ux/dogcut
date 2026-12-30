@@ -199,7 +199,7 @@ impl DogCutApp {
                         ui.add_space(6.0);
                         divider(ui);
                         ui.add_space(6.0);
-                        let rows: [(&str, &str); 18] = [
+                        let rows: [(&str, &str); 19] = [
                             ("Space", "Play or pause"),
                             ("F", "Full screen preview"),
                             ("Delete", "Delete selected clip"),
@@ -209,6 +209,7 @@ impl DogCutApp {
                             ("Ctrl+D", "Duplicate selected clip"),
                             ("Ctrl+A", "Select all clips"),
                             ("S", "Split selected clip"),
+                            ("Q / W", "Trim clip start / end to playhead"),
                             ("M", "Add marker at playhead"),
                             ("I / O", "Set In or Out point for range"),
                             ("Ctrl+C / Ctrl+V", "Copy or paste clip"),
