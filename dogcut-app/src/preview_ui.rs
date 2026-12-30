@@ -178,6 +178,13 @@ impl DogCutApp {
                     };
                 }
 
+                // 0.4.15 full screen preview button, left of the quality box.
+                let fs_rect = Rect::from_min_size(Pos2::new(q_rect.left() - 8.0 - 28.0, top.top() + 4.0), Vec2::new(28.0, 26.0));
+                if preview_icon_button(ui, fs_rect, "pv_fullscreen", Icon::Fullscreen, self.theater_mode, "Full screen preview (F)") {
+                    self.theater_mode = !self.theater_mode;
+                    self.status = if self.theater_mode { "Full screen preview. Esc exits.".into() } else { "Full screen preview off".into() };
+                }
+
                 let usable = Rect::from_min_max(
                     Pos2::new(area.left() + 12.0, area.top() + top_h),
                     Pos2::new(area.right() - 12.0, area.bottom() - controls_h),
@@ -930,6 +937,77 @@ impl DogCutApp {
                     FontId::new(10.5, egui::FontFamily::Proportional),
                     text_3(),
                 );
+            });
+    }
+}
+
+impl DogCutApp {
+    /// 0.4.15 Full screen preview: a black cover over the whole window with
+    /// the preview frame fitted in the middle. Click plays or pauses, the X
+    /// button or Esc exits.
+    pub(crate) fn theater_preview(&mut self, ctx: &egui::Context) {
+        if !self.theater_mode || self.screen != crate::app::Screen::Editor {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("dogcut_theater"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(rect, Rounding::ZERO, Color32::from_rgb(4, 4, 5));
+                let (aw, ah) = dogcut_core::model::Project::aspect_ratio(self.project.aspect);
+                let pad = 18.0f32;
+                let scale = ((rect.width() - pad * 2.0) / aw as f32)
+                    .min((rect.height() - pad * 2.0) / ah as f32)
+                    .max(10.0);
+                let canvas = Rect::from_center_size(rect.center(), Vec2::new(aw as f32 * scale, ah as f32 * scale));
+                rr_fill(p, canvas.expand(1.5), 3.5, shade(1, 1, 1));
+                if let Some(tex) = &self.preview_tex {
+                    rr_image(
+                        p,
+                        tex.id(),
+                        canvas,
+                        2.0,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                rr_stroke(p, canvas.expand(1.5), 3.5, Stroke::new(1.0_f32, shade(42, 42, 43)));
+
+                // Exit button at the top right.
+                let ex = Rect::from_min_size(Pos2::new(rect.right() - 48.0, rect.top() + 14.0), Vec2::new(32.0, 32.0));
+                let over_ex = ctx.input(|i| i.pointer.hover_pos()).map(|q| ex.contains(q)).unwrap_or(false);
+                let ep = ui.painter_at(ex);
+                rr_fill(&ep, ex, 8.0, if over_ex { shade(64, 64, 66) } else { Color32::from_rgba_unmultiplied(28, 28, 30, 225) });
+                rr_stroke(&ep, ex, 8.0, Stroke::new(1.0_f32, border_soft()));
+                draw_icon(&ep, ex.center(), Icon::Close, 15.0, Color32::WHITE);
+
+                // Timecode and play state at the bottom.
+                let fps = self.project.fps.max(1);
+                p.text(
+                    Pos2::new(rect.center().x, rect.bottom() - 22.0),
+                    Align2::CENTER_CENTER,
+                    format!(
+                        "{} / {}   \u{00B7}   Click: play or pause   \u{00B7}   Esc: exit",
+                        format_timecode(self.playhead, fps),
+                        format_timecode(self.total_duration(), fps)
+                    ),
+                    FontId::new(12.0, egui::FontFamily::Proportional),
+                    Color32::from_rgba_unmultiplied(222, 222, 222, 225),
+                );
+                if resp.hovered() || over_ex {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    if over_ex {
+                        self.theater_mode = false;
+                    } else {
+                        let c = ctx.clone();
+                        self.timed("Play", |s| s.toggle_play(&c));
+                    }
+                }
             });
     }
 }

@@ -96,6 +96,7 @@ pub enum Icon {
     Settings,
     Marker,
     Ripple,
+    Fullscreen,
 }
 
 /// Draw one vector icon centered at `c`, about `s` pixels wide and tall.
@@ -686,6 +687,15 @@ pub fn draw_icon(p: &egui::Painter, c: Pos2, icon: Icon, s: f32, color: Color32)
             line((0.34, 0.10), (0.34, -0.06));
             line((0.34, -0.06), (0.18, -0.06));
             line((0.34, -0.06), (0.34, -0.24));
+        }
+        Icon::Fullscreen => {
+            // Four corner brackets around an empty screen.
+            poly(&[(-0.34, -0.18), (-0.34, -0.34), (-0.18, -0.34)]);
+            poly(&[(0.18, -0.34), (0.34, -0.34), (0.34, -0.18)]);
+            poly(&[(0.34, 0.18), (0.34, 0.34), (0.18, 0.34)]);
+            poly(&[(-0.18, 0.34), (-0.34, 0.34), (-0.34, 0.18)]);
+            line((-0.12, 0.0), (0.12, 0.0));
+            line((0.0, -0.12), (0.0, 0.12));
         }
         Icon::Fit => {
             poly(&[(-0.32, -0.16), (-0.32, -0.32), (-0.16, -0.32)]);

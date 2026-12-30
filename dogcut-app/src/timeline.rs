@@ -599,11 +599,19 @@ impl DogCutApp {
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
         self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
 
-        // Mouse wheel: shift + wheel scrolls time, plain wheel scrolls tracks.
+        // Mouse wheel: shift + wheel scrolls time, plain wheel scrolls tracks,
+        // Ctrl + wheel (0.4.15) zooms around the pointer like CapCut.
         let hover_pos = ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0));
         if area.contains(hover_pos) {
-            let (delta, shift) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift));
-            if shift || delta.x.abs() > delta.y.abs() {
+            let (delta, shift, ctrl) = ui.input(|i| (i.raw_scroll_delta, i.modifiers.shift, i.modifiers.command));
+            if ctrl && delta.y.abs() > 0.01 {
+                let ptr_t = ((hover_pos.x - content_left + self.scroll_x) / self.zoom.max(0.1)).max(0.0);
+                let nz = (self.zoom * if delta.y > 0.0 { 1.15 } else { 1.0 / 1.15 }).clamp(4.0, 120.0);
+                let span = (total as f32 + 10.0) * nz;
+                let max_x = (span - content_w).max(0.0);
+                self.zoom = nz;
+                self.scroll_x = (ptr_t * nz - (hover_pos.x - content_left)).clamp(0.0, max_x);
+            } else if shift || delta.x.abs() > delta.y.abs() {
                 self.scroll_x = (self.scroll_x - delta.x - if shift { delta.y } else { 0.0 }).clamp(0.0, max_scroll_x);
             } else if max_scroll_y > 0.0 {
                 self.scroll_y = (self.scroll_y - delta.y).clamp(0.0, max_scroll_y);
@@ -984,17 +992,38 @@ impl DogCutApp {
                         }
                     }
                 } else {
-                    let mid = rect.center().y + 6.0;
-                    let mut bx = rect.left() + 6.0;
-                    let mut k = 0u32;
-                    while bx < rect.right() - 5.0 {
-                        let h = 2.0 + (((clip.id as u32).wrapping_mul(31).wrapping_add(k.wrapping_mul(17))) % 9) as f32;
+                    // 0.4.15 real waveform from the audio copy. The peaks are
+                    // mapped through trim, speed and reverse so the bars match
+                    // the sound that plays at that point of the clip.
+                    let mid = rect.center().y + 5.0;
+                    let amp = (rect.height() * 0.5 - 13.0).max(2.0);
+                    let wave_col = if selected { shade(245, 245, 245) } else { shade(158, 158, 160) };
+                    let peaks = self.waveforms.get(&clip.asset_id).filter(|p| !p.is_empty());
+                    if let Some(peaks) = peaks {
+                        let asset_dur = project.asset(clip.asset_id).map(|a| a.duration.max(0.01)).unwrap_or(1.0);
+                        let n = peaks.len() as f64;
+                        let mut bx = rect.left() + 4.0;
+                        while bx < rect.right() - 3.0 {
+                            let tl = ((bx - rect.left()) / self.zoom.max(0.1)) as f64;
+                            let src = if clip.reverse {
+                                clip.in_point + (clip.duration - tl).clamp(0.0, clip.duration) * clip.speed.max(0.01) as f64
+                            } else {
+                                clip.in_point + tl * clip.speed.max(0.01) as f64
+                            };
+                            let idx = (((src / asset_dur) * n).floor() as isize).clamp(0, n as isize - 1) as usize;
+                            let p = (peaks[idx] * 1.7).clamp(0.0, 1.0);
+                            let h = 1.0 + p * amp;
+                            clip_painter.line_segment(
+                                [Pos2::new(bx, mid - h), Pos2::new(bx, mid + h)],
+                                Stroke::new(1.6_f32, wave_col),
+                            );
+                            bx += 3.0;
+                        }
+                    } else {
                         clip_painter.line_segment(
-                            [Pos2::new(bx, mid - h), Pos2::new(bx, mid + h)],
-                            Stroke::new(1.0_f32, shade(112, 112, 114)),
+                            [Pos2::new(rect.left() + 6.0, mid), Pos2::new(rect.right() - 6.0, mid)],
+                            Stroke::new(1.4_f32, wave_col),
                         );
-                        bx += 4.0;
-                        k += 1;
                     }
                 }
                 // 0.4.14 colour label drawn on the clip body and trim handles.

@@ -77,6 +77,37 @@ impl PcmWav {
     }
 }
 
+/// 0.4.15 Real waveform for the timeline: peak amplitude (0..1) for `buckets`
+/// equal time slices across the whole file. Plain maths on the memory-mapped
+/// PCM. Long files read at most about 48 frames per bucket.
+pub fn waveform_peaks(wav: &PcmWav, buckets: usize) -> Vec<f32> {
+    let buckets = buckets.max(1);
+    let frames = wav.frames as i64;
+    if frames <= 0 {
+        return vec![0.0; buckets];
+    }
+    let mut peaks = vec![0.0f32; buckets];
+    let step = (frames / (buckets as i64 * 48)).max(1);
+    for (b, peak) in peaks.iter_mut().enumerate() {
+        let f0 = b as i64 * frames / buckets as i64;
+        let f1 = (((b as i64 + 1) * frames / buckets as i64).max(f0 + 1)).min(frames);
+        let mut f = f0;
+        let mut m = 0.0f32;
+        while f < f1 {
+            let mut v = wav.sample(f, 0).abs();
+            if wav.channels > 1 {
+                v = v.max(wav.sample(f, 1).abs());
+            }
+            if v > m {
+                m = v;
+            }
+            f += step;
+        }
+        *peak = m.min(1.0);
+    }
+    peaks
+}
+
 /// 0.4.12 Detect beats with plain math: short-time energy at 10 ms hops,
 /// positive energy change (onset), local peak pick with a minimum gap.
 /// Returns times in source seconds inside `from..to`.
@@ -842,6 +873,25 @@ mod beat_tests {
         for &c in &clicks {
             assert!(beats.iter().any(|&b| (b - c).abs() < 0.08), "missed click {c}: {beats:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn waveform_peaks_follow_loud_and_quiet_parts() {
+        let dir = std::env::temp_dir().join(format!("dogcut-wave-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("waves.wav");
+        // Two loud clicks at 0.5 s and 2.0 s, silence elsewhere.
+        click_wav(&path, 8000, 3.0, &[0.5, 2.0]);
+        let wav = PcmWav::open(&path).unwrap();
+        let peaks = waveform_peaks(&wav, 30);
+        assert_eq!(peaks.len(), 30);
+        // 0.1 s per bucket: bucket 5 covers the first click, 20 the second.
+        assert!(peaks[5] > 0.6, "loud click peak missing: {}", peaks[5]);
+        assert!(peaks[20] > 0.6, "second click peak missing: {}", peaks[20]);
+        // Quiet bucket between the clicks stays low.
+        assert!(peaks[12] < 0.05, "quiet part too loud: {}", peaks[12]);
+        assert!(peaks.iter().all(|p| (0.0..=1.0).contains(p)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

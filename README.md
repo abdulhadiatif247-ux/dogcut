@@ -8,11 +8,17 @@ DogCut is made by Abdul Hadi Atif. It is open source under GPLv3.
 
 Get the latest Windows build from [Releases](https://github.com/abdulhadiatif247-ux/dogcut/releases).
 
-1. Download `DogCut-0.4.14-windows-x64.zip`.
+1. Download `DogCut-0.4.15-windows-x64.zip`.
 2. Unzip it to a folder.
 3. Run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the `.dll` files in the same folder.
 
 Windows may show a SmartScreen warning because this build is not code-signed. Choose **More info**, then **Run anyway**.
+
+## What is in 0.4.15
+
+- Real audio waveforms: audio clips on the timeline now draw the real sound shape from the audio copy instead of sample bars. The bars follow trimming, speed changes and reverse, so the wave matches what plays at that point of the clip.
+- Full screen preview: the full screen button in the player strip (or the F key) shows the preview on a black screen fitted to the canvas. Click to play or pause. Click the X or press Esc to exit.
+- Keyboard: I and O set the In and Out points at the playhead. Ctrl + mouse wheel zooms the timeline around the pointer. The shortcut help panel lists the new keys.
 
 ## What is in 0.4.14
 
@@ -325,4 +331,5 @@ DogCut has no accounts, no ads, no analytics, no AI and no network code. It only
 0.4.11: keyframe easing menu with curve icon in preview and export; preview drag outline with corner and rotate handles; text panel with nine bundled fonts and spacing, stroke, background and align controls; code-made sound effects row with preview play and add at playhead.
 0.4.12: media library with Import folder, search, favorite stars, sort by name/date/length and filmstrip video cards; right-click Replace clip keeps place, length, speed, keyframes and effects; Detect beats with blue B markers on the ruler and Snap to beats; batch export of several In/Out ranges as name_01.mp4, name_02.mp4 in one folder; project templates saved from the top bar and shown as cards on the start screen with media asked again.
 0.4.13: subtitle panel with SRT import/export and editable list with Go to; preview quality dropdown Full/Half/Quarter with disk frame cache; project version history keeps the last 10 manual saves with Open and confirmed Restore; RGB colour curves in the Adjust tab with All, Red, Green and Blue channels, a point-drag graph and Reset, used in preview and export.
+0.4.15: real audio waveforms on the timeline that follow trim, speed and reverse; full screen preview from the button or the F key; I and O set In and Out points; Ctrl + mouse wheel zooms the timeline around the pointer.
 0.4.14: export presets (YouTube 1080p, YouTube 4K, Shorts / Reels, WhatsApp small, Custom) with bitrate and CRF sliders, real encoder picker (x264, x265, NVENC, QSV, AMF) and estimated file size; missing media relink window with Locate, Locate folder, Skip and Relink all found; draggable track heights with double-click reset; clip colour labels and clip rename; Auto enhance button with one-click undo.

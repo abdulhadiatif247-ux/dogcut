@@ -49,6 +49,7 @@ impl DogCutApp {
         self.settings_window(ctx);
         self.versions_window(ctx);
         self.relink_window(ctx);
+        self.theater_preview(ctx);
         self.transition_drag_overlay(ctx);
     }
 
@@ -198,19 +199,24 @@ impl DogCutApp {
                         ui.add_space(6.0);
                         divider(ui);
                         ui.add_space(6.0);
-                        let rows: [(&str, &str); 12] = [
+                        let rows: [(&str, &str); 17] = [
                             ("Space", "Play or pause"),
+                            ("F", "Full screen preview"),
                             ("Delete", "Delete selected clip"),
                             ("Ctrl+Z", "Undo"),
                             ("Ctrl+Y", "Redo"),
                             ("Ctrl+S", "Save project"),
                             ("Ctrl+D", "Duplicate selected clip"),
                             ("S", "Split selected clip"),
+                            ("M", "Add marker at playhead"),
+                            ("I / O", "Set In or Out point for range"),
                             ("Ctrl+C / Ctrl+V", "Copy or paste clip"),
                             ("Ctrl+E", "Export"),
+                            ("Ctrl+Wheel", "Zoom the timeline"),
+                            ("Shift+Wheel", "Scroll the timeline"),
                             ("Left / Right", "Step one frame"),
                             ("Home / End", "Jump to start or end"),
-                            ("Esc", "Close panel or cancel crop"),
+                            ("Esc", "Close panel, crop or full screen"),
                         ];
                         for (key, what) in rows {
                             ui.horizontal(|ui| {

@@ -324,6 +324,10 @@ pub struct DogCutApp {
     pub(crate) preview_key: (u64, u64),
     pub(crate) preview_rev: u64,
     pub(crate) thumbs: HashMap<u64, Vec<TextureHandle>>,
+    /// 0.4.15 timeline waveform peaks per asset, 0..1 per bucket.
+    pub(crate) waveforms: HashMap<u64, Vec<f32>>,
+    /// 0.4.15 full screen preview mode.
+    pub(crate) theater_mode: bool,
     pub(crate) logo_tex: Option<TextureHandle>,
     pub(crate) drag: Option<DragState>,
     pub(crate) drag_changed: bool,
@@ -585,6 +589,8 @@ impl DogCutApp {
             preview_key: (u64::MAX, u64::MAX),
             preview_rev: 0,
             thumbs: HashMap::new(),
+            waveforms: HashMap::new(),
+            theater_mode: false,
             logo_tex: None,
             drag: None,
             drag_changed: false,
@@ -1045,6 +1051,10 @@ impl DogCutApp {
             if asset.has_audio {
                 let path = proxy_audio_path(&self.cache_dir, asset);
                 if let Ok(wav) = PcmWav::open(&path) {
+                    // 0.4.15 real waveform peaks for the timeline.
+                    self.waveforms
+                        .entry(asset.id)
+                        .or_insert_with(|| dogcut_core::audio::waveform_peaks(&wav, 480));
                     self.bank.insert(asset.id, std::sync::Arc::new(wav));
                 }
             }
@@ -1056,6 +1066,9 @@ impl DogCutApp {
             if asset.has_audio {
                 let path = proxy_audio_path(&self.cache_dir, &asset);
                 if let Ok(wav) = PcmWav::open(&path) {
+                    self.waveforms
+                        .entry(asset_id)
+                        .or_insert_with(|| dogcut_core::audio::waveform_peaks(&wav, 480));
                     self.bank.insert(asset_id, std::sync::Arc::new(wav));
                 }
             }
@@ -1517,6 +1530,8 @@ impl DogCutApp {
         self.redo.clear();
         self.bank.clear();
         self.thumbs.clear();
+        self.waveforms.clear();
+        self.theater_mode = false;
         self.thumb_pending.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
@@ -1553,6 +1568,8 @@ impl DogCutApp {
         self.scroll_y = 0.0;
         self.bank.clear();
         self.thumbs.clear();
+        self.waveforms.clear();
+        self.theater_mode = false;
         self.thumb_pending.clear();
         self.preview_tex = None;
         self.preview_key = (u64::MAX, u64::MAX);
@@ -4633,7 +4650,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc, mkey) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc, mkey, ikey, fkey) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -4653,12 +4670,15 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::End),
                 i.key_pressed(egui::Key::Escape),
                 i.key_pressed(egui::Key::M),
+                i.key_pressed(egui::Key::I),
+                i.key_pressed(egui::Key::F),
             )
         });
         if esc {
             if self.crop_mode {
                 self.cancel_crop();
             }
+            self.theater_mode = false;
             self.help_open = false;
             self.menu_open = false;
             self.pick_color_mode = false;
@@ -4698,6 +4718,15 @@ impl DogCutApp {
             self.timed("Delete clip", |s| s.delete_selection());
         } else if mkey && !command {
             self.add_marker_at_playhead();
+        } else if fkey && !command && self.selected_overlay.is_none() && !self.crop_mode {
+            self.theater_mode = !self.theater_mode;
+            self.status = if self.theater_mode { "Full screen preview. Esc exits.".into() } else { "Full screen preview off".into() };
+        } else if ikey && !command {
+            self.export_in = Some(self.playhead);
+            self.status = format!("In point set at {}", crate::theme::format_time(self.playhead));
+        } else if o && !command {
+            self.export_out = Some(self.playhead);
+            self.status = format!("Out point set at {}", crate::theme::format_time(self.playhead));
         } else if s && !command {
             self.timed("Split", |s| s.split_selected());
         } else if left && !command {
