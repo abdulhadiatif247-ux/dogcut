@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.24-selftest-report
+          name: DogCut-0.4.25-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.24-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.25-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,27 +131,27 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.24-windows-x64
-          path: dist/DogCut-0.4.24-windows-x64.zip
+          name: DogCut-0.4.25-windows-x64
+          path: dist/DogCut-0.4.25-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.24
-          name: DogCut 0.4.24 - Visual pass and full screenshot tour
+          tag_name: v0.4.25
+          name: DogCut 0.4.25 - Four visual fixes
           body: |
-            DogCut 0.4.24 for Windows x64. Everything from 0.4.23 is included, plus a visual fix pass and a full screenshot tour.
+            DogCut 0.4.25 for Windows x64. Everything from 0.4.24 is included, plus four visual fixes.
 
-            - Full screenshot tour: the screenshot test now renders 31 real app surfaces into docs/shots: home, editor with timeline, Effects, Transitions, Filters, Stickers, Adjust, Speed, Masks, Background removal, Keyframes, Animation, Auto captions, Text basic, full Text style grid, Export, ratio menu, keyboard shortcuts, clip right-click menu, empty timeline menu, home card menu, Project Settings and the four themes. The test clock now moves forward between frames, so popups and dialogs fade in fully before the shot instead of looking see-through.
-            - Text colour row: the Text tab now shows one small colour swatch on the right of the Color, Stroke, Background, Glow and Shadow rows. Click it to open the colour picker. Before, the stock picker button was wide and the row showed two swatches.
-            - Filters panel: removed the second "All" chip. Category chips now match the other panels.
-            - Font row width: the horizontal font chip row is now clamped to the panel width, so right-aligned rows in the Text tab stay inside the panel.
-            - Tests: clippy with -D warnings, all unit tests, and the self-test click timing rows still pass.
+            - Font chip: the "System font" row in the Text tab now draws its chip inside the row. Long font names are cut with "..." to fit and never pass the panel edge. The full name shows on hover.
+            - Export dialog: it is now 560 px wide with 22 px side padding and more space between groups. Preset chips and size boxes fit on single rows, so the dialog is shorter and easier to read.
+            - Right inspector: 14 px side padding, 12 px bottom padding, a slim scroll bar that is always visible, and an 18 px gap after the last row so the bottom control can scroll fully into view. Value boxes no longer sit on the edge.
+            - Text style grid: now 4 larger tiles per row instead of 6. Each tile has the style name written under it. Tiles are 54 px tall with name text below; the full name shows on hover.
+            - Screenshots: the tour is regenerated in docs/shots and the changed panels were checked by eye.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.24-windows-x64.zip
+          files: dist/DogCut-0.4.25-windows-x64.zip
           fail_on_unmatched_files: true
