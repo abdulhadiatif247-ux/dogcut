@@ -117,13 +117,20 @@ impl DogCutApp {
         let mut export_gif_clicked = false;
         let mut export_batch = false;
         let mut close_after = false;
+        // 0.4.25: wider export panel with more air, closer to CapCut.
         egui::Window::new("Export")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(408.0)
+            .default_width(560.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                Frame::window(&ctx.style())
+                    .inner_margin(Margin::symmetric(22.0, 16.0)),
+            )
             .show(ctx, |ui| {
+                ui.set_min_width(516.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
                 if let Some(exp) = &self.exporting {
                     let head = if self.gif_export { "Exporting GIF" } else if self.audio_export { "Exporting MP3" } else { "Exporting MP4" };
                     ui.label(egui::RichText::new(head).size(15.0).strong().color(text()));

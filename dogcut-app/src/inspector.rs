@@ -64,7 +64,12 @@ impl DogCutApp {
             .frame(
                 Frame::none()
                     .fill(shade(19, 19, 20))
-                    .inner_margin(Margin::symmetric(10.0, 8.0)),
+                    .inner_margin(Margin {
+                        left: 14.0,
+                        right: 14.0,
+                        top: 10.0,
+                        bottom: 12.0,
+                    }),
             )
             .show(ctx, |ui| {
                 self.inspector_rect = ui.max_rect().expand2(Vec2::new(10.0, 8.0));
@@ -222,9 +227,11 @@ impl DogCutApp {
                     }
                 }
 
+                // 0.4.25: always show a slim scroll bar and keep a bottom
+                // gap so the last row can scroll fully into view.
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 5.0;
@@ -234,6 +241,7 @@ impl DogCutApp {
                             Mode::Clip(cid) => self.clip_inspector(ui, cid),
                             Mode::Details => self.inspector_details(ui),
                         }
+                        ui.add_space(18.0);
                         let r = ui.min_rect().right();
                         content_right = content_right.max(r);
                     });
@@ -356,19 +364,55 @@ impl DogCutApp {
             });
         }
         ui.add_space(2.0);
-        // Font picker for system fonts.
-        ui.horizontal(|ui| {
-            ui.label(label_text("System font"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let name = if ov.font_name.is_empty() { "System" } else { ov.font_name.as_str() };
-                if chip_button(ui, &truncate_name(name, 16), self.font_picker_open).clicked() {
-                    self.font_picker_open = !self.font_picker_open;
-                    if self.font_picker_open && self.font_list.is_none() {
-                        self.font_list = Some(art::system_fonts());
-                    }
+        // Font picker for system fonts. 0.4.25: the chip is drawn inside the
+        // row rect and its label is cut to fit, so long names never clip at
+        // the panel edge. The full name shows on hover.
+        {
+            let full_name = if ov.font_name.is_empty() { "System".to_string() } else { ov.font_name.clone() };
+            let row_w = ui.available_width().max(80.0);
+            let (row, _) = ui.allocate_exact_size(Vec2::new(row_w, 26.0), Sense::hover());
+            let p = ui.painter_at(row);
+            p.text(
+                Pos2::new(row.left(), row.center().y),
+                Align2::LEFT_CENTER,
+                "System font",
+                FontId::new(11.5, egui::FontFamily::Proportional),
+                text_3(),
+            );
+            let max_chip = (row.width() - 96.0).max(48.0);
+            let mut shown = truncate_name(&full_name, 14);
+            let mut gal = p.layout_no_wrap(shown.clone(), FontId::new(12.0, egui::FontFamily::Proportional), text());
+            while gal.size().x + 20.0 > max_chip && shown.chars().count() > 2 {
+                let keep = shown.chars().count().saturating_sub(2);
+                shown = truncate_name(&full_name, keep);
+                gal = p.layout_no_wrap(shown.clone(), FontId::new(12.0, egui::FontFamily::Proportional), text());
+            }
+            let chip_w = (gal.size().x + 20.0).min(max_chip).max(40.0);
+            let chip = Rect::from_min_size(Pos2::new(row.right() - chip_w, row.top() + 2.0), Vec2::new(chip_w, 22.0));
+            let resp = ui.interact(chip, ui.id().with("dogcut_font_chip"), Sense::click());
+            let sel = self.font_picker_open;
+            let fill = if sel {
+                shade(228, 228, 228)
+            } else if resp.hovered() {
+                hover()
+            } else {
+                raised()
+            };
+            rr_fill(&p, chip, 8.0, fill);
+            rr_stroke(&p, chip, 8.0, Stroke::new(1.0_f32, if sel { shade(228, 228, 228) } else { border_soft() }));
+            let tcol = if sel { on_primary() } else { text() };
+            let g2 = p.layout_no_wrap(shown, FontId::new(12.0, egui::FontFamily::Proportional), tcol);
+            p.galley(chip.center() - g2.size() / 2.0, g2, tcol);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.on_hover_text(format!("Font: {full_name}")).clicked() {
+                self.font_picker_open = !self.font_picker_open;
+                if self.font_picker_open && self.font_list.is_none() {
+                    self.font_list = Some(art::system_fonts());
                 }
-            });
-        });
+            }
+        }
         if self.font_picker_open {
             self.ensure_font_previews(ui.ctx());
             let fonts = self.font_list.clone().unwrap_or_default();
@@ -529,20 +573,32 @@ impl DogCutApp {
         if list.is_empty() {
             ui.label(small_label("No style matches this name."));
         }
-        let cols = 6usize;
-        let gap = 5.0f32;
+        // 0.4.25: 4 larger tiles per row (like CapCut) with the style name
+        // readable under every tile.
+        let cols = 4usize;
+        let gap = 6.0f32;
         let avail = ui.available_width();
-        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(24.0);
+        let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(40.0);
+        let th = 76.0;
         let mut apply: Option<u32> = None;
         for chunk in list.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for &(id, idx) in chunk.iter() {
                     let preset = &art::STYLE_PRESETS[idx];
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 48.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, th), Sense::click());
                     let p = ui.painter_at(rect);
+                    let tile = Rect::from_min_size(rect.min, Vec2::new(tw, 54.0));
                     let tex = self.style_tile_tex(ui.ctx(), id);
-                    draw_style_tile(&p, rect, &tex, preset, ov.style_preset == id, resp.hovered());
+                    draw_style_tile(&p, tile, &tex, preset, ov.style_preset == id, resp.hovered());
+                    let sel = ov.style_preset == id;
+                    p.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 9.0),
+                        Align2::CENTER_CENTER,
+                        truncate_name(preset.name, 11),
+                        FontId::new(9.5, egui::FontFamily::Proportional),
+                        if sel { text() } else { text_2() },
+                    );
                     if resp.clicked() {
                         apply = Some(id);
                     }
