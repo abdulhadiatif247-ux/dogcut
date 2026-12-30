@@ -455,6 +455,8 @@ pub struct DogCutApp {
     pub(crate) sticker_tint_amt: f32,
     pub(crate) effect_cat: usize,
     pub(crate) transition_cat: usize,
+    /// 0.4.21 transition name filter in the Transitions panel.
+    pub(crate) transition_search: String,
     pub(crate) filter_cat: usize,
     pub(crate) selected_join: Option<u64>,
     pub(crate) caption_input: String,
@@ -704,6 +706,7 @@ impl DogCutApp {
             sticker_tint_amt: 0.0,
             effect_cat: 0,
             transition_cat: 0,
+            transition_search: String::new(),
             filter_cat: 0,
             selected_join: None,
             caption_input: String::new(),
@@ -1058,6 +1061,51 @@ impl DogCutApp {
                 self.selected_clip = None;
             }
         }
+    }
+
+    /// 0.4.18/0.4.21 give every join on the first video track the same
+    /// transition and duration as the selected join. Returns the join count.
+    pub(crate) fn apply_transition_to_all_joins(&mut self) -> usize {
+        let cid = self.selected_join.or(self.selected_clip);
+        let Some(clip) = cid.and_then(|id| self.project.clip(id)).cloned() else {
+            self.status = "Select a join first.".into();
+            return 0;
+        };
+        let tid = clip.transition_in;
+        let dur = clip.transition_dur.max(0.1);
+        if tid == 0 {
+            self.status = "Pick a transition first.".into();
+            return 0;
+        }
+        let has_join = self
+            .project
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .map(|t| (1..t.clips.len()).any(|i| (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05))
+            .unwrap_or(false);
+        if !has_join {
+            self.status = "No other joins on the main video track.".into();
+            return 0;
+        }
+        self.push_undo();
+        let mut n = 0usize;
+        for t in self.project.tracks.iter_mut() {
+            if t.kind != TrackKind::Video {
+                continue;
+            }
+            for i in 1..t.clips.len() {
+                if (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05 {
+                    t.clips[i].transition_in = tid;
+                    t.clips[i].transition_dur = dur;
+                    n += 1;
+                }
+            }
+            break;
+        }
+        self.auto_save();
+        self.status = format!("Applied {} to {n} join(s)", dogcut_core::transitions::trans_name(tid));
+        n
     }
 
     /// 0.4.20 zoom the timeline to show the selected clips with a small margin.
@@ -1711,6 +1759,7 @@ impl DogCutApp {
         self.track_resize = None;
         self.tl_empty_menu = None;
         self.effect_search.clear();
+        self.transition_search.clear();
         self.home_search.clear();
         self.home_sort = 0;
         self.renaming_clip = None;
@@ -5432,6 +5481,72 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
     run_frame(ctx, &mut app);
     out.push(("tab switch".into(), t.elapsed().as_secs_f64() * 1000.0));
 
+    // 0.4.21: every control added in 0.4.15 to 0.4.20 must answer a click and
+    // repaint under 500 ms. main.rs fails the self-test when a row is 500 ms
+    // or more, so these rows are checked on every Windows build.
+    let t = Instant::now();
+    app.select_all_clips();
+    run_frame(ctx, &mut app);
+    out.push(("select all clips".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.set_timeline_zoom(app.zoom * 1.25);
+    run_frame(ctx, &mut app);
+    out.push(("zoom timeline in key".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.set_timeline_zoom(app.zoom / 1.25);
+    run_frame(ctx, &mut app);
+    out.push(("zoom timeline out key".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.zoom_to_selection();
+    run_frame(ctx, &mut app);
+    out.push(("zoom to selected clip".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.fit_timeline();
+    run_frame(ctx, &mut app);
+    out.push(("zoom to fit project".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.theater_mode = true;
+    run_frame(ctx, &mut app);
+    app.theater_mode = false;
+    run_frame(ctx, &mut app);
+    out.push(("full screen preview toggle".into(), t.elapsed().as_secs_f64() * 1000.0));
+    let t = Instant::now();
+    app.export_in = Some(0.2);
+    app.export_out = Some(1.2);
+    run_frame(ctx, &mut app);
+    out.push(("set in and out points".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.export_in = None;
+    app.export_out = None;
+    for (a, label) in [(4u8, "canvas ratio 4:3"), (5, "canvas ratio 3:4"), (6, "canvas ratio 21:9")] {
+        let t = Instant::now();
+        app.set_aspect(a);
+        run_frame(ctx, &mut app);
+        out.push((label.into(), t.elapsed().as_secs_f64() * 1000.0));
+    }
+    app.set_aspect(0);
+    run_frame(ctx, &mut app);
+    let t = Instant::now();
+    app.aspect_menu_pos = Some(Pos2::new(360.0, 96.0));
+    app.aspect_menu_fresh = true;
+    run_frame(ctx, &mut app);
+    out.push(("ratio menu open".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.aspect_menu_pos = None;
+    run_frame(ctx, &mut app);
+    let t = Instant::now();
+    app.tl_empty_menu = Some(Pos2::new(520.0, 700.0));
+    run_frame(ctx, &mut app);
+    out.push(("timeline empty menu".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.tl_empty_menu = None;
+    run_frame(ctx, &mut app);
+    if let Some(cid) = app.selected_clip {
+        let mid = app.project.clip(cid).map(|c| c.start + c.duration * 0.5).unwrap_or(1.0);
+        app.playhead = mid;
+        let t = Instant::now();
+        app.trim_clip_to_playhead(cid, true);
+        run_frame(ctx, &mut app);
+        out.push(("trim clip to playhead".into(), t.elapsed().as_secs_f64() * 1000.0));
+    }
+
     // Removal tool clicks: auto-pick key colour from a clicked pixel, draw a
     // watermark box once, and run the silent-parts tool.
     app.set_tool_tab(ToolTab::GreenScreen);
@@ -5520,9 +5635,31 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             run_frame(ctx, &mut app);
             out.push(("effects panel".into(), t.elapsed().as_secs_f64() * 1000.0));
             let t = Instant::now();
+            app.effect_search = "glow".into();
+            run_frame(ctx, &mut app);
+            out.push(("effect search".into(), t.elapsed().as_secs_f64() * 1000.0));
+            app.effect_search.clear();
+            run_frame(ctx, &mut app);
+            let t = Instant::now();
             app.active_tab = ToolTab::Transitions;
             run_frame(ctx, &mut app);
             out.push(("transitions panel".into(), t.elapsed().as_secs_f64() * 1000.0));
+            let t = Instant::now();
+            app.transition_search = "zoom".into();
+            run_frame(ctx, &mut app);
+            out.push(("transition search".into(), t.elapsed().as_secs_f64() * 1000.0));
+            app.transition_search.clear();
+            run_frame(ctx, &mut app);
+            if let Some(cid) = app.selected_clip {
+                app.edit_clip(cid, |c| {
+                    c.transition_in = 1;
+                    c.transition_dur = 0.4;
+                });
+            }
+            let t = Instant::now();
+            app.apply_transition_to_all_joins();
+            run_frame(ctx, &mut app);
+            out.push(("apply transition to all".into(), t.elapsed().as_secs_f64() * 1000.0));
             let t = Instant::now();
             app.active_tab = ToolTab::Filters;
             run_frame(ctx, &mut app);
@@ -5608,6 +5745,17 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
     app.back_to_home();
     run_frame(ctx, &mut app);
     app.refresh_projects();
+    let t = Instant::now();
+    app.home_search = "bench".into();
+    run_frame(ctx, &mut app);
+    out.push(("home search".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.home_search.clear();
+    let t = Instant::now();
+    app.home_sort = (app.home_sort + 1) % 3;
+    run_frame(ctx, &mut app);
+    out.push(("home sort".into(), t.elapsed().as_secs_f64() * 1000.0));
+    app.home_sort = 0;
+    run_frame(ctx, &mut app);
     if !app.projects.is_empty() {
         let card = app.projects.iter().find(|c| c.duration > 0.1).cloned().unwrap_or_else(|| app.projects[0].clone());
         app.home_selected = Some(card.path.clone());

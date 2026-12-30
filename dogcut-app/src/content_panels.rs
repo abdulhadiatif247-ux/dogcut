@@ -468,6 +468,17 @@ impl DogCutApp {
             self.after_clip_live_edit();
         }
         ui.add_space(4.0);
+        // 0.4.21 name search above the category chips, like the Effects panel.
+        let mut q = self.transition_search.clone();
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut q)
+                .hint_text("Search transitions")
+                .desired_width(ui.available_width()),
+        );
+        if resp.changed() {
+            self.transition_search = q;
+        }
+        ui.add_space(4.0);
         // Categories.
         let mut cats: Vec<String> = vec!["All".to_string()];
         cats.extend(transitions::CATEGORIES.iter().map(|s| s.to_string()));
@@ -483,11 +494,17 @@ impl DogCutApp {
         });
         ui.add_space(5.0);
         let cat_filter = if self.transition_cat == 0 { None } else { transitions::CATEGORIES.get(self.transition_cat - 1).copied() };
+        let query = self.transition_search.trim().to_ascii_lowercase();
         let list: Vec<u16> = transitions::TRANSITIONS
             .iter()
             .filter(|t| cat_filter.map(|c| t.cat == c).unwrap_or(true))
+            .filter(|t| query.is_empty() || transitions::trans_name(t.id).to_ascii_lowercase().contains(&query))
             .map(|t| t.id)
             .collect();
+        if list.is_empty() {
+            ui.label(egui::RichText::new("No transition matches this name.").size(11.0).color(text_3()));
+            return;
+        }
         let avail = ui.available_width();
         let cols = 2usize;
         let gap = 5.0;
@@ -552,36 +569,7 @@ impl DogCutApp {
                 .on_hover_text("Give every join on the main video track this transition and duration")
                 .clicked()
         {
-                let tid = clip.transition_in;
-                let dur = clip.transition_dur.max(0.1);
-                let has_join = self
-                    .project
-                    .tracks
-                    .iter()
-                    .find(|t| t.kind == dogcut_core::model::TrackKind::Video)
-                    .map(|t| (1..t.clips.len()).any(|i| (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05))
-                    .unwrap_or(false);
-                if has_join {
-                    self.push_undo();
-                    let mut n = 0usize;
-                    for t in self.project.tracks.iter_mut() {
-                        if t.kind != dogcut_core::model::TrackKind::Video {
-                            continue;
-                        }
-                        for i in 1..t.clips.len() {
-                            if (t.clips[i].start - t.clips[i - 1].end()).abs() < 0.05 {
-                                t.clips[i].transition_in = tid;
-                                t.clips[i].transition_dur = dur;
-                                n += 1;
-                            }
-                        }
-                        break;
-                    }
-                    self.auto_save();
-                    self.status = format!("Applied {} to {n} join(s)", transitions::trans_name(tid));
-                } else {
-                    self.status = "No other joins on the main video track.".into();
-                }
+            self.apply_transition_to_all_joins();
         }
         ui.add_space(4.0);
         ui.label(egui::RichText::new("The transition plays centred on the cut and renders in the preview and the exported MP4.").size(10.5).color(text_3()));
