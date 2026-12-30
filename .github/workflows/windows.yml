@@ -116,14 +116,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.13-selftest-report
+          name: DogCut-0.4.14-selftest-report
           path: ${{ runner.temp }}/dogcut-selftest/report.txt
           if-no-files-found: ignore
 
       - name: Package zip
         shell: pwsh
         run: |
-          $zip = "dist/DogCut-0.4.13-windows-x64.zip"
+          $zip = "dist/DogCut-0.4.14-windows-x64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path "dist\DogCut\*" -DestinationPath $zip -Force
           Get-Item $zip | Select-Object Name, Length
@@ -131,26 +131,26 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DogCut-0.4.13-windows-x64
-          path: dist/DogCut-0.4.13-windows-x64.zip
+          name: DogCut-0.4.14-windows-x64
+          path: dist/DogCut-0.4.14-windows-x64.zip
           retention-days: 30
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.4.13
-          name: DogCut 0.4.13 - Subtitles, preview quality, version history, colour curves
+          tag_name: v0.4.14
+          name: DogCut 0.4.14 - Export presets, relink, track heights, Auto enhance
           body: |
-            DogCut 0.4.13 for Windows x64. Everything from 0.4.12 is included, plus subtitles, preview quality, project versions and colour curves.
+            DogCut 0.4.14 for Windows x64. Everything from 0.4.13 is included, plus export presets and quality controls, missing media relink, track heights, clip colours and names, and Auto enhance.
 
-            - Subtitles: Import .srt puts subtitle lines on the timeline as captions with the project caption style. Export .srt writes captions back to a subtitle file. The subtitle list shows start and end time, an edit box for the words, and Go to.
-            - Preview quality: a dropdown on the preview has Full, Half and Quarter. Half and Quarter use a smaller preview and cache frames on disk for a fast second play. Export stays at full quality.
-            - Project versions: each manual save keeps the previous save as a version, up to the last 10. Menu > Version history shows time and a short note, with Open and a confirmed Restore.
-            - Colour curves: Adjust tab RGB curve with All, Red, Green and Blue channels. Drag three points, or use Reset curve. Preview and export use the curve.
+            - Export presets and quality: preset row with YouTube 1080p, YouTube 4K, Shorts / Reels 1080x1920, WhatsApp small and Custom. Width, height, FPS, target bitrate in Mbps and CRF can be changed. The encoder picker lists Auto and only the encoders this PC supports (x264, x265, NVENC, QSV, AMF) and says what it found. The window shows the estimated file size. Custom presets save, load and delete.
+            - Missing media relink: when files moved or were deleted, a small non-blocking window lists them. Use Locate, Locate folder (searches subfolders by the same name) or Skip. Relink all found fixes everything it can at once. Trims, effects and keyframes stay.
+            - Track heights, clip colours, clip names: drag a track bottom edge to resize, double-click to reset. Right-click a clip for CapCut label colours and Rename clip. The name shows on the timeline and in the inspector.
+            - Auto enhance: one button in the Adjust tab sets brightness, contrast, saturation, temperature, sharpen and audio gain from plain maths on the clip. Undo puts the previous values back. No AI.
 
             Windows CI runs cargo test --workspace -- --test-threads=1, the PE-header and hidden-process checks, the full DogCut.exe --self-test, then packages the zip and publishes this release.
 
             Unzip the whole folder and run `DogCut.exe`. Keep `ffmpeg.exe`, `ffprobe.exe` and the DLL files next to it.
             This build is not code-signed, so Windows SmartScreen may ask for confirmation. Choose More info, then Run anyway.
-          files: dist/DogCut-0.4.13-windows-x64.zip
+          files: dist/DogCut-0.4.14-windows-x64.zip
           fail_on_unmatched_files: true
