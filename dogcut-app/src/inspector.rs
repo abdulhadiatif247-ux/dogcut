@@ -579,7 +579,11 @@ impl DogCutApp {
         let gap = 6.0f32;
         let avail = ui.available_width();
         let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(40.0);
-        let th = 76.0;
+        // 0.4.26: taller tiles with the full style name under each tile,
+        // wrapped to two lines when needed.
+        let th = 90.0;
+        let max_chars = (((tw - 6.0) / 5.9).floor() as usize).clamp(7, 14);
+        let name_font = FontId::new(9.5, egui::FontFamily::Proportional);
         let mut apply: Option<u32> = None;
         for chunk in list.chunks(cols) {
             ui.horizontal(|ui| {
@@ -592,13 +596,32 @@ impl DogCutApp {
                     let tex = self.style_tile_tex(ui.ctx(), id);
                     draw_style_tile(&p, tile, &tex, preset, ov.style_preset == id, resp.hovered());
                     let sel = ov.style_preset == id;
-                    p.text(
-                        Pos2::new(rect.center().x, rect.bottom() - 9.0),
-                        Align2::CENTER_CENTER,
-                        truncate_name(preset.name, 11),
-                        FontId::new(9.5, egui::FontFamily::Proportional),
-                        if sel { text() } else { text_2() },
-                    );
+                    let tcol = if sel { text() } else { text_2() };
+                    // Wrap the full name to at most two lines.
+                    let mut lines: Vec<String> = Vec::new();
+                    let mut cur = String::new();
+                    for word in preset.name.split_whitespace() {
+                        if cur.is_empty() {
+                            cur.push_str(word);
+                        } else if cur.chars().count() + 1 + word.chars().count() <= max_chars {
+                            cur.push(' ');
+                            cur.push_str(word);
+                        } else {
+                            lines.push(std::mem::take(&mut cur));
+                            cur.push_str(word);
+                        }
+                    }
+                    if !cur.is_empty() {
+                        lines.push(cur);
+                    }
+                    if lines.len() > 2 {
+                        lines.truncate(2);
+                    }
+                    for (li, line) in lines.iter().enumerate() {
+                        let shown = if line.chars().count() > max_chars { truncate_name(line, max_chars) } else { line.clone() };
+                        let y = if lines.len() == 1 { rect.bottom() - 16.0 } else { rect.bottom() - 24.0 + li as f32 * 11.0 };
+                        p.text(Pos2::new(rect.center().x, y), Align2::CENTER_CENTER, shown, name_font.clone(), tcol);
+                    }
                     if resp.clicked() {
                         apply = Some(id);
                     }

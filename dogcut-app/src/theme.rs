@@ -230,7 +230,16 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
     style.spacing.button_padding = egui::vec2(12.0, 6.0);
     style.spacing.window_margin = Margin::same(14.0);
-    style.spacing.scroll.bar_width = 8.0;
+    // 0.4.26: clearly visible scroll bars. Wider, non-floating, with a
+    // lighter track and a bright handle, so panels never hide rows silently.
+    {
+        let sc = &mut style.spacing.scroll;
+        sc.bar_width = 12.0;
+        sc.floating = false;
+        sc.foreground_color = true;
+        sc.dormant_background_opacity = 0.24;
+        sc.active_background_opacity = 0.44;
+    }
     style.text_styles = [
         (TextStyle::Heading, FontId::new(21.0, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),

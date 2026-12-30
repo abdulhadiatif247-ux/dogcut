@@ -183,201 +183,231 @@ impl DogCutApp {
                             .size(11.5)
                             .color(text_2()),
                     );
-                    ui.add_space(8.0);
-                    section_label(ui, "Preset");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                        for (i, p) in dogcut_core::export::NAMED_PRESETS.iter().enumerate() {
-                            let on = self.export_preset == i as u8 && self.preset_sel.is_none();
-                            if chip_button(ui, p.name, on).clicked() {
-                                self.apply_named_export_preset(i as u8);
-                            }
-                        }
-                        if chip_button(ui, "Custom", self.export_preset == 4 && self.preset_sel.is_none()).clicked() {
-                            self.apply_named_export_preset(255);
-                            self.export_preset = 4;
-                        }
-                    });
-                    if !self.export_presets.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                            for i in 0..self.export_presets.len() {
-                                let name = self.export_presets[i].name.clone();
-                                if chip_button(ui, &name, self.preset_sel == Some(i)).clicked() {
-                                    self.apply_saved_export_preset(i);
-                                }
-                            }
-                        });
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Width").size(11.0).color(text_3()));
-                        ui.add(egui::DragValue::new(&mut self.export_w).range(64..=7680).speed(8.0));
-                        ui.label(egui::RichText::new("Height").size(11.0).color(text_3()));
-                        ui.add(egui::DragValue::new(&mut self.export_h).range(64..=4320).speed(8.0));
-                        ui.label(egui::RichText::new("FPS").size(11.0).color(text_3()));
-                        ui.add(egui::DragValue::new(&mut self.export_fps_val).range(1..=120).speed(1.0));
-                    });
-                    ui.add_space(4.0);
-                    section_label(ui, "Quality and bitrate");
-                    ui.add(egui::Slider::new(&mut self.export_bitrate, 0.0..=80.0).step_by(0.5).text("Mbps target (0 = CRF only)"));
-                    ui.add(egui::Slider::new(&mut self.export_crf, 10..=34).text("CRF quality (lower is better)"));
-                    ui.add_space(4.0);
-                    section_label(ui, "Encoder");
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                        if chip_button(ui, "Auto", self.export_encoder == HwEncoder::Auto).clicked() {
-                            self.export_encoder = HwEncoder::Auto;
-                        }
-                        for &e in &self.hw_supported {
-                            if chip_button(ui, e.label(), self.export_encoder == e).clicked() {
-                                self.export_encoder = e;
-                            }
-                        }
-                    });
-                    let hw_found = self.hw_supported.iter().any(|e| e.is_hw());
-                    let enc_text = if self.hw_supported.is_empty() {
-                        "Checking this PC for encoders...".to_string()
-                    } else {
-                        let names: Vec<&str> = self.hw_supported.iter().map(|e| e.label()).collect();
-                        if hw_found {
-                            format!("This PC supports: Auto, {}. No other encoders are listed.", names.join(", "))
-                        } else {
-                            format!("This PC supports: Auto, {}. No hardware encoder found on this PC, so software only.", names.join(", "))
-                        }
-                    };
-                    ui.label(egui::RichText::new(enc_text).size(10.5).color(text_3()));
-                    ui.add_space(4.0);
-                    section_label(ui, "Export speed");
-                    ui.horizontal_wrapped(|ui| {
-                        for (i, name) in [(0u8, "Fast"), (1, "Balanced"), (2, "Best")] {
-                            if chip_button(ui, name, self.export_speed == i).clicked() {
-                                self.export_speed = i;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(egui::TextEdit::singleline(&mut self.preset_name_buf).hint_text("Preset name").desired_width(180.0));
-                        let _ = resp;
-                        if ghost_button(ui, "Save preset", false).on_hover_text("Save these size, frame rate, bitrate, CRF and encoder values as a custom preset").clicked() {
-                            self.save_export_preset();
-                        }
-                    });
-                    if let Some(i) = self.preset_sel {
-                        if ghost_button(ui, "Delete saved preset", false).clicked() {
-                            self.delete_export_preset(i);
-                        }
-                    }
-                    ui.add_space(6.0);
-                    divider(ui);
-                    ui.add_space(6.0);
+                    // 0.4.26: two columns side by side and a fixed footer, so
+                    // the dialog is short at 1600x900 and the Export button is
+                    // always visible. The middle settings scroll if needed.
                     let total = self.total_duration();
                     let (w, h) = (self.export_w.max(64), self.export_h.max(64));
                     let fps = self.export_fps_val.max(1);
                     let opts_preview = self.current_export_options();
                     let est = dogcut_core::export::estimate_size_mb(&opts_preview, total);
-                    let enc_name = if self.export_encoder == HwEncoder::Auto {
-                        match self.hw_encoder {
-                            Some(HwEncoder::Cpu) => "Auto (CPU x264)".to_string(),
-                            Some(e) => format!("Auto ({})", e.label()),
-                            None => "Auto (checking...)".to_string(),
-                        }
-                    } else {
-                        self.export_encoder.label().to_string()
-                    };
-                    ui.label(egui::RichText::new(format!("Length: {}", format_time(total))).size(12.0).color(text_2()));
-                    let br_text = if self.export_bitrate > 0.05 { format!("{:.1} Mbps target", self.export_bitrate) } else { format!("CRF {}", self.export_crf) };
-                    ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, {br_text}, CRF {}, AAC 192k, MP4.", self.export_crf)).size(11.5).color(text_3()));
-                    ui.label(egui::RichText::new(format!("Estimated file size: {est:.1} MB")).size(12.0).strong().color(text()));
-                    ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_name}.", dogcut_core::export::speed_name(self.export_speed))).size(11.5).color(text_3()));
-                    ui.label(egui::RichText::new("Source is the original file size and frame rate. No scaling when it matches.").size(10.5).color(text_3()));
-                    ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
-                    ui.add_space(8.0);
-                    // 0.4.9: extra export icons beside the normal Export button.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if icon_button(ui, Icon::Cover, Vec2::splat(32.0), false, "Export the frame at the playhead as a PNG picture").clicked() {
-                            export_png = true;
-                        }
-                        if icon_button(ui, Icon::Audio, Vec2::splat(32.0), false, "Export the sound as an MP3 file").clicked() {
-                            export_mp3 = true;
-                        }
-                        if icon_button(ui, Icon::Stickers, Vec2::splat(32.0), false, "Export a short GIF: 480 px wide, 15 fps, up to 8 seconds").clicked() {
-                            export_gif_clicked = true;
-                        }
-                        let range_tip = "Export range only: use the In and Out points set on the timeline";
-                        if icon_button(ui, Icon::Layout, Vec2::splat(32.0), self.export_range_on, range_tip).clicked() {
-                            self.export_range_on = !self.export_range_on;
-                        }
-                        ui.label(egui::RichText::new("PNG frame  ·  MP3 audio  ·  GIF  ·  Range only").size(10.5).color(text_3()));
-                    });
-                    if self.export_range_on {
-                        match (self.export_in, self.export_out) {
-                            (Some(a), Some(b)) if b > a + 0.05 => {
-                                ui.label(egui::RichText::new(format!("Range: {} to {} ({})", format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
+                    let col_w = 248.0f32;
+                    egui::ScrollArea::vertical()
+                        .id_salt("export_body")
+                        .max_height(372.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal_top(|ui| {
+                                // Left column: format, codec, resolution, speed.
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_w);
+                                    section_label(ui, "Format and codec");
+                                    ui.label(egui::RichText::new("MP4 container · H.264 video · AAC 192k audio").size(11.5).color(text_2()));
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                        if chip_button(ui, "Auto", self.export_encoder == HwEncoder::Auto).clicked() {
+                                            self.export_encoder = HwEncoder::Auto;
+                                        }
+                                        let encs = self.hw_supported.clone();
+                                        for e in encs {
+                                            if chip_button(ui, e.label(), self.export_encoder == e).clicked() {
+                                                self.export_encoder = e;
+                                            }
+                                        }
+                                    });
+                                    let hw_found = self.hw_supported.iter().any(|e| e.is_hw());
+                                    let enc_text = if self.hw_supported.is_empty() {
+                                        "Checking this PC for encoders...".to_string()
+                                    } else if hw_found {
+                                        "Hardware encoder found on this PC.".to_string()
+                                    } else {
+                                        "No hardware encoder found on this PC, so software only.".to_string()
+                                    };
+                                    ui.label(egui::RichText::new(enc_text).size(10.5).color(text_3()));
+                                    ui.add_space(8.0);
+                                    section_label(ui, "Resolution and frame rate");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(egui::RichText::new("Width").size(11.0).color(text_3()));
+                                        ui.add(egui::DragValue::new(&mut self.export_w).range(64..=7680).speed(8.0));
+                                        ui.label(egui::RichText::new("Height").size(11.0).color(text_3()));
+                                        ui.add(egui::DragValue::new(&mut self.export_h).range(64..=4320).speed(8.0));
+                                        ui.label(egui::RichText::new("FPS").size(11.0).color(text_3()));
+                                        ui.add(egui::DragValue::new(&mut self.export_fps_val).range(1..=120).speed(1.0));
+                                    });
+                                    ui.add_space(8.0);
+                                    section_label(ui, "Export speed");
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (i, name) in [(0u8, "Fast"), (1, "Balanced"), (2, "Best")] {
+                                            if chip_button(ui, name, self.export_speed == i).clicked() {
+                                                self.export_speed = i;
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(12.0);
+                                ui.separator();
+                                ui.add_space(12.0);
+                                // Right column: presets and quality.
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_w);
+                                    section_label(ui, "Preset");
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                        for (i, p) in dogcut_core::export::NAMED_PRESETS.iter().enumerate() {
+                                            let on = self.export_preset == i as u8 && self.preset_sel.is_none();
+                                            if chip_button(ui, p.name, on).clicked() {
+                                                self.apply_named_export_preset(i as u8);
+                                            }
+                                        }
+                                        if chip_button(ui, "Custom", self.export_preset == 4 && self.preset_sel.is_none()).clicked() {
+                                            self.apply_named_export_preset(255);
+                                            self.export_preset = 4;
+                                        }
+                                    });
+                                    if !self.export_presets.is_empty() {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                                            for i in 0..self.export_presets.len() {
+                                                let name = self.export_presets[i].name.clone();
+                                                if chip_button(ui, &name, self.preset_sel == Some(i)).clicked() {
+                                                    self.apply_saved_export_preset(i);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ui.add_space(8.0);
+                                    section_label(ui, "Quality and bitrate");
+                                    ui.spacing_mut().slider_width = 104.0;
+                                    ui.add(egui::Slider::new(&mut self.export_bitrate, 0.0..=80.0).step_by(0.5).text("Mbps (0 = CRF)"));
+                                    ui.add(egui::Slider::new(&mut self.export_crf, 10..=34).text("CRF quality"));
+                                    ui.add_space(8.0);
+                                    section_label(ui, "Save this preset");
+                                    ui.horizontal(|ui| {
+                                        let _resp = ui.add(egui::TextEdit::singleline(&mut self.preset_name_buf).hint_text("Preset name").desired_width(128.0));
+                                        if ghost_button(ui, "Save", false).on_hover_text("Save these size, frame rate, bitrate, CRF and encoder values as a custom preset").clicked() {
+                                            self.save_export_preset();
+                                        }
+                                    });
+                                    if let Some(i) = self.preset_sel {
+                                        if ghost_button(ui, "Delete saved preset", false).clicked() {
+                                            self.delete_export_preset(i);
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(6.0);
+                            divider(ui);
+                            ui.add_space(6.0);
+                            let enc_name = if self.export_encoder == HwEncoder::Auto {
+                                match self.hw_encoder {
+                                    Some(HwEncoder::Cpu) => "Auto (CPU x264)".to_string(),
+                                    Some(e) => format!("Auto ({})", e.label()),
+                                    None => "Auto (checking...)".to_string(),
+                                }
+                            } else {
+                                self.export_encoder.label().to_string()
+                            };
+                            let br_text = if self.export_bitrate > 0.05 { format!("{:.1} Mbps target", self.export_bitrate) } else { format!("CRF {}", self.export_crf) };
+                            ui.label(egui::RichText::new(format!("Output: {w} x {h}, {fps} fps, {br_text}, CRF {}, AAC 192k, MP4.", self.export_crf)).size(11.5).color(text_2()));
+                            ui.label(egui::RichText::new(format!("Speed: {}, encoder: {enc_name}. Source keeps its own size and frame rate when they match.", dogcut_core::export::speed_name(self.export_speed))).size(10.5).color(text_3()));
+                            ui.label(egui::RichText::new("No watermark is added. Export can use more than 100 MB of RAM.").size(10.5).color(text_3()));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if icon_button(ui, Icon::Cover, Vec2::splat(32.0), false, "Export the frame at the playhead as a PNG picture").clicked() {
+                                    export_png = true;
+                                }
+                                if icon_button(ui, Icon::Audio, Vec2::splat(32.0), false, "Export the sound as an MP3 file").clicked() {
+                                    export_mp3 = true;
+                                }
+                                if icon_button(ui, Icon::Stickers, Vec2::splat(32.0), false, "Export a short GIF: 480 px wide, 15 fps, up to 8 seconds").clicked() {
+                                    export_gif_clicked = true;
+                                }
+                                let range_tip = "Export range only: use the In and Out points set on the timeline";
+                                if icon_button(ui, Icon::Layout, Vec2::splat(32.0), self.export_range_on, range_tip).clicked() {
+                                    self.export_range_on = !self.export_range_on;
+                                }
+                                ui.label(egui::RichText::new("PNG frame · MP3 audio · GIF · Range only").size(10.5).color(text_3()));
+                            });
+                            if self.export_range_on {
+                                match (self.export_in, self.export_out) {
+                                    (Some(a), Some(b)) if b > a + 0.05 => {
+                                        ui.label(egui::RichText::new(format!("Range: {} to {} ({})", format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
+                                    }
+                                    _ => {
+                                        ui.label(egui::RichText::new("Range is on. Set the In and Out points with the arrow buttons on the timeline.").size(11.0).color(text_3()));
+                                    }
+                                }
                             }
-                            _ => {
-                                ui.label(egui::RichText::new("Range is on. Set the In and Out points with the arrow buttons on the timeline.").size(11.0).color(text_3()));
+                            ui.add_space(6.0);
+                            divider(ui);
+                            ui.add_space(5.0);
+                            section_label(ui, "Batch export ranges");
+                            ui.label(egui::RichText::new("Set In and Out on the timeline, click + Add range, then export every range as name_01.mp4, name_02.mp4 ...").size(10.5).color(text_3()));
+                            ui.add_space(3.0);
+                            let cur_ok = matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
+                            let mut clear_list = false;
+                            ui.horizontal(|ui| {
+                                ui.add_enabled_ui(cur_ok, |ui| {
+                                    if ghost_button(ui, "+ Add range", false).clicked() {
+                                        self.add_export_range();
+                                    }
+                                });
+                                if !self.export_ranges.is_empty() && ghost_button(ui, "Clear list", false).clicked() {
+                                    clear_list = true;
+                                }
+                            });
+                            if clear_list {
+                                self.export_ranges.clear();
                             }
-                        }
-                    }
+                            let mut remove_idx: Option<usize> = None;
+                            let ranges_now = self.export_ranges.clone();
+                            for (i, &(a, b)) in ranges_now.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("{:02}   {} - {}  ({})", i + 1, format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
+                                    if ghost_button(ui, "Remove", false).clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                            }
+                            if let Some(i) = remove_idx {
+                                if i < self.export_ranges.len() {
+                                    self.export_ranges.remove(i);
+                                }
+                            }
+                            if self.export_ranges.is_empty() {
+                                ui.label(egui::RichText::new("No ranges yet.").size(11.0).color(text_3()));
+                            } else if self.exporting.is_none() {
+                                ui.add_space(2.0);
+                                if primary_button(ui, &format!("Export all {} ranges to folder...", self.export_ranges.len())).clicked() {
+                                    export_batch = true;
+                                }
+                            }
+                        });
                     ui.add_space(8.0);
                     divider(ui);
-                    ui.add_space(5.0);
-                    section_label(ui, "Batch export ranges");
-                    ui.label(egui::RichText::new("Set In and Out on the timeline, click + Add range, then export every range in one folder as name_01.mp4, name_02.mp4 ...").size(10.5).color(text_3()));
-                    ui.add_space(3.0);
-                    let cur_ok = matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
-                    let mut clear_list = false;
-                    ui.horizontal(|ui| {
-                        ui.add_enabled_ui(cur_ok, |ui| {
-                            if ghost_button(ui, "+ Add range", false).clicked() {
-                                self.add_export_range();
-                            }
-                        });
-                        if !self.export_ranges.is_empty() && ghost_button(ui, "Clear list", false).clicked() {
-                            clear_list = true;
-                        }
-                    });
-                    if clear_list {
-                        self.export_ranges.clear();
-                    }
-                    let mut remove_idx: Option<usize> = None;
-                    let ranges_now = self.export_ranges.clone();
-                    for (i, &(a, b)) in ranges_now.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("{:02}   {} - {}  ({})", i + 1, format_time(a), format_time(b), format_time(b - a))).size(11.5).color(text_2()));
-                            if ghost_button(ui, "Remove", false).clicked() {
-                                remove_idx = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove_idx {
-                        if i < self.export_ranges.len() {
-                            self.export_ranges.remove(i);
-                        }
-                    }
-                    if self.export_ranges.is_empty() {
-                        ui.label(egui::RichText::new("No ranges yet.").size(11.0).color(text_3()));
-                    } else if self.exporting.is_none() {
-                        ui.add_space(2.0);
-                        if primary_button(ui, &format!("Export all {} ranges to folder...", self.export_ranges.len())).clicked() {
-                            export_batch = true;
-                        }
-                    }
                     ui.add_space(8.0);
                     let range_ok = !self.export_range_on
                         || matches!((self.export_in, self.export_out), (Some(a), Some(b)) if b > a + 0.05);
                     let can_export = total > 0.05 && self.exporting.is_none() && range_ok;
-                    ui.add_enabled_ui(can_export, |ui| {
-                        if primary_button(ui, "Choose file and export").clicked() {
-                            export_clicked = true;
-                        }
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("Length {}  ·  about {est:.1} MB", format_time(total))).size(12.0).strong().color(text()));
+                            if total <= 0.05 {
+                                ui.label(egui::RichText::new("Add a clip to the timeline first.").size(11.0).color(text_3()));
+                            } else if !range_ok {
+                                ui.label(egui::RichText::new("Set In and Out points first.").size(11.0).color(text_3()));
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_enabled_ui(can_export, |ui| {
+                                if primary_button(ui, "Choose file and export").clicked() {
+                                    export_clicked = true;
+                                }
+                            });
+                        });
                     });
-                    if total <= 0.05 {
-                        ui.label(egui::RichText::new("Add a clip to the timeline first.").size(11.5).color(text_3()));
-                    }
                 }
             });
         if close_after {
