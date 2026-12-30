@@ -334,7 +334,10 @@ impl DogCutApp {
         // 0.4.11 bundled font row: nine fonts stored in the app's own files.
         section_label(ui, "Font");
         let mut pick_bundled: Option<&'static str> = None;
-        ScrollArea::horizontal().id_salt("text_font_row").show(ui, |ui| {
+        ScrollArea::horizontal()
+            .id_salt("text_font_row")
+            .max_width(ui.available_width())
+            .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (name, _) in art::BUNDLED_FONTS.iter() {
@@ -1032,14 +1035,47 @@ impl DogCutApp {
                 ColorField::Shadow => "Shadow color",
             }));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut rgb = current;
-                if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
-                    chosen = Some(rgb);
-                }
-                let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), Sense::hover());
+                // 0.4.24 one compact swatch per colour row, like CapCut. Click
+                // it to open the picker popup. Before this, the stock egui
+                // button was as wide as the row and showed two swatches.
+                let popup_id = ui.make_persistent_id(("dogcut_color_pick", field as u8));
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(46.0, 20.0), Sense::click());
                 let p = ui.painter_at(r);
-                rr_fill(&p, r, 4.0, Color32::from_rgb(current[0], current[1], current[2]));
-                rr_stroke(&p, r, 4.0, Stroke::new(1.0_f32, shade(96, 96, 98)));
+                rr_fill(&p, r, 5.0, Color32::from_rgb(current[0], current[1], current[2]));
+                rr_stroke(
+                    &p,
+                    r,
+                    5.0,
+                    Stroke::new(1.0_f32, if resp.hovered() { bright() } else { shade(96, 96, 98) }),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(popup_id));
+                }
+                if ui.memory(|m| m.is_popup_open(popup_id)) {
+                    let area = egui::Area::new(popup_id)
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(Pos2::new((r.right() - 236.0).max(8.0), r.bottom() + 4.0))
+                        .show(ui.ctx(), |ui| {
+                            Frame::none()
+                                .fill(panel_2())
+                                .stroke(Stroke::new(1.0_f32, border_soft()))
+                                .rounding(Rounding::same(10.0))
+                                .inner_margin(Margin::same(8.0))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().slider_width = 210.0;
+                                    let mut c = Color32::from_rgb(current[0], current[1], current[2]);
+                                    if egui::color_picker::color_picker_color32(ui, &mut c, egui::color_picker::Alpha::Opaque) {
+                                        chosen = Some([c.r(), c.g(), c.b()]);
+                                    }
+                                });
+                        });
+                    if area.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        ui.memory_mut(|m| m.close_popup());
+                    }
+                }
             });
         });
         ui.horizontal_wrapped(|ui| {

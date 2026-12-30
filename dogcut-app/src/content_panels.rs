@@ -606,8 +606,9 @@ impl DogCutApp {
             self.filter_search = q;
         }
         ui.add_space(4.0);
-        let mut cats: Vec<String> = vec!["All".to_string()];
-        cats.extend(filters::CATEGORIES.iter().map(|s| s.to_string()));
+        // 0.4.24 filters::CATEGORIES already starts with "All". Do not add a
+        // second "All" chip.
+        let cats: Vec<String> = filters::CATEGORIES.iter().map(|s| s.to_string()).collect();
         ScrollArea::horizontal().id_salt("fl_cats").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -619,7 +620,7 @@ impl DogCutApp {
             });
         });
         ui.add_space(5.0);
-        let cat_filter = if self.filter_cat == 0 { None } else { filters::CATEGORIES.get(self.filter_cat - 1).copied() };
+        let cat_filter = if self.filter_cat == 0 { None } else { filters::CATEGORIES.get(self.filter_cat).copied() };
         let query = self.filter_search.trim().to_ascii_lowercase();
         let list: Vec<u16> = filters::LOOKS
             .iter()

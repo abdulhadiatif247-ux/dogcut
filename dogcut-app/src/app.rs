@@ -6155,8 +6155,12 @@ mod visual_tests {
         w: usize,
         h: usize,
     ) -> image::RgbaImage {
+        // Advance the frame clock so egui fade-in animations finish in shots.
+        static SHOT_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let tick = SHOT_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(w as f32, h as f32))),
+            time: Some(1000.0 + tick as f64 * 5.0),
             ..Default::default()
         };
         let out = ctx.run(input, |c| app.ui_root(c));
@@ -6287,6 +6291,140 @@ mod visual_tests {
             let path = dir.join(format!("{name}.png"));
             img.save(&path).expect("save panel screenshot");
             println!("wrote {}", path.display());
+        }
+
+        // 0.4.24 full surface tour: a demo project with two touching video
+        // clips and one audio clip, then every panel, menu and dialog.
+        {
+            let snap = |app: &mut DogCutApp, texes: &mut HashMap<TextureId, Tex>, name: &str, frames: usize, sw: usize, sh: usize| {
+                let mut img = image::RgbaImage::new(sw as u32, sh as u32);
+                for _ in 0..frames {
+                    img = shot_frame(&ctx, app, texes, sw, sh);
+                }
+                let path = dir.join(format!("{name}.png"));
+                img.save(&path).expect("save surface screenshot");
+                println!("wrote {}", path.display());
+            };
+            let mut p = Project::new();
+            p.name = "Demo".into();
+            let aid = p.add_asset(Asset {
+                id: 0,
+                name: "clip.mp4".into(),
+                path: work.join("clip.mp4"),
+                kind: TrackKind::Video,
+                duration: 20.0,
+                width: 1920,
+                height: 1080,
+                fps: 30.0,
+                has_audio: true,
+                cache_key: "shot-clip".into(),
+                is_image: false,
+            });
+            let c1 = p.add_clip(0, aid, 0.0, 0.0, 5.0, 1.0).unwrap();
+            let c2 = p.add_clip(0, aid, 5.0, 0.0, 4.0, 1.0).unwrap();
+            let _ = p.add_clip(2, aid, 0.0, 0.0, 9.0, 1.0);
+            if let Some(c) = p.clip_mut(c2) {
+                c.transition_in = 2;
+                c.transition_dur = 0.5;
+            }
+            if let Some(c) = p.clip_mut(c1) {
+                c.effect_id = 1;
+                c.effect_intensity = 0.8;
+                c.filter_id = 1;
+                c.filter_strength = 0.85;
+                c.mask_shape = 1;
+            }
+            app.project = p;
+            app.playhead = 1.2;
+            app.last_timeline_width = 1100.0;
+            app.fit_timeline();
+            app.screen = Screen::Editor;
+            app.tool_panel_visible = true;
+            app.selected_overlay = None;
+            app.selected_clip = Some(c1);
+            app.selected_join = Some(c2);
+            app.inspector_tab = InspectorTab::Video;
+            app.video_sub = 0;
+            app.active_tab = ToolTab::Effects;
+            snap(&mut app, &mut texes, "editor-timeline", 4, w, h);
+
+            app.active_tab = ToolTab::Effects;
+            snap(&mut app, &mut texes, "panel-effects", 3, w, h);
+            app.active_tab = ToolTab::Transitions;
+            snap(&mut app, &mut texes, "panel-transitions", 3, w, h);
+            app.active_tab = ToolTab::Filters;
+            snap(&mut app, &mut texes, "panel-filters", 3, w, h);
+            app.active_tab = ToolTab::Stickers;
+            snap(&mut app, &mut texes, "panel-stickers-clip", 3, w, h);
+
+            // Adjust, Speed, Masks, Background removal and Keyframe tabs.
+            app.active_tab = ToolTab::Text;
+            app.inspector_tab = InspectorTab::Adjust;
+            snap(&mut app, &mut texes, "panel-adjust", 3, w, h);
+            app.inspector_tab = InspectorTab::Speed;
+            snap(&mut app, &mut texes, "panel-speed", 3, w, h);
+            app.inspector_tab = InspectorTab::Video;
+            app.video_sub = 2;
+            snap(&mut app, &mut texes, "panel-masks", 3, w, h);
+            app.video_sub = 1;
+            snap(&mut app, &mut texes, "panel-remove-bg", 3, w, h);
+            app.video_sub = 0;
+            app.inspector_tab = InspectorTab::Keyframe;
+            snap(&mut app, &mut texes, "panel-keyframes", 3, w, h);
+            app.inspector_tab = InspectorTab::Animation;
+            snap(&mut app, &mut texes, "panel-animation", 3, w, h);
+
+            // Auto captions panel with one caption in the list.
+            app.selected_clip = None;
+            app.selected_overlay = None;
+            app.active_tab = ToolTab::Captions;
+            app.caption_input = "Hello DogCut".into();
+            app.add_caption_overlay("Hello DogCut".into());
+            app.selected_overlay = None;
+            snap(&mut app, &mut texes, "panel-auto-captions", 3, w, h);
+
+            // Text basic and the full style grid on a taller window.
+            app.active_tab = ToolTab::Text;
+            app.add_text_overlay(OverlayKind::Text);
+            if let Some(oid) = app.selected_overlay {
+                app.edit_overlay(oid, false, |o| {
+                    o.text = "Your text".into();
+                    o.size = 0.09;
+                    art::apply_style_preset(o, 5);
+                });
+                app.selected_overlay = Some(oid);
+            }
+            app.inspector_tab = InspectorTab::Text;
+            app.text_subtab = 0;
+            snap(&mut app, &mut texes, "panel-text-basic", 3, w, h);
+            snap(&mut app, &mut texes, "panel-text-styles", 3, w, 1400);
+            app.selected_overlay = None;
+
+            // Export dialog, ratio menu, shortcuts and right-click menus.
+            app.show_export = true;
+            snap(&mut app, &mut texes, "dialog-export", 3, w, h);
+            app.show_export = false;
+            app.aspect_menu_pos = Some(Pos2::new(980.0, 62.0));
+            app.aspect_menu_fresh = true;
+            snap(&mut app, &mut texes, "menu-ratio", 3, w, h);
+            app.aspect_menu_pos = None;
+            app.help_open = true;
+            snap(&mut app, &mut texes, "panel-shortcuts", 3, w, h);
+            app.help_open = false;
+            app.clip_menu = Some((c1, Pos2::new(640.0, 600.0)));
+            snap(&mut app, &mut texes, "menu-clip", 3, w, h);
+            app.clip_menu = None;
+            app.tl_empty_menu = Some(Pos2::new(640.0, 600.0));
+            snap(&mut app, &mut texes, "menu-timeline-empty", 3, w, h);
+            app.tl_empty_menu = None;
+            app.home_menu = Some((work.join("Demo.dogcut"), Pos2::new(640.0, 600.0)));
+            app.screen = Screen::Home;
+            snap(&mut app, &mut texes, "menu-home-card", 3, w, h);
+            app.home_menu = None;
+            app.screen = Screen::Editor;
+            app.show_settings = true;
+            snap(&mut app, &mut texes, "panel-settings", 3, w, h);
+            app.show_settings = false;
         }
     }
 
