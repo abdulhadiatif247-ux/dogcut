@@ -960,6 +960,9 @@ impl Project {
             1 => "9:16",
             2 => "1:1",
             3 => "4:5",
+            4 => "4:3",
+            5 => "3:4",
+            6 => "21:9",
             _ => "16:9",
         }
     }
@@ -970,6 +973,9 @@ impl Project {
             1 => (9, 16),
             2 => (1, 1),
             3 => (4, 5),
+            4 => (4, 3),
+            5 => (3, 4),
+            6 => (21, 9),
             _ => (16, 9),
         }
     }
@@ -1014,7 +1020,7 @@ impl Project {
     /// Change the canvas aspect and resize the canvas to match it, keeping
     /// 1080p or 720p quality based on the current canvas size.
     pub fn set_aspect(&mut self, aspect: u8) {
-        self.aspect = aspect.min(3);
+        self.aspect = aspect.min(6);
         let hd = self.width.max(self.height) > 1366;
         let (w, h) = Self::aspect_size(self.aspect, hd);
         self.width = w;
@@ -1828,6 +1834,13 @@ mod tests {
         assert_eq!(Project::aspect_size(1, false), (720, 1280));
         assert_eq!(Project::aspect_size(2, false), (720, 720));
         assert_eq!(Project::aspect_size(3, false), (720, 900));
+        // 0.4.19 extra ratios: 4:3, 3:4 and 21:9.
+        assert_eq!(Project::aspect_size(4, true), (1440, 1080));
+        assert_eq!(Project::aspect_size(5, true), (1080, 1440));
+        assert_eq!(Project::aspect_size(6, true), (2520, 1080));
+        assert_eq!(Project::aspect_size(4, false), (960, 720));
+        assert_eq!(Project::aspect_size(5, false), (720, 960));
+        assert_eq!(Project::aspect_size(6, false), (1680, 720));
         assert_eq!(Project::aspect_from_dims(1920, 1080), 0);
         assert_eq!(Project::aspect_from_dims(1080, 1920), 1);
         assert_eq!(Project::aspect_from_dims(1080, 1080), 2);

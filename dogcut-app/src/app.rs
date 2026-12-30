@@ -953,7 +953,7 @@ impl DogCutApp {
         let screen = ctx.screen_rect();
         let pos = Pos2::new(
             anchor.x.clamp(8.0, (screen.right() - 180.0).max(8.0)),
-            anchor.y.clamp(8.0, (screen.bottom() - 170.0).max(8.0)),
+            anchor.y.clamp(8.0, (screen.bottom() - 276.0).max(8.0)),
         );
         let mut pick: Option<u8> = None;
         let mut close = false;
@@ -970,7 +970,8 @@ impl DogCutApp {
                         ui.set_width(164.0);
                         ui.label(egui::RichText::new("RATIO").size(10.0).color(text_3()).strong());
                         ui.add_space(4.0);
-                        for a in 0u8..4 {
+                        // 0.4.19 seven ratios: 16:9, 9:16, 1:1, 4:5, 4:3, 3:4 and 21:9.
+                        for a in 0u8..7 {
                             let (rect, resp) = ui.allocate_exact_size(Vec2::new(164.0, 32.0), Sense::click());
                             let p = ui.painter_at(rect);
                             let is_active = self.project.aspect == a;
@@ -1009,7 +1010,7 @@ impl DogCutApp {
                 i.pointer.any_click()
                     && i.pointer
                         .interact_pos()
-                        .map(|p| !egui::Rect::from_min_size(pos, Vec2::new(180.0, 170.0)).contains(p))
+                        .map(|p| !egui::Rect::from_min_size(pos, Vec2::new(180.0, 262.0)).contains(p))
                         .unwrap_or(false)
             });
         if esc || outside {

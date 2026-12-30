@@ -761,12 +761,15 @@ impl DogCutApp {
             .show(ctx, |ui| {
                 section_label(ui, "Resolution");
                 ui.horizontal_wrapped(|ui| {
-                    let presets: [(u32, u32, u8, &str); 5] = [
+                    let presets: [(u32, u32, u8, &str); 8] = [
                         (1080, 1920, 1, "1080x1920"),
                         (1920, 1080, 0, "1920x1080"),
                         (1080, 1080, 2, "1080x1080"),
                         (720, 1280, 1, "720x1280"),
                         (1280, 720, 0, "1280x720"),
+                        (1440, 1080, 4, "1440x1080"),
+                        (1080, 1440, 5, "1080x1440"),
+                        (2520, 1080, 6, "2520x1080"),
                     ];
                     for (w, h, asp, label) in presets {
                         let sel = self.project.width == w && self.project.height == h;
@@ -791,7 +794,21 @@ impl DogCutApp {
                         self.project.width = cw.clamp(144, 4096);
                         self.project.height = ch.clamp(144, 4096);
                         let ratio = self.project.width as f32 / self.project.height.max(1) as f32;
-                        self.project.aspect = if ratio < 0.8 { 1 } else if ratio <= 1.2 { 2 } else { 0 };
+                        self.project.aspect = if ratio < 0.7 {
+                            1
+                        } else if ratio < 0.86 {
+                            5
+                        } else if ratio < 1.02 {
+                            3
+                        } else if ratio <= 1.06 {
+                            2
+                        } else if ratio < 1.45 {
+                            4
+                        } else if ratio > 2.0 {
+                            6
+                        } else {
+                            0
+                        };
                         changed = true;
                         status = format!("Canvas {} x {}", self.project.width, self.project.height);
                     }
