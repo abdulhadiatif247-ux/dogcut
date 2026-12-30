@@ -991,6 +991,44 @@ impl DogCutApp {
                             rr_fill(&content_painter, strip, 2.0, Color32::from_black_alpha(120));
                         }
                     }
+                    // 0.4.16 thin real waveform strip at the bottom of tall video
+                    // clips that have sound, so the cut point matches the sound.
+                    if rect.height() >= 56.0 && rect.width() > 24.0 {
+                        let has_sound_v = project.asset(clip.asset_id).map(|a| a.has_audio).unwrap_or(false);
+                        if has_sound_v {
+                            if let Some(peaks) = self.waveforms.get(&clip.asset_id).filter(|p| !p.is_empty()) {
+                                let asset_dur = project.asset(clip.asset_id).map(|a| a.duration.max(0.01)).unwrap_or(1.0);
+                                let band = Rect::from_min_max(
+                                    Pos2::new(rect.left() + 4.0, rect.bottom() - 18.0),
+                                    Pos2::new(rect.right() - 4.0, rect.bottom() - 4.0),
+                                );
+                                if band.width() > 8.0 {
+                                    rr_fill(&content_painter, band, 2.0, Color32::from_black_alpha(120));
+                                    let wp = content_painter.with_clip_rect(rect.intersect(content));
+                                    let mid = band.center().y;
+                                    let amp = (band.height() * 0.5 - 1.0).max(2.0);
+                                    let n = peaks.len() as f64;
+                                    let mut bx = band.left() + 1.0;
+                                    while bx < band.right() - 1.0 {
+                                        let tl = ((bx - rect.left()) / self.zoom.max(0.1)) as f64;
+                                        let src = if clip.reverse {
+                                            clip.in_point + (clip.duration - tl).clamp(0.0, clip.duration) * clip.speed.max(0.01) as f64
+                                        } else {
+                                            clip.in_point + tl * clip.speed.max(0.01) as f64
+                                        };
+                                        let idx = (((src / asset_dur) * n).floor() as isize).clamp(0, n as isize - 1) as usize;
+                                        let p = (peaks[idx] * 1.7).clamp(0.0, 1.0);
+                                        let h = 0.8 + p * amp;
+                                        wp.line_segment(
+                                            [Pos2::new(bx, mid - h), Pos2::new(bx, mid + h)],
+                                            Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(245, 245, 245, 205)),
+                                        );
+                                        bx += 3.0;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     // 0.4.15 real waveform from the audio copy. The peaks are
                     // mapped through trim, speed and reverse so the bars match

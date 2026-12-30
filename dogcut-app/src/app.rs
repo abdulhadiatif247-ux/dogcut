@@ -328,6 +328,9 @@ pub struct DogCutApp {
     pub(crate) waveforms: HashMap<u64, Vec<f32>>,
     /// 0.4.15 full screen preview mode.
     pub(crate) theater_mode: bool,
+    /// 0.4.16 home project search and sort order (0 newest, 1 name, 2 longest).
+    pub(crate) home_search: String,
+    pub(crate) home_sort: u8,
     pub(crate) logo_tex: Option<TextureHandle>,
     pub(crate) drag: Option<DragState>,
     pub(crate) drag_changed: bool,
@@ -593,6 +596,8 @@ impl DogCutApp {
             thumbs: HashMap::new(),
             waveforms: HashMap::new(),
             theater_mode: false,
+            home_search: String::new(),
+            home_sort: 0,
             logo_tex: None,
             drag: None,
             drag_changed: false,
@@ -4684,7 +4689,7 @@ impl DogCutApp {
         if ctx.wants_keyboard_input() {
             return;
         }
-        let (command, shift, space, del, s, z, y, e, o, c, v, d, left, right, home, end, esc, mkey, ikey, fkey) = ctx.input(|i| {
+        let (command, shift, space, del, s, z, y, e, o, c, v, d, akey, left, right, home, end, esc, mkey, ikey, fkey) = ctx.input(|i| {
             (
                 i.modifiers.command,
                 i.modifiers.shift,
@@ -4698,6 +4703,7 @@ impl DogCutApp {
                 i.key_pressed(egui::Key::C),
                 i.key_pressed(egui::Key::V),
                 i.key_pressed(egui::Key::D),
+                i.key_pressed(egui::Key::A),
                 i.key_pressed(egui::Key::ArrowLeft),
                 i.key_pressed(egui::Key::ArrowRight),
                 i.key_pressed(egui::Key::Home),
@@ -4745,6 +4751,20 @@ impl DogCutApp {
             self.paste_clip();
         } else if command && d {
             self.duplicate_selected();
+        } else if command && akey {
+            // 0.4.16 select every clip on unlocked tracks.
+            self.selected_clips.clear();
+            for t in &self.project.tracks {
+                if t.locked {
+                    continue;
+                }
+                for c in &t.clips {
+                    self.selected_clips.push(c.id);
+                }
+            }
+            self.selected_clip = self.selected_clips.first().copied();
+            self.selected_overlay = None;
+            self.status = format!("Selected {} clips", self.selected_clips.len());
         } else if space {
             let ctx = ctx.clone();
             self.timed("Play", |s| s.toggle_play(&ctx));

@@ -133,10 +133,48 @@ impl DogCutApp {
                         } else {
                             format!("Projects  ·  {count} saved")
                         };
-                        section_label(ui, &label);
+                        // 0.4.16 search and sort above the project cards.
+                        ui.horizontal(|ui| {
+                            section_label(ui, &label);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let sort_names = ["Newest", "Name A-Z", "Longest"];
+                                let sort_ix = (self.home_sort as usize) % sort_names.len();
+                                if ghost_button(ui, &format!("Sort: {}", sort_names[sort_ix]), false)
+                                    .on_hover_text("Change the project card order: newest first, name A-Z or longest first")
+                                    .clicked()
+                                {
+                                    self.home_sort = ((sort_ix + 1) % sort_names.len()) as u8;
+                                }
+                                ui.add_space(6.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.home_search)
+                                        .hint_text("Search projects")
+                                        .desired_width(170.0),
+                                );
+                            });
+                        });
                         ui.add_space(6.0);
 
-                        let entries = self.projects.clone();
+                        let query = self.home_search.trim().to_ascii_lowercase();
+                        let mut entries: Vec<_> = self
+                            .projects
+                            .iter()
+                            .filter(|c| {
+                                query.is_empty()
+                                    || c.name.to_ascii_lowercase().contains(&query)
+                                    || c.path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().to_ascii_lowercase().contains(&query))
+                                        .unwrap_or(false)
+                            })
+                            .cloned()
+                            .collect();
+                        match self.home_sort % 3 {
+                            1 => entries.sort_by_cached_key(|a| a.name.to_ascii_lowercase()),
+                            2 => entries.sort_by_key(|a| std::cmp::Reverse(a.duration.max(0.0).to_bits())),
+                            _ => entries.sort_by_key(|a| std::cmp::Reverse(a.modified)),
+                        }
+                        let none_match = !self.projects.is_empty();
                         if entries.is_empty() {
                             let (card, _) = ui.allocate_exact_size(Vec2::new(col_w, 150.0), Sense::hover());
                             let p = ui.painter_at(card);
@@ -146,14 +184,14 @@ impl DogCutApp {
                             p.text(
                                 card.center() + Vec2::new(0.0, 12.0),
                                 Align2::CENTER_CENTER,
-                                "No projects yet",
+                                if none_match { "No projects match your search" } else { "No projects yet" },
                                 FontId::new(15.0, egui::FontFamily::Proportional),
                                 text_2(),
                             );
                             p.text(
                                 card.center() + Vec2::new(0.0, 34.0),
                                 Align2::CENTER_CENTER,
-                                "Click New project to start your first project.",
+                                if none_match { "Clear the search box to see all saved projects." } else { "Click New project to start your first project." },
                                 FontId::new(11.5, egui::FontFamily::Proportional),
                                 text_3(),
                             );
