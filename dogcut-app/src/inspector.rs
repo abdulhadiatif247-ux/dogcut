@@ -504,19 +504,38 @@ impl DogCutApp {
         });
         self.align_row(ui, oid, ov);
 
-        // Preset style grid: 36 tiles.
+        // Preset style grid: 36 tiles. 0.4.23 adds a name search box.
         ui.add_space(2.0);
         section_label(ui, "Preset style");
+        let mut q = self.style_search.clone();
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut q)
+                .hint_text("Search styles")
+                .desired_width(ui.available_width()),
+        );
+        if resp.changed() {
+            self.style_search = q;
+        }
+        let query = self.style_search.trim().to_ascii_lowercase();
+        let list: Vec<(u32, usize)> = art::STYLE_PRESETS
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| query.is_empty() || p.name.to_ascii_lowercase().contains(&query))
+            .map(|(i, _)| ((i + 1) as u32, i))
+            .collect();
+        if list.is_empty() {
+            ui.label(small_label("No style matches this name."));
+        }
         let cols = 6usize;
         let gap = 5.0f32;
         let avail = ui.available_width();
         let tw = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(24.0);
         let mut apply: Option<u32> = None;
-        for (row_idx, chunk) in art::STYLE_PRESETS.chunks(cols).enumerate() {
+        for chunk in list.chunks(cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for (col_idx, preset) in chunk.iter().enumerate() {
-                    let id = (row_idx * cols + col_idx + 1) as u32;
+                for &(id, idx) in chunk.iter() {
+                    let preset = &art::STYLE_PRESETS[idx];
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw, 48.0), Sense::click());
                     let p = ui.painter_at(rect);
                     let tex = self.style_tile_tex(ui.ctx(), id);

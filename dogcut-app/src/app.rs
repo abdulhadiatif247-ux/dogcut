@@ -459,6 +459,8 @@ pub struct DogCutApp {
     pub(crate) transition_search: String,
     /// 0.4.22 look name filter in the Filters panel.
     pub(crate) filter_search: String,
+    /// 0.4.23 style name filter for the 36 text style presets.
+    pub(crate) style_search: String,
     pub(crate) filter_cat: usize,
     pub(crate) selected_join: Option<u64>,
     pub(crate) caption_input: String,
@@ -710,6 +712,7 @@ impl DogCutApp {
             transition_cat: 0,
             transition_search: String::new(),
             filter_search: String::new(),
+            style_search: String::new(),
             filter_cat: 0,
             selected_join: None,
             caption_input: String::new(),
@@ -1764,6 +1767,7 @@ impl DogCutApp {
         self.effect_search.clear();
         self.transition_search.clear();
         self.filter_search.clear();
+        self.style_search.clear();
         self.home_search.clear();
         self.home_sort = 0;
         self.renaming_clip = None;
@@ -5700,6 +5704,14 @@ pub fn run_ui_bench(ctx: &egui::Context) -> Vec<(String, f64)> {
             app.text_subtab = sub;
             run_frame(ctx, &mut app);
         }
+        // 0.4.23 text style name search in the Basic sub-tab.
+        app.text_subtab = 0;
+        let t = Instant::now();
+        app.style_search = "neon".into();
+        run_frame(ctx, &mut app);
+        out.push(("text style search".into(), t.elapsed().as_secs_f64() * 1000.0));
+        app.style_search.clear();
+        run_frame(ctx, &mut app);
         // 0.3.1: text Animation tab (In | Out | Loop) through the real UI.
         app.inspector_tab = InspectorTab::Animation;
         for sub in 0..=2u8 {
